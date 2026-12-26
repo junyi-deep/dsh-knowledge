@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "title": "DSH Knowledge",
+  "plugins": [
+    {
+      "name": "dsh-knowledge",
+      "title": "DSH Knowledge",
+      "author": "junyi-deep",
+      "homepage": "https://github.com/junyi-deep/dsh-knowledge",
+      "description": {
+        "zh": "多库管理、定时同步、带引用的知识页审核和 DSH 会话与 MCP 授权。",
+        "en": "Local-first knowledge libraries, attributed retrieval, and multi-source sync for DeepSeek Harness"
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1798311390,
+          "engines": {
+            "dsh": ">=0.3.0-rc.4 <0.4.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/junyi-deep/dsh-knowledge",
+            "commit": "7c9e547360472cf5789bb9e1c440d013df79ef38"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -31,3 +31,9 @@ node scripts/test-sync.mjs --scale --ui
 ```
 
 `test-live-dsh` 默认使用本机定序响应。设置生成器的测试需要已登录 Codex CLI，会消耗模型额度，仅允许合成输入。XERJ 测试须先按[引擎说明](xerj.md)准备独立二进制和模型。CI 只运行普通构建、类型检查、许可清单、离线 UI 与本地核心测试。
+
+## 公开安装复核
+
+[0.1.0 发布提交](https://github.com/junyi-deep/dsh-knowledge/commit/7c9e547360472cf5789bb9e1c440d013df79ef38) 在干净本地克隆中可重复构建。普通 GitHub URL 和固定提交 Git URL 在两个新建的隔离 DSH profile 上均通过安装。锁文件指向相同提交，Host、Client、Worker 和 CLI 的字节与测试版本一致。普通 URL 复测面板交互，固定 URL 复测会话权限、停用、重启用和宿主重启。
+
+![实装 DSH 面板与合成资料](screens/installed.png)
