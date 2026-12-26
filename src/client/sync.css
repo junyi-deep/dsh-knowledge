@@ -1,0 +1,622 @@
+.sync-root {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 13px;
+}
+.sync-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  container-name: sync;
+  container-type: inline-size;
+}
+.sync-head,
+.sync-tools,
+.sync-footer,
+.sync-back,
+.sync-line,
+.sync-cta,
+.sync-check,
+.sync-choices,
+.sync-form footer,
+.sync-search,
+.sync-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.sync-head,
+.sync-tools,
+.sync-footer,
+.sync-back {
+  padding: 0 14px;
+  flex-shrink: 0;
+  min-height: 39px;
+}
+.sync-head {
+  gap: 3px;
+  min-height: 38px;
+}
+.sync-footer {
+  min-height: 34px;
+}
+.sync-head > span,
+.sync-footer > span,
+.sync-tools > span,
+.sync-line > b {
+  flex: 1;
+  min-width: 0;
+}
+.sync-head > .btn:not(.primary):not(.icon) {
+  color: var(--muted);
+  font-weight: 500;
+  padding: 0 11px;
+}
+.sync-head > .btn[aria-current='page']:not(.primary) {
+  background: var(--sel);
+  color: var(--fg);
+}
+.sync-head > .btn.primary {
+  height: 31px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+.sync-tools {
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+  min-height: 37px;
+}
+.sync-search {
+  height: 30px;
+  flex: 1;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 0 9px;
+  gap: 5px;
+}
+.sync-search > svg {
+  width: 15px;
+  color: var(--muted);
+}
+.sync-search input {
+  background: none;
+  color: inherit;
+  outline: 0;
+  box-shadow: none;
+  border: 0;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  font-size: 13px;
+  height: 26px;
+}
+.sync-search:focus-within {
+  border-color: var(--yi-control-border);
+}
+.sync-tools select,
+.sync-footer select,
+.sync-form select,
+.sync-form :is(input:not([type='checkbox']), textarea) {
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 8px;
+  max-width: 100%;
+  min-width: 0;
+  height: 30px;
+  outline-offset: 1px;
+  font-size: 13px;
+  box-shadow: none;
+}
+.sync-tools select,
+.sync-footer select {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.sync-footer,
+.sync-back,
+.sync-banner {
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+.sync-footer select {
+  border: 0;
+}
+.sync-back .btn {
+  max-width: 100%;
+  overflow: hidden;
+}
+.sync-banner {
+  padding: 5px 15px;
+  justify-content: space-between;
+}
+.sync-root [role='alert'],
+.sync-form [role='alert'],
+.sync-table [data-failed='true'] {
+  color: var(--yi-danger);
+}
+.sync-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+.sync-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+  font-size: 13px;
+}
+.sync-table th,
+.sync-table td {
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  height: 36px;
+  padding: 0 7px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+.sync-table th {
+  height: 32px;
+  color: var(--muted);
+  font-weight: 500;
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  z-index: 1;
+  font-size: 12px;
+}
+.sync-table tbody tr:hover {
+  background: var(--rail);
+}
+.sync-table tr[aria-selected='true'] {
+  background: var(--sel);
+}
+.sync-table .sync-actions {
+  width: 112px;
+  text-align: right;
+  padding-right: 14px;
+}
+.sync-run .sync-actions {
+  width: 79px;
+}
+.sync-table .sync-mark {
+  width: 36px;
+  padding: 0 0 0 12px;
+}
+.sync-table .sync-rate {
+  width: 13%;
+}
+.sync-table .sync-state {
+  width: 80px;
+}
+.sync-table .sync-result {
+  width: 19%;
+}
+.sync-table .sync-num {
+  width: 52px;
+  text-align: center;
+}
+.sync-table .sync-when {
+  width: 118px;
+  font-variant-numeric: tabular-nums;
+}
+.sync-table .sync-when,
+.sync-table .sync-result,
+.sync-table .sync-rate,
+.sync-table .sync-num {
+  color: var(--muted);
+  font-size: 12px;
+}
+.sync-table .sync-title {
+  padding-left: 3px;
+  min-width: 0;
+}
+.sync-source .sync-title {
+  padding-left: 17px;
+}
+.sync-title > .btn {
+  display: flex;
+  justify-content: flex-start;
+  gap: 8px;
+  max-width: 100%;
+  width: 100%;
+  border-radius: 4px;
+  height: 34px;
+  text-align: left;
+  padding: 0 2px;
+}
+.sync-title > .btn:hover {
+  background: transparent;
+}
+.sync-title > .btn > svg {
+  color: var(--muted);
+}
+.sync-title > .btn > span {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.sync-title strong,
+.sync-title small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+}
+.sync-title small {
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 46%;
+  font-weight: 400;
+}
+.sync-title strong {
+  flex-shrink: 1;
+}
+.sync-title .sync-mobile {
+  display: none;
+}
+.sync-actions .btn.icon {
+  width: 30px;
+  height: 30px;
+}
+.sync-actions .btn.icon svg {
+  width: 15px;
+  height: 15px;
+}
+.sync-check {
+  gap: 7px;
+  cursor: pointer;
+  font-weight: 400;
+}
+.sync-check input[type='checkbox'] {
+  accent-color: var(--fg);
+  width: 15px;
+  height: 15px;
+  flex: none;
+  cursor: pointer;
+}
+.sync-check input:focus-visible {
+  outline: 2px solid var(--yi-focus);
+  outline-offset: 2px;
+}
+.sync-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 190px;
+  color: var(--muted);
+  text-align: center;
+  padding: 14px;
+}
+.sync-empty .btn {
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 0 14px;
+}
+.sync-aside {
+  border-left: 1px solid var(--line);
+  width: 340px;
+  flex: none;
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+}
+.sync-aside > .sync-line {
+  margin-bottom: 12px;
+}
+.sync-aside > .sync-line b {
+  font-size: 15px;
+  font-weight: 600;
+}
+.sync-detail,
+.sync-preview,
+.sync-form fieldset,
+.sync-field {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.sync-detail {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.sync-detail dl {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  margin: 4px 0 8px;
+  row-gap: 10px;
+}
+.sync-detail dt,
+.sync-detail small,
+.sync-preview small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.sync-detail dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.sync-detail dd .btn {
+  height: auto;
+  padding: 0;
+  text-align: left;
+  white-space: normal;
+  text-decoration: underline;
+}
+.sync-detail .sync-small {
+  display: grid;
+  grid-template-columns: 1fr 55px 56px 18px;
+  height: 30px;
+  padding: 0 4px;
+  font-size: 12px;
+  text-align: left;
+}
+.sync-small svg {
+  color: var(--muted);
+}
+.sync-change {
+  display: grid;
+  grid-template-columns: 66px 1fr;
+  gap: 5px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  padding-top: 7px;
+  overflow-wrap: anywhere;
+}
+.sync-change small {
+  display: block;
+}
+.sync-form.modal {
+  width: min(514px, calc(100vw - 24px));
+  padding: 19px 22px;
+  gap: 13px;
+}
+.sync-form .sync-fields {
+  flex: 0 1 auto;
+  padding: 3px;
+  margin: -3px;
+  min-height: 92px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.sync-form fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  gap: 11px;
+}
+.sync-form fieldset > .sync-field {
+  flex: none;
+}
+.sync-form .sync-field {
+  font-weight: 500;
+  gap: 4px;
+  flex: 1;
+  font-size: 13px;
+}
+.sync-form .sync-line {
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sync-form .sync-line > .btn.icon {
+  margin: 0;
+}
+.sync-form .sync-field :is(input, select, textarea) {
+  font-weight: 400;
+  display: block;
+  width: 100%;
+  height: 34px;
+}
+.sync-form .sync-field textarea {
+  min-height: 52px;
+  resize: vertical;
+  padding: 6px 9px;
+}
+.sync-form .sync-check,
+.sync-form p,
+.sync-form [role='alert'] {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.sync-form .sync-field input:read-only {
+  color: var(--muted);
+  background: var(--rail);
+}
+.sync-form .sync-field .sync-line > * {
+  flex: 1;
+}
+.sync-form .sync-line > .sync-check {
+  flex: 1;
+  align-self: center;
+}
+.sync-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.sync-preview {
+  background: var(--rail);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  gap: 6px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.sync-preview .btn {
+  align-self: flex-start;
+  padding: 0 5px;
+}
+.sync-choices {
+  gap: 4px;
+  background: var(--rail);
+  border-radius: 10px;
+  padding: 3px;
+}
+.sync-choices > .btn {
+  flex: 1;
+}
+.sync-choices > .btn[aria-pressed='true'] {
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.sync-form footer {
+  background: var(--surface);
+  flex-shrink: 0;
+  padding-top: 3px;
+}
+.sync-root .btn[aria-disabled='true'],
+.sync-form .btn[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}
+@container sync (max-width:900px) {
+  .sync-table .sync-rate,
+  .sync-table .sync-num {
+    display: none;
+  }
+  .sync-table .sync-result {
+    width: 19%;
+  }
+}
+@container sync (max-width:740px) {
+  .sync-table .sync-result {
+    display: none;
+  }
+  .sync-tools,
+  .sync-head,
+  .sync-footer {
+    padding-left: 8px;
+    padding-right: 8px;
+    gap: 3px;
+  }
+  .sync-head > .btn:not(.primary):not(.icon) {
+    padding: 0 8px;
+  }
+  .sync-table .sync-when {
+    width: 98px;
+    font-size: 11px;
+  }
+  .sync-table .sync-state {
+    width: 62px;
+    font-size: 12px;
+  }
+  .sync-table .sync-actions {
+    padding-right: 5px;
+    width: 102px;
+  }
+  .sync-table.sync-run .sync-actions {
+    width: 70px;
+  }
+}
+@container sync (max-width:570px) {
+  .sync-main .sync-table .sync-when,
+  .sync-table .sync-title small:not(.sync-mobile),
+  .sync-main .sync-table .sync-actions .icon:first-child:not(:last-child) {
+    display: none;
+  }
+  .sync-table .sync-title > .btn > span {
+    display: block;
+    line-height: 1.35;
+  }
+  .sync-title .sync-mobile {
+    display: block;
+    max-width: 100%;
+    font-size: 11px;
+  }
+  .sync-table .sync-title .btn {
+    height: 50px;
+  }
+  .sync-table .sync-title .btn > svg {
+    display: none;
+  }
+  .sync-table .sync-actions {
+    width: 82px;
+    padding: 0;
+  }
+  .sync-actions .btn.icon {
+    width: 38px;
+    height: 44px;
+  }
+  .sync-table.sync-run .sync-actions {
+    width: 44px;
+    padding: 0;
+  }
+  .sync-table .sync-mark {
+    padding-left: 7px;
+    width: 31px;
+  }
+  .sync-source .sync-title {
+    padding-left: 8px;
+  }
+  .sync-main .sync-head > .btn.primary > span {
+    display: none;
+  }
+  .sync-main .sync-head > .btn.primary {
+    width: 34px;
+    padding: 0;
+  }
+  .sync-main .sync-head > .btn:not(.primary) {
+    font-size: 12px;
+    padding: 0 5px;
+  }
+  .sync-tools {
+    flex-wrap: wrap;
+  }
+  .sync-search {
+    flex-basis: calc(100% - 40px);
+  }
+  .sync-tools > .icon {
+    order: 2;
+  }
+  .sync-tools select {
+    font-size: 12px;
+    flex: 1;
+    order: 3;
+    padding: 0 3px;
+  }
+  .sync-form .sync-pair {
+    gap: 6px;
+  }
+}
+@media (max-width: 440px) {
+  .sync-form.modal {
+    padding: 14px 12px;
+    max-height: calc(100dvh - 22px);
+  }
+  .sync-form .sync-choices > .btn {
+    padding: 0 2px;
+    font-size: 12px;
+    gap: 3px;
+  }
+  .sync-form .sync-pair {
+    grid-template-columns: 1fr;
+  }
+}

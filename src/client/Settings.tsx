@@ -1,0 +1,475 @@
+import { useState, useEffect } from 'react'
+import { ChevronDown, Copy, Download, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Btn, Input, Modal, Textarea } from '../ui'
+import {
+  Choose,
+  Save,
+  NameDialog,
+  useData,
+  usePages,
+  Filter,
+  date,
+  download,
+  type Shared,
+  type Row,
+} from './common'
+
+function Tabs({ names, tab, set }: { names: string[]; tab: string; set: (v: string) => void }) {
+  return (
+    <div className="k-tabs">
+      {names.map((n) => (
+        <Btn key={n} aria-pressed={n === tab} tip={'查看' + n} onClick={() => set(n)}>
+          {n}
+        </Btn>
+      ))}
+    </div>
+  )
+}
+function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?: string }) {
+  const [id, set] = useState(sessionId || ''),
+    [q, query] = useState('')
+  const { items, pager, loading } = usePages(call, 'session.list', { query: q, limit: 20 }, epoch)
+  const { value, error } = useData(call, id ? 'grant.get' : '', { sessionId: id }, epoch)
+  const [access, change] = useState('')
+  useEffect(() => {
+    if (sessionId) set(sessionId)
+  }, [sessionId])
+  useEffect(() => change(''), [id, value])
+  return (
+    <>
+      <p className="k-hint">
+        一次只授权一个会话读取「{lib.name}
+        」的已发布知识页。子会话不会继承权限，当前仅支持主会话。撤销后，已进入对话的内容仍保留。
+      </p>
+      {id && (
+        <div className="k-setting">
+          <div>
+            <strong>{items.find((i) => i.id === id)?.name || '已选会话'}</strong>
+            <p className="k-hint">{id}</p>
+          </div>
+          {error && <span role="alert">{error}</span>}
+          {value && (
+            <div className="k-inline">
+              <select
+                data-tip="设置此会话可用的工具"
+                aria-label="会话权限"
+                value={access || value.access}
+                onChange={(e) => change(e.target.value)}
+              >
+                <option value="off">未授权</option>
+                <option value="read">只读</option>
+                <option value="propose">读取并提议修改</option>
+              </select>
+              <Save
+                tip="保存会话权限"
+                run={async () => {
+                  await call('grant.set', {
+                    sessionId: id,
+                    access: access || value.access,
+                    expectedRevision: value.version,
+                  })
+                  refresh()
+                }}
+              >
+                保存权限
+              </Save>
+            </div>
+          )}
+        </div>
+      )}
+      <Filter query={q} set={query} hint="搜索 DSH 会话" />
+      <div>
+        {items.map((i) => (
+          <Btn
+            key={i.id}
+            className="nav"
+            tip={'设置「' + i.name + '」的知识库权限'}
+            aria-pressed={i.id === id}
+            onClick={() => set(i.id)}
+          >
+            <span className="k-truncate">{i.name}</span>
+            <small>{i.id.slice(-8)}</small>
+          </Btn>
+        ))}
+        {!loading && !items.length && <p className="k-hint">未找到会话，请先在 DSH 新建会话。</p>}
+      </div>
+      {pager}
+    </>
+  )
+}
+function Connections({ call, epoch, refresh, lib }: Shared) {
+  const { value, error } = useData(call, 'connection.list', {}, epoch)
+  const [create, show] = useState(false),
+    [active, select] = useState('')
+  const entry = value?.items.find((r: Row) => r.id === active)
+  const snippet = entry
+    ? JSON.stringify(
+        {
+          mcpServers: {
+            knowledge: { command: 'node', args: [value.bin, 'mcp', '--connection', entry.file] },
+          },
+        },
+        null,
+        2,
+      )
+    : ''
+  return (
+    <>
+      <p className="k-hint">
+        实时连接仅开放本库的搜索、读取与一跳关系。DSH
+        需要保持运行。连接文件包含访问凭据，请保留在本机，勿提交到代码仓库。
+      </p>
+      <div className="k-inline">
+        <Btn className="primary" tip="为外部 Agent 创建 30 天的只读连接" onClick={() => show(true)}>
+          <Plus /> 新建连接
+        </Btn>
+        <Save
+          className=""
+          tip="下载已发布内容的独立副本，撤权后仍可使用"
+          run={async () => download(await call('snapshot'), lib.name)}
+        >
+          <Download /> 导出离线快照
+        </Save>
+      </div>
+      {error && <span role="alert">{error}</span>}
+      {value?.items.map((r: Row) => (
+        <div className="k-inline" key={r.id}>
+          <Btn
+            className="nav"
+            tip={'查看 ' + r.name + ' 的接入配置'}
+            aria-pressed={active === r.id}
+            onClick={() => select(r.id)}
+          >
+            {r.name}
+            <small>{date(r.expires)} 到期</small>
+          </Btn>
+          <Save
+            className=""
+            tip="立即撤销此连接"
+            run={async () => {
+              await call('connection.revoke', { id: r.id })
+              refresh()
+            }}
+          >
+            撤销
+          </Save>
+        </div>
+      ))}
+      {entry && (
+        <>
+          <h3>Claude Code · MCP 配置</h3>
+          <pre className="k-pre">{snippet}</pre>
+          <Save className="" tip="复制 MCP 配置" run={async () => navigator.clipboard.writeText(snippet)}>
+            <Copy />
+            复制配置
+          </Save>
+          <h3>CLI 查询</h3>
+          <pre className="k-pre">
+            {'node ' +
+              JSON.stringify(value.bin) +
+              ' search "关键词" --connection ' +
+              JSON.stringify(entry.file)}
+          </pre>
+        </>
+      )}
+      {create && (
+        <NameDialog
+          title="新建只读连接"
+          label="创建"
+          close={() => show(false)}
+          save={async (name) => {
+            const result = await call('connection.create', { name })
+            select(result.items[0].id)
+            show(false)
+            refresh()
+          }}
+        />
+      )}
+    </>
+  )
+}
+function Engine({ call, epoch, refresh, notify }: Shared) {
+  const { value, error } = useData(call, 'index.status', {}, epoch)
+  const [cfg, set] = useState<Row>({})
+  const config = { ...value, ...cfg }
+  const save = async (op: string) => {
+    const r = await call(
+      op,
+      op === 'index.config'
+        ? {
+            url: config.url,
+            enabled: !!config.enabled,
+            includeRaw: !!config.includeRaw,
+            credentialRef: config.credentialRef,
+          }
+        : {},
+    )
+    set({})
+    refresh()
+    notify(r.error || '索引状态已更新')
+  }
+  return (
+    <>
+      <h3>语义检索与图谱索引</h3>
+      <p className="k-hint">
+        默认本地关键词检索。启用后向指定 XERJ
+        实例写入已发布知识页、分块和关联，原始资料需另行开启。停用后需在服务端清理已有副本。
+      </p>
+      {error && <span role="alert">{error}</span>}
+      {value && (
+        <>
+          <p>
+            {value.ready ? 'XERJ · ' + value.backend : '本地检索'} · 已索引 {value.indexed} · 排队{' '}
+            {value.pending} {value.rebuilding ? ' · 重建中' : ''}
+          </p>
+          {value.error && <p className="k-danger">{value.error}</p>}
+          <label>
+            XERJ 地址
+            <Input value={config.url} onChange={(e) => set({ ...cfg, url: e.target.value })} />
+          </label>
+          <label>
+            DSH 凭据名称
+            <Input
+              value={config.credentialRef}
+              placeholder="XERJ_API_KEY"
+              onChange={(e) => set({ ...cfg, credentialRef: e.target.value })}
+            />
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={!!config.enabled}
+              onChange={(e) => set({ ...cfg, enabled: e.target.checked })}
+            />{' '}
+            启用 XERJ
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={!!config.includeRaw}
+              onChange={(e) => set({ ...cfg, includeRaw: e.target.checked })}
+            />{' '}
+            同时索引原始资料
+          </label>
+          <div className="k-inline">
+            <Save tip="保存并连接索引服务" run={() => save('index.config')}>
+              保存
+            </Save>
+            {value.enabled && (
+              <>
+                <Save className="" tip="重试未完成的索引任务" run={() => save('index.sync')}>
+                  <RefreshCw />
+                  同步
+                </Save>
+                <Save className="" tip="新建索引，成功后切换" run={() => save('index.rebuild')}>
+                  重建索引
+                </Save>
+              </>
+            )}
+            <Btn className="icon" tip="刷新索引状态" onClick={refresh}>
+              <RefreshCw />
+            </Btn>
+          </div>
+        </>
+      )}
+    </>
+  )
+}
+export function Access(props: Shared & { sessionId?: string }) {
+  const [tab, set] = useState('DSH 会话')
+  useEffect(() => {
+    if (props.sessionId) set('DSH 会话')
+  }, [props.sessionId])
+  return (
+    <div className="k-settings scroll">
+      <Tabs tab={tab} set={set} names={['DSH 会话', 'CLI 与 MCP']} />
+      {tab === 'DSH 会话' ? <Session {...props} /> : <Connections {...props} />}
+    </div>
+  )
+}
+function Backups({ call, epoch, refresh }: Shared) {
+  const { value, error } = useData(call, 'backup.list', {}, epoch)
+  const [restore, set] = useState('')
+  return (
+    <>
+      <p className="k-hint">
+        备份包含当前 DSH 配置下所有库的数据库、知识页和提取文本。原始文件、凭据和外部索引请单独备份。
+      </p>
+      <p className="k-hint">{value?.folder || error}</p>
+      <Save
+        tip="备份全部知识库并校验"
+        run={async () => {
+          await call('backup.create')
+          refresh()
+        }}
+      >
+        立即备份
+      </Save>
+      {value?.pending && (
+        <>
+          <p>重启 DSH 后将恢复选定备份。</p>
+          <Save
+            className=""
+            tip="撤销下次启动时自动恢复的安排"
+            run={async () => {
+              await call('backup.cancel')
+              refresh()
+            }}
+          >
+            取消恢复
+          </Save>
+        </>
+      )}
+      {value?.items.map((r: Row) => (
+        <div className="k-setting" key={r.id}>
+          <div>
+            {new Date(r.ts).toLocaleString()} · {r.count} 个文件<p className="k-hint">{r.id}</p>
+          </div>
+          <Btn tip="准备恢复所有库" disabled={value.pending} onClick={() => set(r.id)}>
+            恢复
+          </Btn>
+        </div>
+      ))}
+      {restore && (
+        <Modal
+          title="恢复全部知识库？"
+          close={() => set('')}
+          description="重启 DSH 后，所有库将回到此备份时间点。当前数据库会单独保留，授权、模型、索引与同步将停用。"
+        >
+          <Save
+            tip="确认重启后恢复"
+            run={async () => {
+              await call('backup.restore', { id: restore, confirmed: true })
+              set('')
+              refresh()
+            }}
+          >
+            确认恢复
+          </Save>
+        </Modal>
+      )}
+    </>
+  )
+}
+function Log({ call, epoch }: Shared) {
+  const [stack, set] = useState<number[]>([])
+  const { value, error } = useData(call, 'audit.list', { before: stack.at(-1), limit: 50 }, epoch)
+  return (
+    <>
+      {error && <span>{error}</span>}
+      {value?.items.map((r: Row) => (
+        <div className="k-inline" key={r.id}>
+          <span className="k-hint">{date(r.ts)}</span>
+          {r.event}
+          <span className="k-hint k-truncate">{r.subject}</span>
+        </div>
+      ))}
+      <div className="k-inline">
+        <Btn tip="返回较新的记录" disabled={!stack.length} onClick={() => set(stack.slice(0, -1))}>
+          上一页
+        </Btn>
+        <Btn
+          tip="查询更早的记录"
+          disabled={value?.items.length !== 50}
+          onClick={() => set([...stack, value.items.at(-1).id])}
+        >
+          下一页
+        </Btn>
+      </div>
+    </>
+  )
+}
+export function Settings(props: Shared & { removed: () => void }) {
+  const { lib, call, notify, refresh, removed } = props
+  const [tab, set] = useState('常规'),
+    [config, edit] = useState(lib),
+    [del, show] = useState(false)
+  return (
+    <div className="k-settings scroll">
+      <Tabs names={['常规', 'XERJ', '备份与恢复', '操作记录']} tab={tab} set={set} />
+      {tab === '常规' ? (
+        <>
+          <label>
+            知识库名称
+            <Input
+              value={config.name}
+              maxLength={64}
+              onChange={(e) => edit({ ...config, name: e.target.value })}
+            />
+          </label>
+          <label>
+            整理规则
+            <Textarea
+              rows={5}
+              placeholder="例如，保留术语原文，注明冲突信息的来源和日期。"
+              value={config.rules}
+              onChange={(e) => edit({ ...config, rules: e.target.value })}
+            />
+          </label>
+          <label>
+            单次引用上限（字符）
+            <Input
+              type="number"
+              min={1000}
+              max={20000}
+              value={config.budget}
+              onChange={(e) => edit({ ...config, budget: e.target.value })}
+            />
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={!!config.model}
+              onChange={(e) => edit({ ...config, model: e.target.checked })}
+            />{' '}
+            使用 DSH 默认模型整理与问答
+          </label>
+          <p className="k-hint">
+            开启后，提问时会把问题、整理规则和命中的资料发送至当前 DSH 模型提供商。关闭时仅在本地提取片段。
+          </p>
+          <div className="k-inline">
+            <Save
+              tip="保存本库设置"
+              run={async () => {
+                const data = await call('library.save', {
+                  name: config.name,
+                  rules: config.rules,
+                  model: !!config.model,
+                  budget: Number(config.budget),
+                  expectedRevision: config.version,
+                })
+                edit(data)
+                refresh()
+                notify('设置已保存')
+              }}
+            >
+              保存设置
+            </Save>
+            <Btn tip="移除知识库并撤销授权" className="k-danger" onClick={() => show(true)}>
+              <Trash2 />
+              移除知识库
+            </Btn>
+          </div>
+          {del && (
+            <NameDialog
+              title="输入库名以确认移除"
+              label="移除"
+              description="停止同步并撤销授权。库数据保留在本机，原件和已导出副本不受影响。"
+              close={() => show(false)}
+              save={async (name) => {
+                await call('library.delete', { name, expectedRevision: lib.version })
+                removed()
+              }}
+            />
+          )}
+        </>
+      ) : tab === 'XERJ' ? (
+        <Engine {...props} />
+      ) : tab === '备份与恢复' ? (
+        <Backups {...props} />
+      ) : (
+        <Log {...props} />
+      )}
+    </div>
+  )
+}

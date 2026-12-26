@@ -1,0 +1,473 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { rm } from 'node:fs/promises'
+import { z } from 'zod'
+import { SyncStore, type Row, type View } from './store.ts'
+import { Runner, describeFailure } from './runner.ts'
+import { ensure, SyncFailure } from './process.ts'
+import { configuration, digest, type Environment, type Source, type Snapshot } from './types.ts'
+import { checkedLocal, scan } from './files.ts'
+import { checkGit, pullGit, pullWiki, wikiProof } from './remote.ts'
+import { timing, upcoming } from './time.ts'
+import type { Mapping } from './collect.ts'
+
+const label = z.string().trim().min(1).max(100)
+const idField = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
+const guard = (row: Row, input: Row) =>
+  ensure(row.revision === input.expectedRevision, '数据已更新，请刷新后重新操作')
+const checkView = (view: string) => ensure(['source', 'schedule', 'run'].includes(view), '列表类型无效')
+const writes = new Set([
+  'source.save',
+  'source.change',
+  'schedule.save',
+  'schedule.change',
+  'run.start',
+  'run.retry',
+  'run.cancel',
+  'schedule.batch',
+  'run.batch',
+])
+
+export function createSync(env: Environment) {
+  const db = new SyncStore(env.db)
+  const runner = new Runner(env, db)
+  const tickets = new Map<string, { expires: number; libraryId: string; data: Row; action: string }>()
+  const requests = new Set<AbortController>()
+  let closed = false
+  function issue(l: string, action: string, data: Row) {
+    for (const [key, value] of tickets) if (Date.now() > value.expires) tickets.delete(key)
+    ensure(tickets.size < 128, '待处理请求过多，请稍后再试')
+    const token = randomUUID()
+    tickets.set(token, { expires: Date.now() + 300000, libraryId: l, action, data })
+    return token
+  }
+  function lookup(l: string, token: string, action: string) {
+    const t = tickets.get(token)
+    if (!t || t.libraryId !== l || t.action !== action || t.expires <= Date.now())
+      throw new SyncFailure('操作确认已失效，请重新检查')
+    return t.data
+  }
+  function checkFolder(l: string, id: string) {
+    if (id)
+      ensure(
+        db.one('SELECT id FROM kb_folders WHERE id=? AND libraryId=?', id, l),
+        '请重新选择有效的目标目录',
+      )
+  }
+  async function preview(l: string, x: Row, signal: AbortSignal) {
+    const config = configuration.parse(x.config)
+    const old = x.id ? db.source(l, x.id) : undefined
+    if (old) {
+      guard(old, x)
+      ensure(
+        old.config.kind === config.kind && old.config.location === config.location,
+        '切换来源类型或根地址请新建来源，避免旧文档错误继承',
+      )
+    }
+    checkFolder(l, config.folderId)
+    ensure(
+      !db.one(
+        'SELECT id FROM sync_sources WHERE libraryId=? AND name=? AND deleted=0 AND id<>?',
+        l,
+        config.name,
+        old?.id || '',
+      ),
+      '本库已有同名来源',
+    )
+    const source: Source = {
+      id: old?.id || randomUUID(),
+      libraryId: l,
+      config,
+      revision: old?.revision || 0,
+      enabled: 1,
+      cursor: old?.cursor || null,
+      proof: '',
+      lease: 0,
+    }
+    const ctx = { signal, dir: env.dir, source, preview: true }
+    let snapshot: Snapshot | undefined,
+      scriptHash = ''
+    if (config.kind === 'local') {
+      ensure(!config.credential, '本地来源不需要凭据')
+      source.proof = (await checkedLocal(config.location, env.dir)).canonical
+      snapshot = await scan(ctx)
+    } else if (config.kind === 'wiki') {
+      const check = await wikiProof(config, signal)
+      source.proof = check.proof
+      scriptHash = check.hash
+    } else {
+      checkGit(config)
+      source.proof = digest(JSON.stringify(config))
+      const credential = config.credential ? await env.resolveCredential(config.credential) : undefined
+      ensure(!config.credential || credential, '请先配置 Git 凭据')
+      const temp = randomUUID()
+      try {
+        snapshot = await pullGit({ ...ctx, credential, source: { ...source, id: temp, cursor: null } })
+      } finally {
+        await rm(join(env.dir, 'repos', temp + '.git'), { recursive: true, force: true })
+      }
+    }
+    signal.throwIfAborted()
+    return {
+      token: issue(l, 'config', { source }),
+      count: snapshot?.rows.length,
+      skipped: snapshot?.skipped,
+      examples: snapshot?.rows.slice(0, 5).map((row) => row.key),
+      scriptHash,
+      plans: old ? db.one('SELECT count(*) AS n FROM sync_schedules WHERE sourceId=?', old.id)?.n : 0,
+    }
+  }
+
+  function save(l: string, x: Row) {
+    const source = lookup(l, x.token, 'config').source as Source
+    const { config: c, id, proof } = source
+    ensure(c.kind !== 'wiki' || x.confirmed === true, '请先确认本机脚本权限')
+    checkFolder(l, c.folderId)
+    const now = Date.now()
+    if (source.revision) {
+      const old = db.source(l, id)
+      guard(old, { expectedRevision: source.revision })
+      runner.stopSource(id)
+      const reset = old.config.mode !== c.mode
+      db.run(
+        `UPDATE sync_sources SET name=?,config=?,proof=?,enabled=?,revision=revision+1,lease=lease+1,
+        cursor=?,updated=?,latestId=NULL WHERE libraryId=? AND id=?`,
+        c.name,
+        JSON.stringify(c),
+        proof,
+        x.enabled === false ? 0 : 1,
+        reset ? null : old.cursor,
+        now,
+        l,
+        id,
+      )
+    } else {
+      db.run(
+        'INSERT INTO sync_sources(id,libraryId,name,kind,config,proof,enabled,updated) VALUES(?,?,?,?,?,?,?,?)',
+        id,
+        l,
+        c.name,
+        c.kind,
+        JSON.stringify(c),
+        proof,
+        x.enabled === false ? 0 : 1,
+        now,
+      )
+    }
+    tickets.delete(x.token)
+    db.bump(l)
+    runner.wake()
+    return { id, revision: source.revision + 1 }
+  }
+
+  function sourceChange(l: string, x: Row) {
+    const old = db.source(l, x.id)
+    guard(old, x)
+    const del = x.action === 'delete'
+    ensure(del || x.action === 'disable' || x.action === 'enable', '来源操作无效')
+    ensure(x.action !== 'enable' || old.proof, '请先重新检查并保存该来源')
+    if (del) {
+      ensure(x.confirmed === true, '请确认移除来源')
+      for (const doc of db.rows(
+        "SELECT * FROM sync_docs WHERE sourceId=? AND status<>'deleted'",
+        x.id,
+      ) as Mapping[]) {
+        env.ingest({
+          libraryId: l,
+          sourceId: x.id,
+          id: doc.id,
+          title: doc.title,
+          location: doc.location,
+          text: '',
+          revision: doc.revision,
+          status: 'deleted',
+        })
+      }
+      db.run("UPDATE sync_docs SET status='deleted' WHERE sourceId=?", x.id)
+      db.run('DELETE FROM sync_schedules WHERE sourceId=?', x.id)
+    }
+    runner.stopSource(x.id)
+    db.run(
+      'UPDATE sync_sources SET deleted=?,enabled=?,revision=revision+1,lease=lease+1,updated=? WHERE libraryId=? AND id=?',
+      del ? 1 : 0,
+      x.action === 'enable' ? 1 : 0,
+      Date.now(),
+      l,
+      x.id,
+    )
+    db.bump(l)
+    runner.wake()
+    return { id: x.id }
+  }
+  function savePlan(l: string, x: Row) {
+    const source = db.source(l, x.sourceId)
+    ensure(source.enabled, '请先启用来源')
+    const name = label.parse(x.name)
+    const rule = timing.parse(x.rule)
+    const enabled = x.enabled === false ? 0 : 1
+    const now = Date.now()
+    const first = upcoming(rule, now, 1)[0]
+    const id = x.id || randomUUID()
+    if (x.id) {
+      const plan = db.schedule(l, id)
+      guard(plan, x)
+      ensure(plan.sourceId === source.id, '不能更改计划所属来源')
+      const unchanged = JSON.stringify(rule) === JSON.stringify(plan.rule)
+      db.run(
+        'UPDATE sync_schedules SET name=?,rule=?,enabled=?,nextAt=?,revision=revision+1,updated=? WHERE id=?',
+        name,
+        JSON.stringify(rule),
+        enabled,
+        enabled ? (unchanged && plan.nextAt) || first : null,
+        now,
+        id,
+      )
+    } else
+      db.run(
+        'INSERT INTO sync_schedules(id,libraryId,sourceId,name,rule,enabled,nextAt,updated) VALUES(?,?,?,?,?,?,?,?)',
+        id,
+        l,
+        x.sourceId,
+        name,
+        JSON.stringify(rule),
+        enabled,
+        enabled ? first : null,
+        now,
+      )
+    db.bump(l)
+    runner.wake()
+    return { id }
+  }
+  function changePlan(l: string, x: Row) {
+    const p = db.schedule(l, x.id)
+    guard(p, x)
+    ensure(['delete', 'pause', 'resume'].includes(x.action), '计划操作无效')
+    if (x.action === 'delete') db.run('DELETE FROM sync_schedules WHERE id=?', p.id)
+    else {
+      const enabled = x.action === 'resume'
+      if (enabled) ensure(db.source(l, p.sourceId).enabled, '来源已停用')
+      const now = Date.now()
+      const next = enabled ? upcoming(p.rule, now, 1)[0] : null
+      db.run(
+        'UPDATE sync_schedules SET enabled=?,nextAt=?,revision=revision+1,updated=? WHERE id=?',
+        enabled ? 1 : 0,
+        next,
+        now,
+        p.id,
+      )
+    }
+    db.bump(l)
+    runner.wake()
+    return { id: p.id }
+  }
+  function retry(l: string, x: Row) {
+    const old = db.job(l, x.id)
+    ensure(['failed', 'canceled'].includes(old.status), '只能重试失败或已取消的运行')
+    const source = db.source(l, old.sourceId)
+    ensure(old.configRev === source.revision, '来源已更改，请从知识源页面重新同步')
+    const confirmation = old.diff?.confirmation
+    ensure(
+      !confirmation || (x.signature === confirmation.signature && typeof x.link === 'boolean'),
+      '请先确认差异',
+    )
+    const plan =
+      old.scheduleId && db.one('SELECT id FROM sync_schedules WHERE id=?', old.scheduleId)
+        ? db.schedule(l, old.scheduleId)
+        : undefined
+    return runner.enqueue(
+      source,
+      'retry',
+      plan,
+      undefined,
+      confirmation ? { signature: x.signature, link: x.link } : undefined,
+    )
+  }
+  function freeze(l: string, view: View, x: Row) {
+    const ids = x.ids ? z.array(idField).max(100).parse(x.ids) : undefined
+    const except = z
+      .array(idField)
+      .max(1000)
+      .parse(x.except || [])
+    const targets = db.list(view, { ...x.filters, libraryId: l }, { ids, except }).items
+    ensure(targets.length > 0, '请先选择可操作的行')
+    ensure(
+      view === 'schedule' ? ['pause', 'resume'].includes(x.action) : x.action === 'retry',
+      '批量操作无效',
+    )
+    return { token: issue(l, view, { targets, action: x.action }), count: targets.length }
+  }
+  function batch(l: string, view: View, x: Row) {
+    const { targets, action } = lookup(l, x.token, view)
+    const offset = z
+      .int()
+      .nonnegative()
+      .parse(x.offset ?? 0)
+    const results: Row[] = []
+    for (const t of targets.slice(offset, offset + 50)) {
+      try {
+        if (view === 'schedule') {
+          const plan = db.schedule(l, t.id)
+          ensure(db.source(l, plan.sourceId).revision === t.sourceRev, '来源已变更')
+          ensure(plan.revision === t.stamp, '计划已变更')
+          if (!!plan.enabled === (action === 'resume')) {
+            results.push({ id: t.id, skipped: true })
+            continue
+          }
+          changePlan(l, { id: t.id, action, expectedRevision: t.stamp })
+        } else {
+          const job = db.job(l, t.id)
+          ensure(job.status === t.stamp && job.configRev === t.sourceRev, '运行或来源已变更')
+          retry(l, { id: t.id })
+        }
+        results.push({ id: t.id, ok: true })
+      } catch (error) {
+        results.push({ id: t.id, error: describeFailure(error) })
+      }
+    }
+    const next = offset + results.length
+    if (next >= targets.length) tickets.delete(x.token)
+    return { results, next: next < targets.length ? next : undefined }
+  }
+  function write(op: string, l: string, x: Row) {
+    switch (op) {
+      case 'source.save':
+        return save(l, x)
+      case 'source.change':
+        return sourceChange(l, x)
+      case 'schedule.save':
+        return savePlan(l, x)
+      case 'schedule.change':
+        return changePlan(l, x)
+      case 'schedule.batch':
+        return batch(l, 'schedule', x)
+      case 'run.batch':
+        return batch(l, 'run', x)
+      case 'run.start': {
+        const plan = x.scheduleId ? db.schedule(l, x.scheduleId) : undefined
+        const source = db.source(l, plan?.sourceId || x.sourceId)
+        if (x.expectedRevision !== undefined) guard(plan || source, x)
+        return runner.enqueue(source, 'manual', plan)
+      }
+      case 'run.retry':
+        return retry(l, x)
+      case 'run.cancel':
+        return runner.cancel(l, x.id)
+      default:
+        throw new SyncFailure('未知同步操作')
+    }
+  }
+
+  async function call(op: string, x: Row, signal?: AbortSignal) {
+    const controller = new AbortController()
+    const abort = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
+    requests.add(controller)
+    try {
+      abort.throwIfAborted()
+      ensure(!closed, '同步服务已退出')
+      const l = idField.parse(x.libraryId)
+      ensure(env.hasLibrary(l), '知识库不可用')
+      const view = op.split('.')[0] as View
+      checkView(view)
+      if (writes.has(op)) {
+        const requestId = idField.parse(x.requestId)
+        const hash = digest(JSON.stringify([op, x]))
+        return db.tx(() => {
+          const prev = db.one(
+            'SELECT hash,result FROM sync_requests WHERE libraryId=? AND id=?',
+            l,
+            requestId,
+          )
+          if (prev) {
+            ensure(prev.hash === hash, '请求 ID 已用于另一操作')
+            return JSON.parse(prev.result)
+          }
+          const result = write(op, l, x)
+          db.run(
+            'INSERT INTO sync_requests VALUES(?,?,?,?,?)',
+            l,
+            requestId,
+            hash,
+            JSON.stringify(result),
+            Date.now(),
+          )
+          return result
+        })
+      }
+      switch (op) {
+        case 'source.list':
+        case 'schedule.list':
+        case 'run.list':
+        case 'run.history':
+          return db.list(view, x)
+        case 'source.revision':
+          return { revision: db.sequence(l) }
+        case 'source.preview':
+          return await preview(l, x, abort)
+        case 'source.test': {
+          const source = lookup(l, x.token, 'config').source as Source
+          ensure(source.config.kind === 'wiki' && x.confirmed === true, '请先确认执行脚本')
+          const credential = source.config.credential
+            ? await env.resolveCredential(source.config.credential)
+            : undefined
+          ensure(!source.config.credential || credential, '请先配置 Wiki 凭据')
+          const data = await pullWiki({ source, credential, signal: abort, dir: env.dir })
+          return { count: data.rows.length, examples: data.rows.slice(0, 5).map((r) => r.title) }
+        }
+        case 'source.get': {
+          const s = db.source(l, x.id)
+          return {
+            id: s.id,
+            revision: s.revision,
+            config: s.config,
+            enabled: s.enabled,
+            verified: !!s.proof,
+            documents: db.one('SELECT count(*) AS n FROM sync_docs WHERE sourceId=?', x.id)?.n,
+            plans: db.one('SELECT count(*) AS n FROM sync_schedules WHERE sourceId=?', x.id)?.n,
+          }
+        }
+        case 'schedule.preview':
+          return { next: upcoming(timing.parse(x.rule), Date.now()) }
+        case 'schedule.get': {
+          const p = db.schedule(l, x.id)
+          return {
+            ...p,
+            next: p.nextAt ? [p.nextAt, ...upcoming(p.rule, p.nextAt, 2)] : [],
+            sourceName: db.source(l, p.sourceId).config.name,
+          }
+        }
+        case 'schedule.freeze':
+        case 'run.freeze':
+          return freeze(l, view, x)
+        case 'run.get':
+          return db.job(l, x.id)
+        default:
+          throw new SyncFailure('未知同步操作')
+      }
+    } catch (err) {
+      if (err instanceof z.ZodError) throw new SyncFailure('请检查输入 · ' + err.issues[0].path.join('.'))
+      throw new SyncFailure(describeFailure(err))
+    } finally {
+      requests.delete(controller)
+    }
+  }
+  return {
+    call,
+    start: () => {
+      if (!closed) runner.start()
+    },
+    async close() {
+      closed = true
+      tickets.clear()
+      for (const request of requests) request.abort()
+      await runner.close()
+    },
+    removeLibrary(l: string) {
+      db.tx(() => {
+        for (const s of db.rows('SELECT id FROM sync_sources WHERE libraryId=?', l)) runner.stopSource(s.id)
+        db.run('UPDATE sync_sources SET deleted=1,enabled=0,lease=lease+1 WHERE libraryId=?', l)
+        db.run('DELETE FROM sync_schedules WHERE libraryId=?', l)
+        db.bump(l)
+      })
+    },
+  }
+}

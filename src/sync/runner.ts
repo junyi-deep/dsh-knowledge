@@ -1,0 +1,383 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { scan } from './files.ts'
+import { compare, prepare, type Decision, type Diff, type Mapping } from './collect.ts'
+import { SyncStore, type Row } from './store.ts'
+import { pullGit, pullWiki } from './remote.ts'
+import { upcoming, type Timing } from './time.ts'
+import { ensure, SyncFailure } from './process.ts'
+import type { Environment, RecordData, Source } from './types.ts'
+
+const storageColumns = [
+  'id',
+  'key',
+  'revision',
+  'hash',
+  'identity',
+  'remote',
+  'title',
+  'location',
+  'path',
+  'url',
+  'status',
+  'metadata',
+] as const
+const upsert =
+  'INSERT INTO sync_docs(sourceId,' +
+  storageColumns.join(',') +
+  ') VALUES(?,' +
+  storageColumns.map(() => '?').join(',') +
+  ') ON CONFLICT(sourceId,id) DO UPDATE SET ' +
+  storageColumns.map((c) => c + '=excluded.' + c).join(',')
+const day = 86400000
+export function describeFailure(err: unknown) {
+  if (err instanceof SyncFailure) return err.message
+  const code = (err as NodeJS.ErrnoException)?.code
+  if (code === 'ENOENT') return '文件或目录不可用，请检查挂载与来源位置'
+  if (code === 'EACCES' || code === 'EPERM') return '没有访问权限，请检查目录或凭据'
+  if (code === 'ENOSPC') return '磁盘空间不足'
+  return '操作未完成，请检查来源配置和数据目录'
+}
+
+type Job = { controller: AbortController; finished: Promise<void>; sourceId: string }
+export class Runner {
+  db: SyncStore
+  env: Environment
+  private active = new Map<string, Job>()
+  private timer?: NodeJS.Timeout
+  private running = false
+  private lastLibrary = ''
+  private lastCleanup = 0
+  private starting = Promise.resolve()
+  constructor(env: Environment, store: SyncStore) {
+    this.env = env
+    this.db = store
+  }
+  start() {
+    if (this.running) return
+    this.running = true
+    // The profile writer lock belongs to the Host. Any leases from an earlier
+    // writer are now stale. Do not replay arbitrary scripts before revalidation.
+    this.db.tx(() => {
+      for (const row of this.db.rows("SELECT id,sourceId,libraryId FROM sync_runs WHERE status='running'")) {
+        const queued = this.db.one(
+          "SELECT id FROM sync_runs WHERE status='queued' AND sourceId=?",
+          row.sourceId,
+        )
+        this.db.run('UPDATE sync_sources SET lease=lease+1 WHERE id=?', row.sourceId)
+        this.db.run(
+          "UPDATE sync_runs SET status=?,readyAt=?,reason='recovery',message=?,ended=? WHERE id=?",
+          queued ? 'canceled' : 'queued',
+          Date.now(),
+          queued ? '已合并后续同步' : '宿主恢复后重新领取',
+          queued ? Date.now() : null,
+          row.id,
+        )
+        this.db.bump(row.libraryId)
+      }
+    })
+    this.starting = rm(join(this.env.dir, 'staging', 'sync'), { recursive: true, force: true })
+      .catch(() => {})
+      .then(() => this.wake())
+  }
+  async close() {
+    this.running = false
+    clearTimeout(this.timer)
+    await this.starting
+    const jobs = [...this.active.values()]
+    for (const job of jobs) job.controller.abort()
+    await Promise.allSettled(jobs.map((job) => job.finished))
+  }
+  stopSource(id: string) {
+    for (const job of this.active.values()) if (job.sourceId === id) job.controller.abort()
+    this.db.run(
+      "UPDATE sync_runs SET status='canceled',ended=?,message='来源已修改或停用' WHERE sourceId=? AND status IN ('queued','running')",
+      Date.now(),
+      id,
+    )
+  }
+  cancel(l: string, id: string) {
+    const row = this.db.job(l, id)
+    ensure(['queued', 'running'].includes(row.status), '运行已结束，不能再取消')
+    this.active.get(id)?.controller.abort()
+    this.db.run(
+      "UPDATE sync_runs SET status='canceled',ended=?,message='已取消' WHERE libraryId=? AND id=?",
+      Date.now(),
+      l,
+      id,
+    )
+    this.db.bump(l)
+    this.wake()
+    return { id }
+  }
+  enqueue(source: Source, reason: string, plan?: Row, due?: number, decision?: Decision) {
+    ensure(source.enabled && source.proof, '来源已停用或需要重新确认')
+    const now = Date.now()
+    if (plan && due) {
+      const old = this.db.one(
+        'SELECT runId FROM sync_triggers WHERE scheduleId=? AND scheduledAt=?',
+        plan.id,
+        due,
+      )
+      if (old) return { id: old.runId, merged: true }
+    }
+    const queued = this.db.one("SELECT id FROM sync_runs WHERE sourceId=? AND status='queued'", source.id)
+    const id = queued?.id || randomUUID()
+    ensure(!queued || !decision, '已有任务在排队，请稍后确认')
+    if (!queued) {
+      this.db.run(
+        `INSERT INTO sync_runs(id,libraryId,sourceId,scheduleId,reason,status,created,scheduledAt,readyAt,configRev,retries,decision)
+        VALUES(?,?,?,?,?,'queued',?,?,?,?,?,?)`,
+        id,
+        source.libraryId,
+        source.id,
+        plan?.id ?? null,
+        reason,
+        now,
+        due ?? null,
+        now,
+        source.revision,
+        plan?.rule.retries ?? 0,
+        decision ? JSON.stringify(decision) : null,
+      )
+    } else this.db.run('UPDATE sync_runs SET readyAt=? WHERE id=?', now, id)
+    if (plan) {
+      if (due) this.db.run('INSERT INTO sync_triggers VALUES(?,?,?)', plan.id, due, id)
+      if (queued) this.db.run('INSERT OR IGNORE INTO sync_merged_plans VALUES(?,?)', plan.id, id)
+      this.db.run('UPDATE sync_schedules SET latestId=? WHERE id=?', id, plan.id)
+    }
+    this.db.run('UPDATE sync_sources SET latestId=? WHERE id=?', id, source.id)
+    this.db.bump(source.libraryId)
+    this.wake()
+    return { id, merged: !!queued }
+  }
+  private due(now: number) {
+    const list = this.db.rows(
+      `SELECT p.* FROM sync_schedules p JOIN sync_sources s ON p.sourceId=s.id
+     WHERE p.enabled=1 AND s.enabled=1 AND s.deleted=0 AND p.nextAt<=? ORDER BY p.nextAt,p.id LIMIT 64`,
+      now,
+    )
+    for (const plan of list) {
+      const source = this.db.source(plan.libraryId, plan.sourceId)
+      const rule: Timing = JSON.parse(plan.rule)
+      const at = plan.nextAt
+      const every = rule.minutes * 60000
+      const next =
+        rule.kind === 'interval'
+          ? at + (Math.floor((now - at) / every) + 1) * every
+          : upcoming(rule, now, 1)[0]
+      const missed = now - at >= 60000
+      if (!missed || rule.catchUp)
+        this.enqueue(source, missed ? 'catchup' : 'schedule', { ...plan, rule }, at)
+      this.db.run('UPDATE sync_schedules SET nextAt=? WHERE id=?', next, plan.id)
+      this.db.bump(plan.libraryId)
+    }
+  }
+  private next(now: number) {
+    const rows = this.db.rows(
+      `SELECT r.* FROM sync_runs r WHERE status='queued' AND readyAt<=?
+      AND NOT EXISTS (SELECT 1 FROM sync_runs a WHERE a.sourceId=r.sourceId AND a.status='running')
+      ORDER BY r.readyAt,r.created LIMIT 128`,
+      now,
+    )
+    const eligible = rows.filter((row) => ![...this.active.values()].some((a) => a.sourceId === row.sourceId))
+    return eligible.find((row) => row.libraryId !== this.lastLibrary) || eligible[0]
+  }
+  private take(row: Row) {
+    const source = this.db.source(row.libraryId, row.sourceId)
+    if (
+      !source.enabled ||
+      source.revision !== row.configRev ||
+      !source.proof ||
+      !this.env.hasLibrary(source.libraryId)
+    ) {
+      this.cancel(row.libraryId, row.id)
+      return
+    }
+    this.lastLibrary = row.libraryId
+    this.db.tx(() => {
+      this.db.run('UPDATE sync_sources SET lease=lease+1 WHERE id=?', source.id)
+      source.lease++
+      this.db.run(
+        "UPDATE sync_runs SET status='running',attempt=attempt+1,started=?,lease=?,phase='读取',message='' WHERE id=?",
+        Date.now(),
+        source.lease,
+        row.id,
+      )
+      this.db.bump(row.libraryId)
+    })
+    const controller = new AbortController()
+    const finished = this.perform(source, row, controller.signal).finally(() => {
+      this.active.delete(row.id)
+      this.wake()
+    })
+    this.active.set(row.id, { sourceId: source.id, controller, finished })
+    void finished.catch(() => {})
+  }
+  private tick() {
+    if (!this.running) return
+    const now = Date.now()
+    let delay = 60000
+    try {
+      this.db.tx(() => this.due(now))
+      while (this.active.size < 3) {
+        const row = this.next(now)
+        if (!row) break
+        this.take(row)
+      }
+      if (now - this.lastCleanup > day) {
+        this.db.tx(() => {
+          this.db.run('DELETE FROM sync_requests WHERE created<?', now - 30 * day)
+          this.db.run('DELETE FROM sync_triggers WHERE scheduledAt<?', now - 30 * day)
+          this.db.run(
+            `UPDATE sync_runs SET diff=NULL WHERE diff IS NOT NULL AND (ended<? OR id IN
+            (SELECT id FROM sync_runs WHERE diff IS NOT NULL ORDER BY created DESC LIMIT -1 OFFSET 3000))`,
+            now - 30 * day,
+          )
+        })
+        this.lastCleanup = now
+      }
+      const next = this.db.one(`SELECT p.nextAt FROM sync_schedules p JOIN sync_sources s ON s.id=p.sourceId
+        WHERE p.enabled=1 AND s.enabled=1 AND s.deleted=0 ORDER BY p.nextAt,p.id LIMIT 1`)
+      const queued = this.db.one(
+        "SELECT readyAt FROM sync_runs WHERE status='queued' AND readyAt>? ORDER BY readyAt LIMIT 1",
+        now,
+      )
+      delay = Math.max(
+        1,
+        Math.min(delay, (next?.nextAt ?? Infinity) - Date.now(), (queued?.readyAt ?? Infinity) - Date.now()),
+      )
+    } catch {
+      delay = 5000
+    }
+    this.wake(delay)
+  }
+  wake(delay = 0) {
+    if (!this.running) return
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => this.tick(), delay)
+    this.timer.unref()
+  }
+  // Keep tombstones even for a page we have never seen. For opaque provider IDs,
+  // replaying an older committed revision must not undo a more recent deletion.
+  private commitWikiVersions(sourceId: string, rows: RecordData[]) {
+    const latest = this.db.db.prepare(
+      'SELECT revision,hash FROM sync_wiki_versions WHERE sourceId=? AND key=? ORDER BY sequence DESC LIMIT 1',
+    )
+    const insert = this.db.db.prepare(
+      'INSERT OR IGNORE INTO sync_wiki_versions(sourceId,key,revision,hash) VALUES(?,?,?,?)',
+    )
+    for (const row of rows) {
+      const revision = row.remote!
+      const last = latest.get(sourceId, row.key)
+      if (last?.revision === revision) {
+        ensure(last.hash === row.hash, '同一 Wiki 修订对应不同内容或删除操作')
+        continue
+      }
+      if (last && /^\d+$/.test(String(last.revision)) && /^\d+$/.test(revision)) {
+        ensure(BigInt(revision) > BigInt(String(last.revision)), 'Wiki 修订号回退，请核查上游版本')
+      }
+      ensure(insert.run(sourceId, row.key, revision, row.hash).changes, 'Wiki 事件顺序错误，请检查上游游标')
+    }
+  }
+  private async perform(source: Source, row: Row, signal: AbortSignal) {
+    const { libraryId: l, config } = source
+    const { dir, ingest } = this.env
+    const stage = join(dir, 'staging', 'sync', row.id)
+    let phase = '检查来源',
+      diff: Diff | undefined
+    try {
+      const previous = this.db.rows('SELECT * FROM sync_docs WHERE sourceId=?', source.id) as Mapping[]
+      const credential = config.credential ? await this.env.resolveCredential(config.credential) : undefined
+      ensure(!config.credential || credential, '凭据未配置，请检查凭据引用')
+      signal.throwIfAborted()
+      const ctx = {
+        dir,
+        source,
+        signal,
+        credential,
+        hashes: new Map(
+          previous.filter((p) => p.status === 'available').map((p) => [p.key + '\0' + p.identity, p.hash]),
+        ),
+      }
+      phase = '拉取'
+      const snapshot = await (config.kind === 'local'
+        ? scan(ctx)
+        : config.kind === 'wiki'
+          ? pullWiki(ctx)
+          : pullGit(ctx))
+      phase = '核对'
+      const result = compare(source, previous, snapshot, row.decision ? JSON.parse(row.decision) : undefined)
+      diff = result.diff
+      ensure(!diff.confirmation, '来源变化需要确认，请查看差异')
+      this.db.run("UPDATE sync_runs SET phase='提取' WHERE id=?", row.id)
+      phase = '提取'
+      const docs = await prepare(source, result.changes, diff, dir, stage, signal)
+      phase = '提交'
+      signal.throwIfAborted()
+      this.db.tx(() => {
+        const actual = this.db.source(l, source.id)
+        ensure(
+          actual.lease === source.lease &&
+            actual.revision === source.revision &&
+            actual.enabled &&
+            this.env.hasLibrary(l),
+          '来源已更改，已阻止旧任务提交',
+        )
+        const job = this.db.job(l, row.id)
+        ensure(job.status === 'running' && job.lease === source.lease, '本次执行已失效')
+        if (config.kind === 'wiki') this.commitWikiVersions(source.id, snapshot.rows)
+        const statement = this.db.db.prepare(upsert)
+        for (const { mapping, item, body } of docs) {
+          if (body) Object.assign(item, JSON.parse(readFileSync(body, 'utf8')))
+          ingest(item)
+          statement.run(source.id, ...storageColumns.map((c) => mapping[c]))
+        }
+        this.db.run('UPDATE sync_sources SET cursor=? WHERE id=?', snapshot.cursor ?? null, source.id)
+        const count = docs.length
+        const msg = diff!.counts['提取失败']
+          ? count + ' 份变更，' + diff!.counts['提取失败'] + ' 份提取失败'
+          : count
+            ? '更新 ' + count + ' 份'
+            : snapshot.skipped
+              ? '跳过 ' + snapshot.skipped + ' 项'
+              : '无变化'
+        this.db.run(
+          "UPDATE sync_runs SET status='success',phase='完成',ended=?,message=?,diff=? WHERE id=?",
+          Date.now(),
+          msg,
+          JSON.stringify(diff),
+          row.id,
+        )
+        this.db.bump(l)
+      })
+    } catch (err) {
+      const job = this.db.one('SELECT status,attempt,retries FROM sync_runs WHERE id=?', row.id)
+      if (job?.status !== 'running') return
+      const retry =
+        err instanceof SyncFailure &&
+        err.retry &&
+        job.attempt <= job.retries &&
+        !this.db.one("SELECT id FROM sync_runs WHERE sourceId=? AND status='queued'", source.id)
+      const now = Date.now()
+      const state = signal.aborted ? 'canceled' : retry ? 'queued' : 'failed'
+      const msg = signal.aborted ? '已取消' : describeFailure(err)
+      const next = now + Math.trunc(2000 * 2 ** (job.attempt - 1) * (1 + Math.random() / 3))
+      this.db.run(
+        'UPDATE sync_runs SET status=?,message=?,phase=?,ended=?,readyAt=?,diff=? WHERE id=?',
+        state,
+        msg,
+        phase,
+        retry ? null : now,
+        next,
+        diff ? JSON.stringify(diff) : null,
+        row.id,
+      )
+      this.db.bump(l)
+    } finally {
+      await rm(stage, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+}

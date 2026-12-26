@@ -1,0 +1,97 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { z } from 'zod'
+import { createHash } from 'node:crypto'
+
+export const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
+const line = z
+  .string()
+  .trim()
+  .max(2048)
+  .regex(/^[^\r\n\0]*$/)
+export const configuration = z.strictObject({
+  name: line.min(1).max(100),
+  kind: z.enum(['local', 'wiki', 'git']),
+  location: line.min(1),
+  folderId: line.max(128).default(''),
+  include: line.default(''),
+  exclude: line.default(''),
+  recursive: z.boolean().default(true),
+  maxMB: z.int().min(1).max(100).default(10),
+  keep: z.boolean().default(false),
+  branch: line.max(160).default('main'),
+  subdir: line.max(512).default(''),
+  credential: line.regex(/^$|^[A-Za-z_][A-Za-z0-9_]{0,100}$/).default(''),
+  mode: z.enum(['full', 'delta']).default('full'),
+  interpreter: line.default('node'),
+  args: z.array(line).max(40).default([]),
+  cwd: line.default(''),
+  timeout: z.int().min(1).max(900).default(60),
+})
+export type Config = z.infer<typeof configuration>
+export type Source = {
+  id: string
+  libraryId: string
+  config: Config
+  proof: string
+  cursor: string | null
+  revision: number
+  enabled: number
+  lease: number
+}
+export type Item = {
+  libraryId: string
+  sourceId: string
+  id: string
+  title: string
+  location: string
+  text: string
+  revision: string
+  folderId?: string
+  description?: string
+  tags?: string[]
+  url?: string
+  path?: string
+  status?: 'available' | 'missing' | 'deleted' | 'error'
+  error?: string
+  segments?: Array<{ location: string; text: string }>
+}
+export type Environment = {
+  db: DatabaseSync
+  dir: string
+  hasLibrary: (id: string) => boolean
+  resolveCredential: (ref: string) => Promise<string | undefined>
+  ingest: (item: Item) => void
+}
+export type RecordData = {
+  key: string
+  title: string
+  path?: string
+  location: string
+  identity?: string
+  remote?: string
+  hash: string
+  bytes?: Buffer
+  url?: string
+  format: string
+  removed?: boolean
+  previous?: string
+  uncertain?: boolean
+  tags?: string[]
+  reason?: string
+}
+export type Snapshot = {
+  rows: RecordData[]
+  skipped: number
+  full: boolean
+  cursor?: string
+  rewritten?: boolean
+  batch?: string
+}
+export type FetchContext = {
+  dir: string
+  signal: AbortSignal
+  source: Source
+  credential?: string
+  preview?: boolean
+  hashes?: Map<string, string>
+}

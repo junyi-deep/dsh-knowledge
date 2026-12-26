@@ -1,0 +1,255 @@
+import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { mkdir, writeFile, link } from 'node:fs/promises'
+import { join } from 'node:path'
+import { extract, readStable } from './files.ts'
+import { ensure, SyncFailure } from './process.ts'
+import { digest, type Item, type RecordData, type Snapshot, type Source } from './types.ts'
+
+export type Mapping = {
+  id: string
+  key: string
+  revision: string
+  hash: string
+  identity: string
+  title: string
+  location: string
+  remote: string
+  url: string
+  path: string
+  status: 'missing' | 'deleted' | 'available' | 'error'
+  metadata: string
+}
+type RecordChange = {
+  file: RecordData
+  old?: Mapping
+  kind: string
+  status: Mapping['status']
+  newRevision: boolean
+}
+export type Decision = { signature: string; link: boolean }
+export type Diff = {
+  counts: Record<string, number>
+  examples: Array<{ kind: string; from?: string; to: string; reason?: string }>
+  confirmation?: { signature: string; reasons: string[]; canLink: boolean }
+}
+export function compare(source: Source, previous: Mapping[], snapshot: Snapshot, decision?: Decision) {
+  const { rows, full } = snapshot
+  const removals = new Set(rows.filter((r) => r.removed).map((r) => r.key))
+  const present = new Set(rows.filter((r) => !r.removed).map((r) => r.key))
+  const byKey = new Map(previous.map((m) => [m.key, m]))
+  const absent = previous.filter((m) => !present.has(m.key) && m.status !== 'deleted')
+  const identities = new Map<string, Mapping[]>(),
+    hashes = new Map<string, Mapping[]>()
+  for (const old of absent) {
+    if (old.identity) identities.set(old.identity, [...(identities.get(old.identity) ?? []), old])
+    if (old.hash) hashes.set(old.hash, [...(hashes.get(old.hash) ?? []), old])
+  }
+  const seen = new Set<string>()
+  const changes: RecordChange[] = []
+  const reasons: string[] = []
+  if (snapshot.rewritten) reasons.push('Git 历史发生改写，需要核对基准')
+  let ambiguous = 0
+  const signature = digest(
+    JSON.stringify([
+      source.id,
+      source.revision,
+      source.cursor,
+      snapshot.cursor,
+      rows
+        .map((r) => [r.key, r.hash, r.identity, r.remote, r.removed])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    ]),
+  )
+  for (const file of rows) {
+    const { key, removed } = file
+    let old = byKey.get(key)
+    if (removed) {
+      if (old && old.status !== 'deleted')
+        changes.push({ file, old, kind: '移除', status: 'deleted', newRevision: false })
+      continue
+    }
+    let suspect = false
+    if (!old && source.config.kind !== 'wiki') {
+      if (file.previous && !present.has(file.previous)) {
+        old = byKey.get(file.previous)
+        suspect = !!file.uncertain
+      }
+      if (!old && source.config.kind === 'local' && file.identity) {
+        const same = identities.get(file.identity)
+        if (same?.length === 1) {
+          old = same[0]
+          suspect = old.hash !== file.hash
+        }
+      }
+      if (!old && hashes.get(file.hash)?.length === 1) {
+        old = hashes.get(file.hash)![0]
+        suspect = true
+      }
+      if (old && seen.has(old.id)) old = undefined
+    } else if (
+      old &&
+      source.config.kind === 'local' &&
+      old.identity !== file.identity &&
+      old.hash !== file.hash
+    ) {
+      suspect = true
+    }
+    const original = old
+    if (old && suspect) {
+      ambiguous++
+      if (reasons.length < 8) reasons.push('身份待核对 · ' + old.key + ' → ' + key)
+      if (decision?.signature === signature && !decision.link) old = undefined
+    }
+    if (old) seen.add(old.id)
+    const renamed = old && old.key !== key
+    const changed =
+      !old ||
+      old.hash !== file.hash ||
+      (source.config.kind === 'local' && source.config.keep && old.path === file.path) ||
+      (source.config.kind === 'wiki' &&
+        (old.remote !== file.remote || old.metadata !== JSON.stringify(file.tags || [])))
+    if (
+      !changed &&
+      !renamed &&
+      (old?.status === 'available' || old?.status === 'error') &&
+      old.title === file.title &&
+      old.url === (file.url || '') &&
+      old.identity === (file.identity || '') &&
+      (!file.path || !!source.config.keep === (old.path !== file.path))
+    )
+      continue
+    if (original && !old && original.key === key) {
+      // A confirmed replacement retires the old identity before assigning this key to a new document.
+      changes.push({
+        old: original,
+        file: { ...file, key: '.retired/' + original.id },
+        kind: '换件',
+        status: 'deleted',
+        newRevision: false,
+      })
+    }
+    changes.push({
+      file,
+      old,
+      newRevision: changed || old?.status === 'error',
+      status: 'available',
+      kind: !old ? '新增' : renamed ? '移动' : changed ? '更新' : '恢复',
+    })
+  }
+  if (full)
+    for (const old of absent) {
+      const status = source.config.kind === 'local' ? 'missing' : 'deleted'
+      if (
+        !seen.has(old.id) &&
+        old.status !== status &&
+        !old.key.startsWith('.retired/') &&
+        !removals.has(old.key)
+      )
+        changes.push({
+          old,
+          kind: status === 'missing' ? '失联' : '移除',
+          status,
+          newRevision: false,
+          file: { ...old, format: '' },
+        })
+    }
+  const lost = changes.filter((c) => c.status !== 'available').length
+  const before = previous.filter((p) => p.status === 'available').length
+  if (full && lost > 0 && (!present.size || (lost >= 3 && lost * 2 >= before)))
+    reasons.push('将失联或移除 ' + lost + ' 份资料，请核对源范围')
+  const counts: Record<string, number> = {}
+  for (const change of changes) counts[change.kind] = (counts[change.kind] ?? 0) + 1
+  if (snapshot.skipped) counts['跳过'] = snapshot.skipped
+  const diff: Diff = {
+    counts,
+    examples: changes.slice(0, 100).map((c) => ({ kind: c.kind, from: c.old?.key, to: c.file.key })),
+  }
+  if (reasons.length && decision?.signature !== signature)
+    diff.confirmation = { signature, reasons, canLink: !!ambiguous }
+  return { changes, diff }
+}
+
+export async function prepare(
+  source: Source,
+  changes: RecordChange[],
+  diff: Diff,
+  dir: string,
+  stage: string,
+  signal: AbortSignal,
+) {
+  const out: Array<{ mapping: Mapping; item: Item; body?: string }> = []
+  const raw = join(dir, 'libraries', source.libraryId, 'raw', 'originals')
+  await mkdir(stage, { recursive: true, mode: 0o700 })
+  if (source.config.kind !== 'local' || source.config.keep) await mkdir(raw, { recursive: true, mode: 0o700 })
+  for (const [i, change] of changes.entries()) {
+    signal.throwIfAborted()
+    const { old, file, status, newRevision } = change
+    const id = old?.id || randomUUID()
+    const mapping: Mapping =
+      status !== 'available'
+        ? { ...old!, key: file.key, remote: file.remote || old!.remote, status }
+        : {
+            id,
+            key: file.key,
+            hash: file.hash,
+            identity: file.identity || '',
+            revision: newRevision ? randomUUID() : old!.revision,
+            remote: file.remote || '',
+            title: file.title,
+            location: file.location,
+            url: file.url || '',
+            status,
+            path: source.config.kind === 'local' && !source.config.keep ? file.path! : old?.path || '',
+            metadata: JSON.stringify(file.tags || []),
+          }
+    const item: Item = {
+      id,
+      libraryId: source.libraryId,
+      sourceId: source.id,
+      revision: mapping.revision,
+      title: mapping.title,
+      location: mapping.location,
+      text: '',
+      status,
+      url: mapping.url || undefined,
+      path: mapping.path || undefined,
+      folderId: source.config.folderId || undefined,
+      tags: file.tags,
+    }
+    let body: string | undefined
+    if (status === 'available' && newRevision) {
+      const bytes =
+        file.bytes ?? (await readStable(file.path!, source.config.maxMB * 1024 * 1024, signal)).bytes
+      ensure(digest(bytes) === file.hash, '准备期间文件已更新，请重试')
+      if (source.config.kind !== 'local' || source.config.keep) {
+        const dest = join(raw, file.hash + '.' + file.format)
+        const entry = join(stage, id)
+        await writeFile(entry, bytes, { mode: 0o600 })
+        try {
+          await link(entry, dest)
+        } catch (error: any) {
+          if (error.code !== 'EEXIST' || digest(readFileSync(dest)) !== file.hash)
+            throw new SyncFailure('原文版本无法保存或校验')
+        }
+        item.path = mapping.path = dest
+      }
+      let result
+      try {
+        result = await extract(file, bytes, dir, signal)
+      } catch (error) {
+        signal.throwIfAborted()
+        item.status = mapping.status = 'error'
+        item.error = error instanceof SyncFailure ? error.message : '无法提取正文，请检查加密、格式或文本编码'
+        diff.counts['提取失败'] = (diff.counts['提取失败'] || 0) + 1
+        if (diff.examples[i]) diff.examples[i].reason = item.error
+      }
+      if (result) {
+        body = join(stage, id + '.json')
+        await writeFile(body, JSON.stringify(result), { mode: 0o600 })
+      }
+    }
+    out.push({ mapping, item, body })
+  }
+  return out
+}

@@ -1,0 +1,325 @@
+import { access, mkdir, realpath, stat } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join } from 'node:path'
+import { constants } from 'node:fs'
+import { z } from 'zod'
+import { digest, type Config, type FetchContext, type Snapshot, type RecordData } from './types.ts'
+import { ensure, execute, pathEnv, SyncFailure } from './process.ts'
+import { accepts, formatOf, readStable } from './files.ts'
+
+const safeUrl = z
+  .httpUrl()
+  .max(4096)
+  .refine((v) => {
+    const url = new URL(v)
+    return !url.username && !url.password && !url.search
+  })
+const identifier = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .regex(/^[^\p{Cc}]+$/u)
+const mode = z.enum(['delta', 'full'])
+const header = z.strictObject({
+  type: z.literal('begin'),
+  schemaVersion: z.literal(1),
+  mode,
+  batchId: identifier,
+})
+const footer = z.strictObject({
+  type: z.literal('end'),
+  complete: z.literal(true),
+  count: z.int().nonnegative(),
+  nextCursor: z.string().max(4096).optional(),
+})
+const change = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('upsert'),
+    externalId: identifier,
+    revision: identifier,
+    title: identifier,
+    format: z.enum(['markdown', 'text', 'html']),
+    content: z.string().min(1),
+    url: safeUrl.optional(),
+    tags: z.array(identifier.max(100)).max(80).optional(),
+  }),
+  z.strictObject({ type: z.literal('delete'), externalId: identifier, revision: identifier }),
+])
+
+export async function wikiProof(config: Config, signal: AbortSignal) {
+  ensure(
+    isAbsolute(config.location) && (!config.cwd || isAbsolute(config.cwd)),
+    '请填写脚本和工作目录的绝对路径',
+  )
+  ensure(
+    !config.args.some((arg) => /(?:token|password|api[_-]?key|secret|authorization)\s*(?:$|=|:)/i.test(arg)),
+    '请改用凭据引用，勿在参数中放入密钥',
+  )
+  const { hash } = await readStable(config.location, 4 * 1024 * 1024, signal)
+  const cwd = await realpath(config.cwd || dirname(config.location))
+  ensure((await stat(cwd)).isDirectory(), '工作目录不可用')
+  const candidates =
+    config.interpreter === 'node'
+      ? [process.execPath]
+      : isAbsolute(config.interpreter)
+        ? [config.interpreter]
+        : ['python3', 'bash', 'sh'].includes(config.interpreter)
+          ? pathEnv.split(':').map((p) => join(p, config.interpreter))
+          : []
+  for (const file of candidates) {
+    try {
+      await access(file, constants.X_OK)
+      const path = await realpath(file)
+      const attrs = await stat(path)
+      if (attrs.isFile())
+        return {
+          command: path,
+          cwd,
+          hash,
+          proof: digest([hash, cwd, path, attrs.ino, attrs.mtimeMs].join('\0')),
+        }
+    } catch {}
+  }
+  throw new SyncFailure('请选择可执行的解释器，例如 node、python3 或绝对路径')
+}
+
+export async function pullWiki({ source, signal, credential }: FetchContext): Promise<Snapshot> {
+  const c = source.config
+  const { proof, command, cwd } = await wikiProof(c, signal)
+  ensure(proof === source.proof, '脚本或解释器已变化，请重新检查并确认来源')
+  const result = await execute(command, [c.location, ...c.args], {
+    signal,
+    cwd,
+    // macOS DSH ships Electron as process.execPath. Child scripts must stay in
+    // Node mode even though the parent's environment is deliberately stripped.
+    env: {
+      ...(c.interpreter === 'node' || command === process.execPath ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+      ...(credential ? { DSH_KNOWLEDGE_TOKEN: credential } : {}),
+    },
+    timeout: c.timeout * 1000,
+    maxBytes: c.maxMB * 1024 * 1024,
+    label: 'Wiki 脚本',
+    input:
+      JSON.stringify({ schemaVersion: 1, sourceId: source.id, mode: c.mode, cursor: source.cursor }) + '\n',
+  })
+  try {
+    const lines = new TextDecoder('utf-8', { fatal: true }).decode(result).trim().split(/\r?\n/)
+    const parse = (line: string) =>
+      JSON.parse(line, (_key, value) => {
+        if (credential && typeof value === 'string' && value.includes(credential))
+          throw new SyncFailure('脚本输出包含凭据，已丢弃本批次')
+        return value
+      })
+    const start = header.parse(parse(lines[0]))
+    const end = footer.parse(parse(lines.at(-1)!))
+    ensure(start.mode === c.mode && end.count === lines.length - 2, 'Wiki 模式或记录数不匹配')
+    ensure(c.mode === 'full' || !!end.nextCursor, '增量更新需要 nextCursor')
+    const rows: RecordData[] = []
+    const keys = new Set<string>()
+    for (const line of lines.slice(1, -1)) {
+      const data = change.parse(parse(line))
+      const key = data.externalId
+      ensure(!keys.has(key), 'Wiki 批次中有重复的外部 ID')
+      keys.add(key)
+      const base = { key, remote: data.revision, location: 'Wiki · ' + key + ' · 修订 ' + data.revision }
+      if (data.type === 'delete') {
+        rows.push({ ...base, title: key, hash: '', format: 'md', removed: true })
+      } else {
+        const bytes = Buffer.from(data.content)
+        const format = { markdown: 'md', text: 'txt', html: 'html' }[data.format]
+        rows.push({
+          ...base,
+          title: data.title,
+          bytes,
+          format,
+          hash: digest(bytes),
+          url: data.url,
+          tags: data.tags,
+        })
+      }
+    }
+    return { rows, skipped: 0, full: c.mode === 'full', cursor: end.nextCursor, batch: start.batchId }
+  } catch (err) {
+    if (err instanceof SyncFailure) throw err
+    throw new SyncFailure('Wiki NDJSON 不完整或格式无效，请检查 schemaVersion、稳定 ID 和结束标记')
+  }
+}
+
+export function checkGit(c: Config) {
+  const https = /^https:\/\/[a-z0-9.-]+(?::\d+)?\/[\w./-]+$/i.test(c.location)
+  const ssh = /^(?:ssh:\/\/(?:git@)?[\w.-]+(?::\d+)?\/|git@[\w.-]+:)[\w./-]+$/.test(c.location)
+  ensure(https || ssh || isAbsolute(c.location), 'Git 仅支持无密钥的 HTTPS、SSH 或绝对仓库路径')
+  ensure(!c.credential || https, '仅 HTTPS 仓库可使用访问令牌')
+  ensure(
+    /^[\p{L}\p{N}_][\p{L}\p{N}_./-]*$/u.test(c.branch) &&
+      !c.branch.includes('..') &&
+      !c.branch.endsWith('/') &&
+      !c.branch.endsWith('.lock'),
+    '请检查 Git 分支或引用名称',
+  )
+  ensure(
+    !c.subdir || !c.subdir.split('/').some((p) => !p || p === '..' || p === '.' || p.includes('\\')),
+    '子目录需要仓库内相对路径',
+  )
+}
+
+export async function pullGit({
+  source,
+  signal,
+  credential,
+  dir,
+  preview,
+  hashes,
+}: FetchContext): Promise<Snapshot> {
+  const c = source.config
+  checkGit(c)
+  const repo = join(dir, 'repos', source.id + '.git')
+  await mkdir(repo, { recursive: true, mode: 0o700 })
+  const git = (args: string[], maxBytes?: number, auth = false, input?: string) => {
+    const env: Record<string, string> = {
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_SSH_COMMAND: 'ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oUpdateHostKeys=no',
+      GIT_ALLOW_PROTOCOL: isAbsolute(c.location) ? 'file' : 'ssh:https',
+    }
+    if (auth && credential) {
+      env.GIT_CONFIG_COUNT = '1'
+      env.GIT_CONFIG_KEY_0 = 'http.extraHeader'
+      env.GIT_CONFIG_VALUE_0 =
+        'Authorization: Basic ' + Buffer.from('x-access-token:' + credential).toString('base64')
+    }
+    return execute(
+      'git',
+      [
+        '-c',
+        'core.hooksPath=/dev/null',
+        '-c',
+        'http.followRedirects=false',
+        '-c',
+        'protocol.ext.allow=never',
+        ...args,
+      ],
+      {
+        cwd: repo,
+        signal,
+        env,
+        input,
+        timeout: c.timeout * 1000,
+        maxBytes,
+        label: 'Git 仓库读取',
+        git: true,
+      },
+    )
+  }
+  const ref =
+    c.branch.startsWith('refs/') || /^[0-9a-f]{40,64}$/.test(c.branch) ? c.branch : 'refs/heads/' + c.branch
+  await git(['init', '--bare', '--template=', '--quiet'])
+  await git(
+    ['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--', c.location, ref],
+    undefined,
+    true,
+  )
+  const current = (await git(['rev-parse', '--verify', 'FETCH_HEAD^{commit}'])).toString().trim()
+  const renames = new Map<string, { key: string; uncertain: boolean }>()
+  let rewritten = false
+  if (source.cursor && current !== source.cursor) {
+    const previous = source.cursor
+    ensure(/^[a-f0-9]{40,64}$/.test(previous), 'Git 基准提交不可用')
+    try {
+      await git(['merge-base', '--is-ancestor', previous, current])
+      const changes = (
+        await git([
+          'diff',
+          '--no-ext-diff',
+          '--no-textconv',
+          '--name-status',
+          '-z',
+          '--diff-filter=RC',
+          '-M30%',
+          '-C',
+          previous,
+          current,
+        ])
+      )
+        .toString()
+        .split('\0')
+      for (let i = 0; i + 2 < changes.length; i += 3) {
+        const score = changes[i]
+        renames.set(changes[i + 2], {
+          key: changes[i + 1],
+          uncertain: score[0] !== 'R' || Number(score.slice(1)) < 85,
+        })
+      }
+    } catch (err) {
+      signal.throwIfAborted()
+      rewritten = true
+    }
+  }
+  const listing = (await git(['ls-tree', '-rlz', current], 32 * 1024 * 1024)).toString().split('\0')
+  const rows: RecordData[] = []
+  let skipped = 0
+  const prefix = c.subdir ? c.subdir + '/' : ''
+  let found = !prefix
+  for (const line of listing) {
+    if (!line) continue
+    const tab = line.indexOf('\t'),
+      key = line.slice(tab + 1)
+    if (!key.startsWith(prefix)) continue
+    found = true
+    const [mode, kind, oid, size] = line.slice(0, tab).split(/\s+/)
+    if (
+      !/^100(644|755)$/.test(mode) ||
+      kind !== 'blob' ||
+      Number(size) > c.maxMB * 1024 * 1024 ||
+      !accepts(c, key.slice(prefix.length))
+    ) {
+      skipped++
+      continue
+    }
+    const rename = renames.get(key)
+    const old = hashes?.get(key + '\0' + oid)
+    rows.push({
+      key,
+      hash: old || '',
+      format: formatOf(key),
+      identity: oid,
+      title: basename(key),
+      remote: current,
+      location: c.location + ' @ ' + current + ' · ' + key,
+      previous: rename?.key,
+      uncertain: rename?.uncertain,
+    })
+  }
+  ensure(found, '未找到配置的 Git 子目录，请检查分支与路径')
+  if (!preview) {
+    const requested = rows.filter((r) => !r.hash)
+    // Read immutable blobs, never check out files or apply repository filters.
+    const sizes = new Map<string, number>()
+    for (const line of listing) {
+      const [, , oid, size] = line.split('\t', 1)[0].split(/\s+/)
+      if (oid) sizes.set(oid, Number(size))
+    }
+    let total = 0
+    for (const row of requested) total += sizes.get(row.identity!)!
+    ensure(total <= 128 * 1024 * 1024, '本批 Git 变更超过 128 MiB，请按子目录拆分来源')
+    if (requested.length) {
+      const input = requested.map((row) => row.identity + '\n').join('')
+      const response = await git(['cat-file', '--batch'], total + requested.length * 128, false, input)
+      let offset = 0
+      for (const row of requested) {
+        const size = sizes.get(row.identity!)!
+        const header = response.indexOf(10, offset)
+        ensure(
+          response.toString('ascii', offset, header) === row.identity + ' blob ' + size,
+          'Git 对象校验失败',
+        )
+        row.bytes = response.subarray(header + 1, header + 1 + size)
+        ensure(row.bytes.length === size, 'Git 正文不完整')
+        row.hash = digest(row.bytes)
+        offset = header + 2 + size
+      }
+    }
+  }
+  return { rows, full: true, skipped, rewritten, cursor: current }
+}

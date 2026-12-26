@@ -1,0 +1,14 @@
+# Run from this project root. This opt-in overlay exposes one demo snapshot throughout the target scope.
+- insert:
+    - id: knowledge-readonly
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: kb
+        transport: stdio
+        command: node
+        cwd: !!js process.cwd()
+        args:
+          - bin/knowledge.mjs
+          - mcp
+          - --snapshot
+          - !!js process.env.DSH_KNOWLEDGE_SNAPSHOT || 'examples/personal.json'

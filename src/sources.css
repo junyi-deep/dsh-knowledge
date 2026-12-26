@@ -1,0 +1,312 @@
+.ks-view {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  container-type: inline-size;
+}
+.ks-inner {
+  max-width: 1030px;
+  margin: auto;
+  padding: 24px clamp(16px, 4cqi, 46px) 36px;
+}
+.ks-toolbar,
+.ks-title,
+.ks-safety,
+.ks-name > div,
+.ks-status > div,
+.ks-actions,
+.ks-recent h2,
+.ks-modal .ks-choice,
+.ks-modal footer,
+.ks-preview > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ks-toolbar,
+.ks-title {
+  flex-wrap: wrap;
+}
+.ks-title,
+.ks-choice > span {
+  margin-right: auto;
+}
+.ks-title strong {
+  font-weight: 600;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.ks-title span,
+.ks-safety,
+.ks-name span,
+.ks-status span,
+.ks-sub,
+.ks-empty p,
+.ks-event span,
+.ks-event time {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.ks-safety {
+  align-items: flex-start;
+  margin: 10px 0 19px;
+  line-height: 20px;
+}
+.ks-safety svg,
+.ks-status svg {
+  width: 14px;
+  height: 14px;
+}
+.ks-safety svg {
+  margin-top: 3px;
+}
+.ks-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) 158px auto;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+.ks-symbol {
+  display: grid;
+  place-items: center;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--rail);
+}
+.ks-symbol svg {
+  width: 20px;
+  height: 20px;
+}
+.ks-name b,
+.ks-name p,
+.ks-event b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-name b,
+.ks-recent h2,
+.ks-empty b {
+  font-weight: 560;
+}
+.ks-name span {
+  flex-shrink: 0;
+}
+.ks-name p {
+  color: var(--muted);
+  margin-top: 3px;
+  font-size: 12.5px;
+}
+.ks-status {
+  min-width: 0;
+}
+.ks-status > div {
+  font-size: 13px;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.ks-status span,
+.ks-event time {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ks-actions {
+  gap: 2px;
+}
+.ks-actions .btn:first-child {
+  margin-right: 6px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+.ks-view .ks-actions .icon svg {
+  width: 15px;
+  height: 15px;
+}
+.ks-recent {
+  margin-top: 30px;
+}
+.ks-recent h2 {
+  margin-bottom: 12px;
+  font-size: 14px;
+}
+.ks-history {
+  display: grid;
+}
+.ks-event {
+  display: grid;
+  grid-template-columns: 94px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 5px 16px;
+  font-size: 13px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.ks-event > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ks-event > div span {
+  flex-shrink: 0;
+}
+.ks-event b {
+  font-weight: 480;
+}
+.ks-view .ks-empty {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 70px 0;
+  border-top: 1px solid var(--line);
+}
+.ks-empty svg {
+  width: 32px;
+  height: 32px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.modal.ks-modal {
+  gap: 13px;
+}
+.modal.ks-modal .description {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.ks-modal .ks-types,
+.ks-modal .ks-pair {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ks-modal .ks-types {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: var(--rail);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 3px;
+}
+.ks-modal .ks-types .btn[aria-pressed='true'] {
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.ks-modal .ks-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 13px;
+}
+.ks-modal .ks-field input {
+  height: 35px;
+  font-size: 13px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--fg);
+  padding: 0 10px;
+  background: var(--bg);
+  box-shadow: none;
+}
+.ks-modal .ks-field input:focus {
+  border-color: var(--yi-focus);
+}
+.ks-modal .ks-choice {
+  font-size: 13px;
+  gap: 3px;
+}
+.ks-modal .ks-choice .btn {
+  font-size: 13px;
+  padding-inline: 8px;
+  gap: 5px;
+}
+.ks-modal .ks-preview > div,
+.ks-modal footer {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.ks-preview > div {
+  padding-bottom: 11px;
+  font-size: 13px;
+}
+.ks-preview span {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.ks-modal .ks-preview {
+  border-bottom: 1px solid var(--line);
+}
+.ks-modal .ks-sub {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 690px) {
+  .ks-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px 4px;
+    padding: 13px 0;
+  }
+  .ks-name {
+    grid-column: span 2;
+  }
+  .ks-symbol {
+    display: none;
+  }
+  .ks-actions .btn:first-child {
+    margin-right: 2px;
+  }
+  .ks-actions {
+    gap: 0;
+  }
+}
+@container (max-width: 500px) {
+  .ks-inner {
+    padding-top: 14px;
+  }
+  .ks-title {
+    width: 100%;
+    margin-bottom: 4px;
+  }
+  .ks-toolbar {
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .ks-toolbar > .btn:first-of-type {
+    margin-left: -8px;
+  }
+  .ks-recent .ks-event {
+    grid-template-columns: 1fr auto;
+    gap: 3px 6px;
+  }
+  .ks-recent .ks-event > div {
+    grid-row: 1;
+    grid-column: span 2;
+  }
+}
+@media (max-width: 500px) {
+  .ks-modal .ks-types .btn {
+    gap: 4px;
+    font-size: 12px;
+    padding: 0 3px;
+  }
+  .ks-modal .ks-event {
+    grid-template-columns: 1fr auto;
+    gap: 3px 6px;
+  }
+  .ks-modal .ks-event > div {
+    grid-row: 1;
+    grid-column: span 2;
+  }
+  .ks-modal .ks-field input {
+    font-size: 16px;
+  }
+}
+@media (max-width: 360px) {
+  .ks-modal .ks-pair {
+    grid-template-columns: 1fr;
+  }
+  .ks-modal .ks-types svg {
+    display: none;
+  }
+}
