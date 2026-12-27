@@ -1,5 +1,12 @@
 # 验证记录
 
+## 0.4.0 知识源与长期连接
+
+- [文件与运行明细](../scripts/test-sync-details.mjs)覆盖 106 份文件、6 种跳过原因、跨页搜索、未变化的失败项、显式重试、旧版记录与当前目录分离、明细轮转和跨库隔离。测试通过替身接收系统打开请求，并验证拒绝替换件、符号链接和越权路径。
+- [同步回归](../scripts/test-sync.mjs)验证按行导入超过旧配置限制的脚本输出，检查协议错误、取消和超时后游标及暂存文件。浏览器模式覆盖页内下钻、筛选及窄屏布局。
+- [本地 DSH 集成](../scripts/test-live-sync.mjs)在独立的测试目录写入 PDF、Word、Markdown、损坏文件和排除项，核对新旧两轮统计、重试与同一资料身份。
+- [授权升级](../scripts/test-mcp-access.mjs)区分仍有效、已过期和已撤销的连接。升级和重启后保留有效授权的权限，授权恢复测试独立执行。
+
 ## 0.3.0 MCP 连接权限
 
 用隔离的本地 DSH 安装包，在真实面板新建只读和管理连接，核对 Claude Code 和 Codex 配置。使用界面给出的启动参数分别建立 MCP SDK 会话，核对三项和六项工具。验证带目录、标签和来源的新增页立即可查、已发布页修改进入待审核、界面采纳后旧版可追溯。撤销后原进程也不能继续读写。
@@ -35,7 +42,7 @@
 
 ```sh
 npm pack --ignore-scripts --pack-destination /tmp
-pkg=/tmp/dsh-knowledge-0.3.0.tgz
+pkg=/tmp/dsh-knowledge-0.4.0.tgz
 node scripts/test-live-mcp.mjs "$pkg"
 node scripts/test-live-storage.mjs "$pkg"
 node scripts/test-panel.mjs "$pkg"

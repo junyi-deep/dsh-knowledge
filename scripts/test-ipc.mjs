@@ -284,7 +284,9 @@ try {
   const draft = await op('draft.create', { title: '幂等草稿', body: '草稿未发布' })
   const snapshot = join(temp, '独立快照.json')
   writeFileSync(snapshot, JSON.stringify(await op('snapshot')), { mode: 0o600 })
-  const issued = await op('connection.create', { name: '临时验收', days: 1 })
+  const issued = await op('connection.create', { name: '临时验收' })
+  assert.equal(issued.items[0].expires, null)
+  assert.equal(issued.items[0].status, 'active')
   assert.equal(resolve(issued.bin), bin)
   const { file, id, access } = issued.items[0]
   assert.equal(access, 'read')
@@ -367,6 +369,8 @@ try {
     (c) => c.name === '管理验收',
   )
   assert.equal(editable.access, 'manage')
+  assert.equal(editable.expires, null)
+  assert.equal(editable.status, 'active')
   await connect(manager, editable.file)
   const { tools } = await manager.listTools()
   for (const key of ['search', 'read', 'neighbors', 'folders', 'add', 'propose']) {

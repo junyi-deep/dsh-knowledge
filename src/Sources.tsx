@@ -26,7 +26,7 @@ type Props = {
 }
 const types = {
   local: { label: '本地目录', icon: FolderOpen },
-  wiki: { label: 'Wiki 脚本', icon: FileCode2 },
+  wiki: { label: '拉取脚本', icon: FileCode2 },
   git: { label: '托管 Git', icon: GitBranch },
 }
 type Kind = keyof typeof types
@@ -281,7 +281,7 @@ function Manager({ libraryId, libraryName, notify, onFiles }: Props) {
           <div className="ks-empty">
             <FolderOpen />
             <b>这个知识库还没有来源</b>
-            <p>添加本地目录、Wiki 脚本或托管 Git 仓库。</p>
+            <p>添加本地目录、拉取脚本或托管 Git 仓库。</p>
           </div>
         )}
         {sources.map((s) => {
@@ -442,7 +442,7 @@ function Manager({ libraryId, libraryName, notify, onFiles }: Props) {
               )}
               {draft.kind === 'wiki' && (
                 <>
-                  {field('location', 'Wiki 拉取脚本路径', '~/Scripts/pull-wiki.mjs')}
+                  {field('location', '拉取脚本路径', '~/Scripts/pull-wiki.mjs')}
                   <div className="ks-pair">
                     {field('cron', 'Cron（本地时区）')}
                     {field('externalId', '稳定字段 externalId', 'page.id')}

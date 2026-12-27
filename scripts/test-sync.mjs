@@ -32,9 +32,13 @@ db.exec(
   'PRAGMA foreign_keys=ON; CREATE TABLE fixture(id TEXT PRIMARY KEY,sourceId TEXT,revision TEXT,status TEXT,data TEXT)',
 )
 let credential = 'fake-token-one'
+const opened = []
 const environment = {
   db,
   dir,
+  openFile: async (file) => {
+    opened.push(file)
+  },
   hasLibrary: (l) => ['a', 'b'].includes(l),
   resolveCredential: async (key) => (key === 'TEST_TOKEN' ? credential : undefined),
   ingest: (item) => {
@@ -192,7 +196,7 @@ async function wiki() {
   `
   writeFileSync(path, program)
   const config = {
-    name: '团队 Wiki',
+    name: '团队脚本',
     kind: 'wiki',
     location: path,
     credential: 'TEST_TOKEN',
@@ -298,6 +302,102 @@ async function wiki() {
   assert.match((await run(id, 'failed')).message, /重新/)
   assert.equal(cursor(id), '5')
   console.log('脚本：本地 HTTP、确认、增量、全量、游标、凭据轮换、取消及脚本变化通过')
+}
+
+async function streamingPull() {
+  const path = join(root, '流式拉取.mjs')
+  const control = join(root, '拉取场景')
+  const stage = join(dir, 'staging', 'sync')
+  writeFileSync(
+    path,
+    `
+    import { readFileSync } from 'node:fs'
+    import { once } from 'node:events'
+    import { setTimeout as wait } from 'node:timers/promises'
+    const mode=()=>readFileSync(process.argv[2],'utf8')
+    const task=mode()
+    const {cursor}=JSON.parse(readFileSync(0,'utf8'))
+    const write=async bytes=>{ if(!process.stdout.write(bytes))await once(process.stdout,'drain') }
+    const send=record=>write(JSON.stringify(record)+'\\r\\n')
+    const count=task==='large'||task==='hold'?10:1
+    const revision=cursor?'2':'1'
+    await send({type:'begin',mode:'delta',schemaVersion:1,batchId:'batch-'+revision})
+    for(let i=0;i<count;i++){
+      const data={type:'upsert',externalId:'doc'+i,revision,title:'跨块记录'+i,format:'text',
+        content: count===1?'内容已变化':'文'.repeat(400000)+i}
+      const line=Buffer.from(JSON.stringify(data)+'\\r\\n')
+      if(i===0){
+        const split=line.indexOf('跨')+1
+        await write(line.subarray(0,split))
+        await wait(20)
+        await write(line.subarray(split))
+        if(task==='hold')while(mode()==='hold')await wait(20)
+        if(task==='hang')await wait(60000)
+      }else await write(line)
+    }
+    if(task==='bad-utf8')await write(Buffer.from([255,10]))
+    if(task!=='incomplete')await write(JSON.stringify({type:'end',complete:true,count:task==='wrong-count'?0:count,nextCursor:revision}))
+    if(task==='wrong-count'){await write('\\n');await wait(60000)}
+    if(task==='extra')await write('\\n{}\\n')
+    if(task==='exit')process.exitCode=7
+  `,
+  )
+  const config = {
+    kind: 'wiki',
+    name: '分批拉取',
+    location: path,
+    args: [control],
+    mode: 'delta',
+    timeout: 15,
+    maxMB: 1,
+  }
+  writeFileSync(control, 'large')
+  const { token } = await q('source.preview', { config })
+  const preview = await q('source.test', { token, confirmed: true })
+  assert.equal(preview.count, 10)
+  assert.equal(preview.examples[0], '跨块记录0')
+  await waitFor(() => !sync.busy())
+  assert.deepEqual(readdirSync(stage), [])
+  const { id } = await q('source.save', { token, confirmed: true })
+  writeFileSync(control, 'hold')
+  const running = await q('run.start', { sourceId: id })
+  const working = join(stage, running.id)
+  // Observe the first body on disk while the child is deliberately withholding
+  // all later records. Neither the mapping nor its cursor is published yet.
+  await waitFor(() => existsSync(working) && readdirSync(working).length > 0)
+  assert(!doc(id, 'doc0'))
+  assert.equal(cursor(id), null)
+  writeFileSync(control, 'continue')
+  await finished(running.id)
+  assert.equal(cursor(id), '1')
+  const last = doc(id, 'doc9')
+  assert(body(last.id).text === '文'.repeat(400000) + '9', '最后一条拉取记录正文必须完整')
+  assert(readFileSync(last.path).length > 1024 * 1024)
+  assert.equal(one('SELECT count(*) n FROM sync_docs WHERE sourceId=?', id).n, 10)
+  for (const test of ['incomplete', 'wrong-count', 'bad-utf8', 'extra', 'exit']) {
+    writeFileSync(control, test)
+    const failed = await run(id, 'failed')
+    if (test === 'wrong-count') assert.match(failed.message, /记录数不匹配/)
+    assert.equal(cursor(id), '1')
+    assert.equal(doc(id, 'doc0').remote, '1')
+    await waitFor(() => !sync.busy())
+    assert.deepEqual(readdirSync(stage), [])
+  }
+  const slow = await source({ ...config, name: '超时拉取', timeout: 1 })
+  writeFileSync(control, 'hang')
+  assert.match((await run(slow, 'failed')).message, /拉取脚本超时/)
+  assert.equal(cursor(slow), null)
+  await waitFor(() => !sync.busy())
+  assert.deepEqual(readdirSync(stage), [])
+  const canceled = await q('run.start', { sourceId: id })
+  const temp = join(stage, canceled.id)
+  await waitFor(() => existsSync(temp) && readdirSync(temp).length > 0)
+  await q('run.cancel', { id: canceled.id })
+  await finished(canceled.id, 'canceled')
+  await waitFor(() => !sync.busy())
+  assert.equal(cursor(id), '1')
+  assert.deepEqual(readdirSync(stage), [])
+  console.log('拉取脚本：旧 1 MiB 配置接收 12 MB、逐条暂存、UTF-8、协议错误、失败退出、超时与取消通过')
 }
 
 async function git() {
@@ -520,7 +620,7 @@ async function storagePaths() {
   assert.deepEqual(readdirSync(join(cacheDir, 'repos')), [gitId + '.git'])
   assert(!existsSync(join(dir, 'repos', gitId + '.git')))
   assert(doc(gitId, 'docs/b.md').path.startsWith(primary + '/'))
-  const config = { name: '移动设备 Wiki', kind: 'wiki', location: join(root, 'fetch.mjs') }
+  const config = { name: '移动设备脚本', kind: 'wiki', location: join(root, 'fetch.mjs') }
   const wikiId = await source(config)
   service.once('request', () => {
     offline = true
@@ -663,6 +763,13 @@ async function scale(id) {
 // Exercise the real React component and its data service over a browser binding.
 // No user profile, installed host, or generated plugin assets are involved.
 async function interfaceCheck() {
+  sync.start()
+  const files = join(root, '界面资料')
+  mkdirSync(files)
+  for (let i = 0; i < 45; i++) writeFileSync(join(files, '资料' + i + '.md'), '文档内容' + i)
+  writeFileSync(join(files, '损坏.pdf'), 'invalid')
+  writeFileSync(join(files, '封面.png'), 'skipped')
+  writeFileSync(join(files, '.隐藏文件.txt'), 'skipped')
   const { chromium } = await import('playwright')
   const { build } = await import('esbuild')
   const code = await build({
@@ -698,6 +805,18 @@ async function interfaceCheck() {
   page.setDefaultTimeout(4500)
   const byTip = (name) => page.getByRole('button', { name, exact: true })
   const click = (name) => byTip(name).click()
+  const inPage = async () => {
+    await page.locator('.sync-detail').waitFor()
+    assert.equal(await page.getByRole('dialog').count(), 0)
+    assert.equal(await page.locator('.sync-main:visible').count(), 0)
+    assert.equal(await page.locator('.sync-page:visible button:not([data-tip])').count(), 0)
+  }
+  const red = async (selector) => {
+    const node = page.locator(selector).first()
+    await node.waitFor()
+    const [r, g, b] = await node.evaluate((n) => getComputedStyle(n).color.match(/\d+/g).map(Number))
+    assert(r > g && r > b, 'Expected a red explanation at ' + selector)
+  }
   const ready = (view) =>
     page
       .locator('.sync-' + view + '[aria-busy="false"] tbody tr')
@@ -711,16 +830,20 @@ async function interfaceCheck() {
       }),
     )
     await page.goto('https://sync.invalid/')
-    await page.exposeFunction('pickDirectory', () => folder)
-    await page.exposeFunction('syncCall', (op, input) =>
-      op === 'folder.list' ? { items: [] } : sync.call(op, input),
-    )
+    let preview
+    await page.exposeFunction('pickDirectory', () => files)
+    await page.exposeFunction('syncCall', (op, input) => {
+      if (op === 'source.preview') preview = input.config
+      return op === 'folder.list' ? { items: [] } : sync.call(op, input)
+    })
     await page.addStyleTag({ content: css + '\n' + readFileSync('src/client/sync.css', 'utf8') })
     await page.addScriptTag({ content: code.outputFiles[0].text })
     await ready('source')
     await byTip('新增知识源').hover()
     await page.getByRole('tooltip', { name: '新增知识源' }).waitFor()
     await click('新增知识源')
+    assert.equal(await page.getByRole('dialog').count(), 0)
+    await page.getByLabel('单文件上限 (MiB)').waitFor()
     await page.getByLabel('来源名称').fill('浏览器资料')
     await click('在宿主中选择来源目录')
     await click('检查来源范围与可读资料')
@@ -734,13 +857,85 @@ async function interfaceCheck() {
     await click('保存来源，暂不执行同步')
     await byTip('查看知识源详情 浏览器资料').waitFor()
     const sourceId = one('SELECT id FROM sync_sources WHERE name=?', '浏览器资料').id
+    const firstRun = await run(sourceId)
+    await click('查看知识源详情 浏览器资料')
+    await inPage()
+    await byTip('重新提取上次失败的文件').waitFor()
+    const rows = page.locator('.sync-files tbody tr')
+    await rows.first().waitFor()
+    assert.equal(await rows.count(), 20)
+    const bounds = await page.locator('.sync-file-scroll').evaluate((node) => ({
+      height: node.clientHeight,
+      scroll: node.scrollHeight,
+      row: node.querySelector('tbody tr').getBoundingClientRect().height,
+    }))
+    assert(bounds.height < 320 && bounds.scroll > bounds.height && bounds.row < 32)
+    await red('.sync-files .sync-error')
+    await page.locator('.sync-files .sync-status[data-tone="error"] svg').first().waitFor()
+    await click('下一页文件')
+    await page.locator('.sync-files .sync-footer').getByText('第 2 页', { exact: false }).waitFor()
+    await page.getByLabel('搜索同步文件').fill('资料44.md')
+    const open = '用系统应用打开 资料44.md'
+    await byTip(open).hover()
+    await page.getByRole('tooltip', { name: open }).waitFor()
+    assert.equal(await rows.count(), 1)
+    await click(open)
+    await waitFor(() => opened.length)
+    assert.equal(opened.at(-1), await fsPromises.realpath(join(files, '资料44.md')))
+    await page.getByLabel('搜索同步文件').fill('')
+    await page.getByLabel('筛选文件状态').selectOption('error')
+    await byTip('用系统应用打开 损坏.pdf').waitFor()
+    assert.equal(await rows.count(), 1)
+    await page.locator('.sync-small').first().click()
+    await inPage()
+    await page.getByLabel('搜索变更文件').waitFor()
+    await page.locator('.sync-reasons').getByText(/PNG/).waitFor()
+    await page.getByLabel('筛选变更类型').selectOption('skipped')
+    await page.locator('.sync-files .sync-status[data-tone="warn"] svg').first().waitFor()
+    assert.equal(await rows.count(), 2)
+    assert.equal(await rows.locator('.sync-open').count(), 0)
+    await page.getByLabel('搜索变更文件').fill('封面')
+    await page.locator('.sync-files h3').getByText('变更明细 · 1').waitFor()
+    await page.getByLabel('搜索变更文件').fill('')
+    await page.getByLabel('筛选变更类型').selectOption('error')
+    await red('.sync-files .sync-error')
+    await click('用系统应用打开 损坏.pdf')
+    await waitFor(() => opened.length === 2)
+    assert.equal(opened.at(-1), await fsPromises.realpath(join(files, '损坏.pdf')))
+    await click('返回上一级')
+    await page.getByLabel('搜索同步文件').waitFor()
+    await click('返回上一级')
+    await ready('source')
+    assert.equal((await run(sourceId)).diff.unchangedErrors, 1)
+    await click('刷新当前列表')
+    const sourceRow = page.locator('.sync-source tbody tr').filter({ hasText: '浏览器资料' })
+    await sourceRow.locator('.sync-state [data-tone="error"] svg').waitFor()
+    await red('.sync-source tr:has-text("浏览器资料") .sync-result')
+    // A legacy record has no per-file skips. An explicit inspection must keep
+    // the current directory contents separate from the historical sample.
+    db.prepare("UPDATE sync_runs SET diff=json_remove(diff,'$.detailsVersion') WHERE id=?").run(firstRun.id)
+    await click('查看知识源详情 浏览器资料')
+    await page.locator('.sync-small').last().click()
+    await click('按当前规则重新核对本地目录')
+    await page.getByLabel('搜索当前跳过项').fill('封面')
+    assert.equal(await rows.count(), 1)
+    await click('返回历史变更')
+    await page.getByLabel('搜索变更文件').waitFor()
+    await click('返回上一级')
+    await page.getByLabel('搜索同步文件').waitFor()
+    await click('返回上一级')
+    console.log('页内下钻、分页搜索、旧版核对、提取失败与跳过图标、系统打开回调和逐级返回通过')
     await page.setViewportSize({ width: 320, height: 576 })
     await click('新增知识源')
-    await click('接入Wiki 脚本')
+    await click('接入Git 仓库')
+    await page.getByLabel('单文件上限 (MiB)').waitFor()
+    await click('接入拉取脚本')
+    assert.equal(await page.getByLabel(/上限/).count(), 0)
     await page.getByLabel('来源名称').fill('脚本权限确认')
     await page.getByLabel('脚本绝对路径').fill(join(root, 'fetch.mjs'))
     await click('仅检查脚本配置，不执行脚本')
     assert(await byTip('真实执行脚本并校验输出，不写入知识库').isDisabled())
+    assert.equal('maxMB' in preview, false)
     await page.getByLabel('同意使用本机账号权限执行此脚本').check()
     await click('真实执行脚本并校验输出，不写入知识库')
     await page.getByText('校验通过，共 1 条记录').waitFor()
@@ -782,11 +977,11 @@ async function interfaceCheck() {
       if (width >= 1024) assert(result.visible >= 12)
     }
     await byTip('查看定时任务详情 浏览器计划').click()
-    await page.getByRole('dialog').waitFor()
+    await inPage()
     await click('查看全部运行记录')
     await click('返回上一列表')
-    await page.getByRole('dialog').waitFor()
-    await click('关闭窗口')
+    await inPage()
+    await click('返回上一级')
     await page.setViewportSize({ width: 1024, height: 576 })
     for (const [view, label] of [
       ['schedule', '定时任务'],
@@ -832,6 +1027,7 @@ try {
   sync.start()
   const id = await files()
   await wiki()
+  await streamingPull()
   await git()
   await storagePaths()
   await plans(id)

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { mkdir, writeFile, link, copyFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { extract, readStable } from './files.ts'
+import { extract, readStable, skipReasons } from './files.ts'
 import { ensure, SyncFailure } from './process.ts'
 import { digest, type Item, type RecordData, type Snapshot, type Source } from './types.ts'
 
@@ -19,6 +19,7 @@ export type Mapping = {
   path: string
   status: 'missing' | 'deleted' | 'available' | 'error'
   metadata: string
+  error: string
 }
 type RecordChange = {
   file: RecordData
@@ -27,10 +28,16 @@ type RecordChange = {
   status: Mapping['status']
   newRevision: boolean
 }
-export type Decision = { signature: string; link: boolean }
+export type Decision = { signature?: string; link?: boolean; retryErrors?: boolean }
+export type Detail = { kind: string; to: string; from?: string; reason?: string; docId?: string }
 export type Diff = {
   counts: Record<string, number>
-  examples: Array<{ kind: string; from?: string; to: string; reason?: string }>
+  examples: Detail[]
+  matched: number
+  unchanged: number
+  unchangedErrors: number
+  skipReasons: Record<string, number>
+  detailsVersion: 1
   confirmation?: { signature: string; reasons: string[]; canLink: boolean }
 }
 export function compare(source: Source, previous: Mapping[], snapshot: Snapshot, decision?: Decision) {
@@ -49,7 +56,9 @@ export function compare(source: Source, previous: Mapping[], snapshot: Snapshot,
   const changes: RecordChange[] = []
   const reasons: string[] = []
   if (snapshot.rewritten) reasons.push('Git 历史发生改写，需要核对基准')
-  let ambiguous = 0
+  let ambiguous = 0,
+    unchanged = 0,
+    unchangedErrors = 0
   const signature = digest(
     JSON.stringify([
       source.id,
@@ -116,9 +125,13 @@ export function compare(source: Source, previous: Mapping[], snapshot: Snapshot,
       old.title === file.title &&
       old.url === (file.url || '') &&
       old.identity === (file.identity || '') &&
-      (!file.path || !!source.config.keep === (old.path !== file.path))
-    )
+      (!file.path || !!source.config.keep === (old.path !== file.path)) &&
+      !(decision?.retryErrors && old.status === 'error')
+    ) {
+      unchanged++
+      if (old.status === 'error') unchangedErrors++
       continue
+    }
     if (original && !old && original.key === key) {
       // A confirmed replacement retires the old identity before assigning this key to a new document.
       changes.push({
@@ -134,7 +147,15 @@ export function compare(source: Source, previous: Mapping[], snapshot: Snapshot,
       old,
       newRevision: changed || old?.status === 'error',
       status: 'available',
-      kind: !old ? '新增' : renamed ? '移动' : changed ? '更新' : '恢复',
+      kind: !old
+        ? '新增'
+        : renamed
+          ? '移动'
+          : changed
+            ? '更新'
+            : old.status === 'error'
+              ? '重试提取'
+              : '恢复',
     })
   }
   if (full)
@@ -161,13 +182,23 @@ export function compare(source: Source, previous: Mapping[], snapshot: Snapshot,
   const counts: Record<string, number> = {}
   for (const change of changes) counts[change.kind] = (counts[change.kind] ?? 0) + 1
   if (snapshot.skipped) counts['跳过'] = snapshot.skipped
+  const details: Detail[] = changes.map((c) => ({
+    kind: c.kind,
+    from: c.old?.key,
+    to: c.kind === '换件' ? c.old!.key : c.file.key,
+  }))
   const diff: Diff = {
     counts,
-    examples: changes.slice(0, 100).map((c) => ({ kind: c.kind, from: c.old?.key, to: c.file.key })),
+    matched: present.size,
+    unchanged,
+    unchangedErrors,
+    skipReasons: skipReasons(snapshot),
+    detailsVersion: 1,
+    examples: details.slice(0, 100),
   }
   if (reasons.length && decision?.signature !== signature)
     diff.confirmation = { signature, reasons, canLink: !!ambiguous }
-  return { changes, diff }
+  return { changes, diff, details }
 }
 
 async function publishOriginal(entry: string, dest: string, size: number, hash: string, signal: AbortSignal) {
@@ -195,6 +226,7 @@ export async function prepare(
   libraryDir: string,
   stage: string,
   signal: AbortSignal,
+  details: Detail[] = diff.examples,
 ) {
   const out: Array<{ mapping: Mapping; item: Item; body?: string }> = []
   const raw = join(libraryDir, 'raw', 'originals')
@@ -220,6 +252,7 @@ export async function prepare(
             status,
             path: source.config.kind === 'local' && !source.config.keep ? file.path! : old?.path || '',
             metadata: JSON.stringify(file.tags || []),
+            error: '',
           }
     const item: Item = {
       id,
@@ -238,12 +271,15 @@ export async function prepare(
     let body: string | undefined
     if (status === 'available' && newRevision) {
       const bytes =
-        file.bytes ?? (await readStable(file.path!, source.config.maxMB * 1024 * 1024, signal)).bytes
+        file.bytes ??
+        (file.staged
+          ? (await readStable(file.staged.path, file.staged.size, signal)).bytes
+          : (await readStable(file.path!, source.config.maxMB * 1024 * 1024, signal)).bytes)
       ensure(digest(bytes) === file.hash, '准备期间文件已更新，请重试')
       if (source.config.kind !== 'local' || source.config.keep) {
         const dest = join(raw, file.hash + '.' + file.format)
-        const entry = join(stage, id)
-        await writeFile(entry, bytes, { mode: 0o600 })
+        const entry = file.staged?.path ?? join(stage, id)
+        if (!file.staged) await writeFile(entry, bytes, { mode: 0o600 })
         await publishOriginal(entry, dest, bytes.length, file.hash, signal)
         item.path = mapping.path = dest
       }
@@ -255,13 +291,15 @@ export async function prepare(
         item.status = mapping.status = 'error'
         item.error = error instanceof SyncFailure ? error.message : '无法提取正文，请检查加密、格式或文本编码'
         diff.counts['提取失败'] = (diff.counts['提取失败'] || 0) + 1
-        if (diff.examples[i]) diff.examples[i].reason = item.error
+        if (details[i]) details[i].reason = item.error
       }
       if (result) {
         body = join(stage, id + '.json')
         await writeFile(body, JSON.stringify(result), { mode: 0o600 })
       }
     }
+    mapping.error = item.error || ''
+    if (details[i]) details[i].docId = id
     out.push({ mapping, item, body })
   }
   return out

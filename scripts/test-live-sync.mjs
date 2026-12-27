@@ -1,5 +1,5 @@
 // macOS DSH Tauri 0.3.0-rc.4. Run after building and packing the local plugin:
-// node scripts/test-live-sync.mjs /absolute/path/to/dsh-knowledge-0.3.0.tgz
+// node scripts/test-live-sync.mjs /absolute/path/to/dsh-knowledge-0.4.0.tgz
 // The isolated host owns the timer. The browser never opens the Knowledge panel.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -95,8 +95,8 @@ async function add(config) {
   const { token } = await call('source.preview', { config })
   return (await call('source.save', { token, confirmed: true })).id
 }
-async function run(sourceId, status = 'success') {
-  const { id } = await call('run.start', { sourceId })
+async function run(sourceId, status = 'success', extra = {}) {
+  const { id } = await call('run.start', { sourceId, ...extra })
   const job = await until(async () => {
     const r = await call('run.get', { id })
     if (!['running', 'queued'].includes(r.status)) return r
@@ -154,7 +154,28 @@ async function test() {
   }
   const id = await add({ name: '参考', kind: 'local', location: folder, keep: true })
   await assert.rejects(call('source.get', { id, libraryId: another }))
-  await run(id)
+  writeFileSync(join(folder, '保留.epub'), 'unsupported')
+  writeFileSync(join(folder, '.DS_Store'), '')
+  const firstJob = await run(id)
+  assert.equal(firstJob.diff.counts['跳过'], 2)
+  const failures = await call('source.files', { id, query: 'PDF', status: 'error' })
+  assert.equal(failures.total, 1)
+  assert.equal(failures.items[0].key, '损坏.pdf')
+  assert(failures.items[0].error && failures.items[0].canOpen)
+  const skipped = await call('run.files', { id: firstJob.id, kind: 'skipped', query: 'EPUB' })
+  assert.equal(skipped.total, 1)
+  assert.match(skipped.items[0].reason, /EPUB/)
+  assert.equal((await call('source.inspect', { id, runId: firstJob.id })).skipped, 2)
+  const unchanged = await run(id)
+  assert.equal(unchanged.diff.unchanged, 5)
+  assert.equal(unchanged.diff.unchangedErrors, 1)
+  assert.match(unchanged.message, /上次失败未重试/)
+  const retried = await run(id, 'success', { retryErrors: true })
+  assert.equal(retried.diff.counts['重试提取'], 1)
+  assert.equal(
+    (await call('run.files', { id: retried.id, kind: 'error' })).items[0].docId,
+    failures.items[0].id,
+  )
   const docs = await rows(id)
   assert.equal(docs.length, 5)
   for (const row of docs) {

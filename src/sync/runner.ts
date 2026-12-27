@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { scan } from './files.ts'
-import { compare, prepare, type Decision, type Diff, type Mapping } from './collect.ts'
+import { compare, prepare, type Decision, type Diff, type Mapping, type Detail } from './collect.ts'
 import { SyncStore, type Row } from './store.ts'
 import { pullGit, pullWiki } from './remote.ts'
 import { upcoming, type Timing } from './time.ts'
@@ -22,6 +22,7 @@ const storageColumns = [
   'url',
   'status',
   'metadata',
+  'error',
 ] as const
 const upsert =
   'INSERT INTO sync_docs(sourceId,' +
@@ -284,19 +285,24 @@ export class Runner {
       const revision = row.remote!
       const last = latest.get(sourceId, row.key)
       if (last?.revision === revision) {
-        ensure(last.hash === row.hash, '同一 Wiki 修订对应不同内容或删除操作')
+        ensure(last.hash === row.hash, '同一拉取脚本修订对应不同内容或删除操作')
         continue
       }
       if (last && /^\d+$/.test(String(last.revision)) && /^\d+$/.test(revision)) {
-        ensure(BigInt(revision) > BigInt(String(last.revision)), 'Wiki 修订号回退，请核查上游版本')
+        ensure(BigInt(revision) > BigInt(String(last.revision)), '拉取脚本修订号回退，请核查上游版本')
       }
-      ensure(insert.run(sourceId, row.key, revision, row.hash).changes, 'Wiki 事件顺序错误，请检查上游游标')
+      ensure(
+        insert.run(sourceId, row.key, revision, row.hash).changes,
+        '拉取脚本事件顺序错误，请检查上游游标',
+      )
     }
   }
   private async perform(source: Source, row: Row, signal: AbortSignal) {
     const { libraryId: l, config } = source
     const { ingest } = this.env
     let stage: string | undefined
+    let details: Detail[] = [],
+      skips: Detail[] = []
     let phase = '检查来源',
       diff: Diff | undefined
     try {
@@ -318,20 +324,23 @@ export class Runner {
         ),
       }
       phase = '拉取'
+      if (config.kind === 'wiki') stage = paths.cachePath('staging', row.id)
       const snapshot = await (config.kind === 'local'
         ? scan(ctx)
         : config.kind === 'wiki'
-          ? pullWiki(ctx)
+          ? pullWiki({ ...ctx, runId: row.id })
           : pullGit(ctx))
       phase = '核对'
       const result = compare(source, previous, snapshot, row.decision ? JSON.parse(row.decision) : undefined)
       diff = result.diff
+      details = result.details
+      skips = snapshot.skippedItems || []
       ensure(!diff.confirmation, '来源变化需要确认，请查看差异')
       this.db.run("UPDATE sync_runs SET phase='提取' WHERE id=?", row.id)
       phase = '提取'
       checkLibrary()
       stage = paths.cachePath('staging', row.id)
-      const docs = await prepare(source, result.changes, diff, paths.libraryDir, stage, signal)
+      const docs = await prepare(source, result.changes, diff, paths.libraryDir, stage, signal, details)
       phase = '提交'
       signal.throwIfAborted()
       checkLibrary()
@@ -350,19 +359,21 @@ export class Runner {
         if (config.kind === 'wiki') this.commitWikiVersions(source.id, snapshot.rows)
         const statement = this.db.db.prepare(upsert)
         for (const { mapping, item, body } of docs) {
-          if (body) Object.assign(item, JSON.parse(readFileSync(body, 'utf8')))
-          ingest(item)
+          ingest(body ? { ...item, ...JSON.parse(readFileSync(body, 'utf8')) } : item)
           statement.run(source.id, ...storageColumns.map((c) => mapping[c]))
         }
         this.db.run('UPDATE sync_sources SET cursor=? WHERE id=?', snapshot.cursor ?? null, source.id)
         const count = docs.length
-        const msg = diff!.counts['提取失败']
-          ? count + ' 份变更，' + diff!.counts['提取失败'] + ' 份提取失败'
-          : count
-            ? '更新 ' + count + ' 份'
-            : snapshot.skipped
-              ? '跳过 ' + snapshot.skipped + ' 项'
-              : '无变化'
+        const msg = [
+          count ? count + ' 份变更' : '无变更',
+          diff!.counts['提取失败'] ? diff!.counts['提取失败'] + ' 份提取失败' : '',
+          diff!.unchanged ? diff!.unchanged + ' 份未变化' : '',
+          diff!.unchangedErrors ? diff!.unchangedErrors + ' 份上次失败未重试' : '',
+          snapshot.skipped ? '跳过 ' + snapshot.skipped + ' 项' : '',
+        ]
+          .filter(Boolean)
+          .join('，')
+        this.db.saveDetails(row.id, details, skips)
         this.db.run(
           "UPDATE sync_runs SET status='success',phase='完成',ended=?,message=?,diff=? WHERE id=?",
           Date.now(),
@@ -384,17 +395,25 @@ export class Runner {
       const state = signal.aborted ? 'canceled' : retry ? 'queued' : 'failed'
       const msg = signal.aborted ? '已取消' : describeFailure(err)
       const next = now + Math.trunc(2000 * 2 ** (job.attempt - 1) * (1 + Math.random() / 3))
-      this.db.run(
-        'UPDATE sync_runs SET status=?,message=?,phase=?,ended=?,readyAt=?,diff=? WHERE id=?',
-        state,
-        msg,
-        phase,
-        retry ? null : now,
-        next,
-        diff ? JSON.stringify(diff) : null,
-        row.id,
-      )
-      this.db.bump(l)
+      this.db.tx(() => {
+        if (diff)
+          this.db.saveDetails(
+            row.id,
+            details.map(({ docId, ...entry }) => entry),
+            skips,
+          )
+        this.db.run(
+          'UPDATE sync_runs SET status=?,message=?,phase=?,ended=?,readyAt=?,diff=? WHERE id=?',
+          state,
+          msg,
+          phase,
+          retry ? null : now,
+          next,
+          diff ? JSON.stringify(diff) : null,
+          row.id,
+        )
+        this.db.bump(l)
+      })
     } finally {
       if (stage) await clearStage(this.env, row.id, stage).catch(() => {})
     }

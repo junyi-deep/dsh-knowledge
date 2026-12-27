@@ -1,5 +1,5 @@
-// macOS. Run from a checkout containing v0.1.0 with a built local 0.3.0 tarball.
-// node scripts/test-live-storage.mjs /tmp/dsh-knowledge-0.3.0.tgz
+// macOS. Run from a checkout containing v0.1.0 with a built local 0.4.0 tarball.
+// node scripts/test-live-storage.mjs /tmp/dsh-knowledge-0.4.0.tgz
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -14,7 +14,7 @@ import { isolated } from './dsh-isolated.mjs'
 import { overlay } from './dsh-probe.mjs'
 import { modelServer } from './dsh-model.mjs'
 
-assert.equal(process.argv.length, 3, 'Provide the absolute path of a local 0.3.0 tarball')
+assert.equal(process.argv.length, 3, 'Provide the absolute path of a local 0.4.0 tarball')
 const candidate = realpathSync(process.argv[2])
 assert.ok(candidate.endsWith('.tgz'))
 // Satisfy first-run setup with a local synthetic provider. No real keys or
@@ -350,7 +350,7 @@ async function verifyUpgrade() {
   await moveAuxiliary('cache', destinations.cache)
   await moveAuxiliary('backup', destinations.backup)
   await verifyData(true)
-  console.log('0.3.0 upgrade, global moves, independent library, cache and backup moves verified')
+  console.log('0.4.0 upgrade, global moves, independent library, cache and backup moves verified')
   await stop()
   await start()
   current = locations(await status())
@@ -381,7 +381,7 @@ try {
   await start()
   await seedLegacy()
   await stop()
-  install(candidate, '0.3.0')
+  install(candidate, '0.4.0')
   await start()
   await verifyUpgrade()
 } catch (error) {

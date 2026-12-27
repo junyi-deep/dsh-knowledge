@@ -24,6 +24,7 @@ type Options = {
   env?: Record<string, string>
   input?: string | Buffer
   maxBytes?: number
+  consume?: (stream: AsyncIterable<Buffer>) => Promise<void>
   timeout?: number
   label: string
   git?: boolean
@@ -62,11 +63,18 @@ export function execute(command: string, args: string[], options: Options) {
     const chunks: Buffer[] = []
     let bytes = 0,
       error = ''
-    child.stdout.on('data', (chunk: Buffer) => {
-      bytes += chunk.length
-      if (bytes > maxBytes) stop(new SyncFailure(label + '输出超限'))
-      else chunks.push(chunk)
+    // A streaming consumer drives the pipe with backpressure. The byte budget
+    // applies only to commands that intentionally return a single Buffer.
+    const consuming = options.consume?.(child.stdout).catch((err) => {
+      stop(err instanceof Error ? err : new SyncFailure(label + '输出无效'))
     })
+    if (!consuming) {
+      child.stdout.on('data', (chunk: Buffer) => {
+        bytes += chunk.length
+        if (bytes > maxBytes) stop(new SyncFailure(label + '输出超限'))
+        else chunks.push(chunk)
+      })
+    }
     child.stderr.on('data', (chunk: Buffer) => {
       if (error.length < 4096) error += chunk.toString('utf8', 0, 4096)
     })
@@ -75,7 +83,9 @@ export function execute(command: string, args: string[], options: Options) {
     })
     child.stdin.on('error', () => {})
     child.stdin.end(input)
-    child.on('close', (code) => {
+    child.on('close', async (code) => {
+      // A child can close its pipe while the final record is being staged.
+      await consuming
       clearTimeout(timer)
       signal.removeEventListener('abort', abort)
       if (failure) return reject(failure)

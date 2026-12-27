@@ -5,10 +5,11 @@ import { SyncStore, type Row, type View } from './store.ts'
 import { Runner, describeFailure } from './runner.ts'
 import { ensure, SyncFailure } from './process.ts'
 import { configuration, digest, type Environment, type Source, type Snapshot } from './types.ts'
-import { checkedLocal, scan } from './files.ts'
+import { checkedLocal, scan, skipReasons } from './files.ts'
 import { checkGit, pullGit, pullWiki, wikiProof } from './remote.ts'
 import { timing, upcoming } from './time.ts'
 import { storage } from './storage.ts'
+import { sourceFiles, runFiles, openDocument, inspectLocal } from './details.ts'
 import type { Mapping } from './collect.ts'
 
 const label = z.string().trim().min(1).max(100)
@@ -113,6 +114,7 @@ export function createSync(env: Environment) {
       token: issue(l, 'config', { source }),
       count: snapshot?.rows.length,
       skipped: snapshot?.skipped,
+      skipReasons: snapshot ? skipReasons(snapshot) : undefined,
       examples: snapshot?.rows.slice(0, 5).map((row) => row.key),
       scriptHash,
       plans: old ? db.one('SELECT count(*) AS n FROM sync_schedules WHERE sourceId=?', old.id)?.n : 0,
@@ -267,6 +269,7 @@ export function createSync(env: Environment) {
     const source = db.source(l, old.sourceId)
     ensure(old.configRev === source.revision, '来源已更改，请从知识源页面重新同步')
     const confirmation = old.diff?.confirmation
+    const retryErrors = !!(old.decision && JSON.parse(old.decision).retryErrors)
     ensure(
       !confirmation || (x.signature === confirmation.signature && typeof x.link === 'boolean'),
       '请先确认差异',
@@ -280,7 +283,13 @@ export function createSync(env: Environment) {
       'retry',
       plan,
       undefined,
-      confirmation ? { signature: x.signature, link: x.link } : undefined,
+      confirmation || retryErrors
+        ? {
+            signature: confirmation?.signature,
+            link: x.link,
+            retryErrors,
+          }
+        : undefined,
     )
   }
   function freeze(l: string, view: View, x: Row) {
@@ -347,7 +356,13 @@ export function createSync(env: Environment) {
         const plan = x.scheduleId ? db.schedule(l, x.scheduleId) : undefined
         const source = db.source(l, plan?.sourceId || x.sourceId)
         if (x.expectedRevision !== undefined) guard(plan || source, x)
-        return runner.enqueue(source, 'manual', plan)
+        return runner.enqueue(
+          source,
+          'manual',
+          plan,
+          undefined,
+          x.retryErrors === true ? { retryErrors: true } : undefined,
+        )
       }
       case 'run.retry':
         return retry(l, x)
@@ -416,10 +431,18 @@ export function createSync(env: Environment) {
           const credential = source.config.credential
             ? await env.resolveCredential(source.config.credential)
             : undefined
-          ensure(!source.config.credential || credential, '请先配置 Wiki 凭据')
+          ensure(!source.config.credential || credential, '请先配置拉取脚本凭据')
           const data = await pullWiki({ source, credential, signal: abort, ...(await storage(env, l)) })
           return { count: data.rows.length, examples: data.rows.slice(0, 5).map((r) => r.title) }
         }
+        case 'source.files':
+          return sourceFiles(db, l, x)
+        case 'source.open':
+          return await openDocument(db, env, l, x, abort)
+        case 'source.inspect':
+          return await inspectLocal(db, env, l, x, abort)
+        case 'run.files':
+          return runFiles(db, l, x)
         case 'source.get': {
           const s = db.source(l, x.id)
           return {
@@ -428,7 +451,12 @@ export function createSync(env: Environment) {
             config: s.config,
             enabled: s.enabled,
             verified: !!s.proof,
-            documents: db.one('SELECT count(*) AS n FROM sync_docs WHERE sourceId=?', x.id)?.n,
+            documents: db.one(
+              "SELECT count(*) AS n FROM sync_docs WHERE sourceId=? AND status<>'deleted'",
+              x.id,
+            )?.n,
+            errors: db.one("SELECT count(*) AS n FROM sync_docs WHERE sourceId=? AND status='error'", x.id)
+              ?.n,
             plans: db.one('SELECT count(*) AS n FROM sync_schedules WHERE sourceId=?', x.id)?.n,
           }
         }

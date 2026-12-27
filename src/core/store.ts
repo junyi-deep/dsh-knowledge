@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS kb_replay(id TEXT PRIMARY KEY,digest TEXT,result TEXT
 CREATE TABLE IF NOT EXISTS kb_dirty(libraryId TEXT,id TEXT,PRIMARY KEY(libraryId,id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kb_index_keys(libraryId TEXT PRIMARY KEY,token TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kb_locations(libraryId TEXT PRIMARY KEY,folder TEXT NOT NULL);
-PRAGMA user_version=3;
+PRAGMA user_version=4;
 `
 
 export class Store {
@@ -99,14 +99,22 @@ export class Store {
         'PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL',
       )
       const old = this.one('pragma user_version')!.user_version
-      if (old > 3) fail('数据库版本更高，请更新插件。', 'SCHEMA')
+      if (old > 4) fail('数据库版本更高，请更新插件。', 'SCHEMA')
       this.tx(() => {
         this.db.exec(schema)
-        // Every previously issued connection keeps read-only access. The
-        // descriptor remains unchanged and cannot be used to choose a role.
+        // Pre-v3 descriptors keep read-only access. Existing roles are unchanged.
         if (!this.one("SELECT 1 FROM pragma_table_info('kb_clients') WHERE name='access'"))
           this.db.exec(
             "ALTER TABLE kb_clients ADD COLUMN access TEXT NOT NULL DEFAULT 'read' CHECK (access IN ('read','manage'))",
+          )
+        // In v4 only NULL grants access. Classify legacy deadlines exactly once,
+        // so expired or invalid grants stay disabled even if the clock changes.
+        if (old < 4)
+          this.run(
+            `UPDATE kb_clients SET expires=CASE
+              WHEN typeof(expires) IN ('integer','real') AND expires>? THEN NULL
+              ELSE coalesce(expires,0) END`,
+            Date.now(),
           )
         if (old === 1) {
           this.db.exec(

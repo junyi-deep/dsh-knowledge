@@ -78,11 +78,10 @@ export function connections(c: Catalog, home = c.s.dir) {
         const id = required(request.id)
         const row =
           s.one(
-            'SELECT * FROM kb_clients WHERE id=? AND token=? AND expires>?',
+            'SELECT * FROM kb_clients WHERE id=? AND token=? AND expires IS NULL',
             id,
             hash(required(request.token)),
-            Date.now(),
-          ) || fail('连接已撤销')
+          ) || fail('连接已失效')
         const op = request.op
         if (Object.hasOwn(request.input, 'libraryId')) fail('连接只允许访问绑定的知识库')
         const args = { ...request.input, libraryId: row.libraryId }
@@ -106,7 +105,9 @@ export function connections(c: Catalog, home = c.s.dir) {
           'SELECT id,name,expires,created,access FROM kb_clients WHERE libraryId=? ORDER BY created DESC LIMIT 100',
           l,
         )
-        .map((r) => ({ ...r, file: file(r.id) })),
+        .map((r) =>
+          r.expires === null ? { ...r, status: 'active', file: file(r.id) } : { ...r, status: 'expired' },
+        ),
     }
   }
   return {
@@ -135,14 +136,12 @@ export function connections(c: Catalog, home = c.s.dir) {
         const access = z.enum(['read', 'manage']).default('read').parse(i.access)
         const id = uid(),
           token = randomBytes(32).toString('hex')
-        const expires = Date.now() + 86400000 * Math.min(365, Math.max(1, Number(i.days) || 30))
         s.run(
-          'INSERT INTO kb_clients(id,libraryId,name,token,expires,created,access) VALUES(?,?,?,?,?,?,?)',
+          'INSERT INTO kb_clients(id,libraryId,name,token,expires,created,access) VALUES(?,?,?,?,NULL,?,?)',
           id,
           l,
           required(i.name, 100),
           hash(token),
-          expires,
           Date.now(),
           access,
         )

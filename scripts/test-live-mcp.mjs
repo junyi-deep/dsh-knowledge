@@ -1,5 +1,5 @@
 // Run against a packed local candidate, using the macOS DSH 0.3.0-rc.4 runtime.
-// node scripts/test-live-mcp.mjs /absolute/path/to/dsh-knowledge-0.3.0.tgz
+// node scripts/test-live-mcp.mjs /absolute/path/to/dsh-knowledge-0.4.0.tgz
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -33,7 +33,7 @@ const title = 'SyntheticTransit311'
 const body = '合成线路每班间隔 12 分钟。'
 const revision = '合成线路间隔已调整为 9 分钟。PROPOSAL842'
 const accessNames = { read: '合成只读', manage: '合成管理' }
-const version = '0.3.0'
+const version = '0.4.0'
 let browser,
   page,
   host,
@@ -90,8 +90,10 @@ async function boot() {
     .getByRole('dialog')
     .filter({ hasText: 'Preview Notice' })
     .getByRole('button', { name: 'Continue' })
-  await notice.waitFor({ timeout: 3000 }).catch(() => {})
-  if (await notice.isVisible()) await notice.click()
+  // The preview notice can arrive after the first knowledge API call.
+  await page.addLocatorHandler(notice, async (button) => button.click())
+  const signIn = page.getByRole('dialog').getByRole('button', { name: 'Sign in', exact: true }).first()
+  await page.addLocatorHandler(signIn, async () => page.keyboard.press('Escape'))
   await until(() => existsSync(join(fixture.cwd, 'deepseek-harness/default-workspace')), 'isolated workspace')
   await until(async () => {
     try {
@@ -144,16 +146,19 @@ const connectionButton = (name) => button('查看 ' + name + ' 的接入配置')
 async function createConnection(access) {
   const name = accessNames[access]
   const manage = access === 'manage'
-  await click('新建 30 天的连接，默认只读，可选管理知识')
+  await click('新建连接，默认只读，可选管理知识')
   await fill('连接名称', name)
   const radio = (name) => page.getByRole('radio', { name, exact: true })
   await radio('只读').and(page.locator('[aria-checked="true"],input:checked')).waitFor()
   if (manage) await radio('管理知识').click()
   await click(manage ? '创建管理连接' : '创建')
   await connectionButton(name).click()
+  await connectionButton(name).getByText('长期有效', { exact: true }).waitFor()
   const list = await call('connection.list', { libraryId })
   const stored = list.items.find((row) => row.name === name)
   assert.equal(stored.access, access)
+  assert.equal(stored.expires, null)
+  assert.equal(stored.status, 'active')
   assert.ok(realpathSync(stored.file).startsWith(root + sep))
   assert.ok(realpathSync(list.bin).startsWith(realpathSync(fixture.profile) + sep))
   const serverName = manage ? 'knowledge_manage' : 'knowledge'

@@ -1,10 +1,10 @@
-import { access, mkdir, realpath, stat } from 'node:fs/promises'
+import { access, mkdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { constants } from 'node:fs'
 import { z } from 'zod'
 import { digest, type Config, type FetchContext, type Snapshot, type RecordData } from './types.ts'
 import { ensure, execute, pathEnv, SyncFailure } from './process.ts'
-import { accepts, formatOf, readStable } from './files.ts'
+import { rejection, formatOf, readStable } from './files.ts'
 import { externalPath, isPrivate } from './storage.ts'
 
 const safeUrl = z
@@ -85,16 +85,45 @@ export async function wikiProof(config: Config, signal: AbortSignal, privateRoot
   throw new SyncFailure('请选择可执行的解释器，例如 node、python3 或绝对路径')
 }
 
+// Decode partial UTF-8 characters and hold just the current NDJSON record.
+// Total stdout is not accumulated or capped by the single-file size setting.
+async function* lines(stream: AsyncIterable<Buffer>) {
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let pending = ''
+  for await (const chunk of stream) {
+    const text = decoder.decode(chunk, { stream: true })
+    let start = 0
+    while (start < text.length) {
+      const end = text.indexOf('\n', start)
+      pending += text.slice(start, end < 0 ? text.length : end)
+      if (end < 0) break
+      yield pending
+      pending = ''
+      start = end + 1
+    }
+  }
+  pending += decoder.decode()
+  if (pending) yield pending
+}
+
 export async function pullWiki({
   source,
   signal,
   credential,
   privateRoots,
+  cachePath,
+  runId,
 }: FetchContext): Promise<Snapshot> {
   const c = source.config
   const { proof, command, cwd } = await wikiProof(c, signal, privateRoots)
   ensure(proof === source.proof, '脚本或解释器已变化，请重新检查并确认来源')
-  const result = await execute(command, [c.location, ...c.args], {
+  const rows: RecordData[] = []
+  const keys = new Set<string>()
+  let begin: z.infer<typeof header> | undefined
+  let end: z.infer<typeof footer> | undefined
+  const invalid = '拉取脚本 NDJSON 不完整或格式无效，请检查 schemaVersion、稳定 ID 和结束标记'
+  if (runId) await mkdir(cachePath('staging', runId), { recursive: true, mode: 0o700 })
+  await execute(command, [c.location, ...c.args], {
     signal,
     cwd,
     // macOS DSH ships Electron as process.execPath. Child scripts must stay in
@@ -104,52 +133,76 @@ export async function pullWiki({
       ...(credential ? { DSH_KNOWLEDGE_TOKEN: credential } : {}),
     },
     timeout: c.timeout * 1000,
-    maxBytes: c.maxMB * 1024 * 1024,
-    label: 'Wiki 脚本',
+    label: '拉取脚本',
     input:
       JSON.stringify({ schemaVersion: 1, sourceId: source.id, mode: c.mode, cursor: source.cursor }) + '\n',
-  })
-  try {
-    const lines = new TextDecoder('utf-8', { fatal: true }).decode(result).trim().split(/\r?\n/)
-    const parse = (line: string) =>
-      JSON.parse(line, (_key, value) => {
-        if (credential && typeof value === 'string' && value.includes(credential))
-          throw new SyncFailure('脚本输出包含凭据，已丢弃本批次')
-        return value
-      })
-    const start = header.parse(parse(lines[0]))
-    const end = footer.parse(parse(lines.at(-1)!))
-    ensure(start.mode === c.mode && end.count === lines.length - 2, 'Wiki 模式或记录数不匹配')
-    ensure(c.mode === 'full' || !!end.nextCursor, '增量更新需要 nextCursor')
-    const rows: RecordData[] = []
-    const keys = new Set<string>()
-    for (const line of lines.slice(1, -1)) {
-      const data = change.parse(parse(line))
-      const key = data.externalId
-      ensure(!keys.has(key), 'Wiki 批次中有重复的外部 ID')
-      keys.add(key)
-      const base = { key, remote: data.revision, location: 'Wiki · ' + key + ' · 修订 ' + data.revision }
-      if (data.type === 'delete') {
-        rows.push({ ...base, title: key, hash: '', format: 'md', removed: true })
-      } else {
-        const bytes = Buffer.from(data.content)
-        const format = { markdown: 'md', text: 'txt', html: 'html' }[data.format]
-        rows.push({
-          ...base,
-          title: data.title,
-          bytes,
-          format,
-          hash: digest(bytes),
-          url: data.url,
-          tags: data.tags,
-        })
+    async consume(stream) {
+      try {
+        for await (const line of lines(stream)) {
+          signal.throwIfAborted()
+          if ((!begin || end) && !line.trim()) continue
+          ensure(!end, '拉取脚本结束标记后仍有输出')
+          const parsed = JSON.parse(line, (_key, value) => {
+            if (credential && typeof value === 'string' && value.includes(credential))
+              throw new SyncFailure('拉取脚本输出包含凭据，已丢弃本批次')
+            return value
+          })
+          if (!begin) {
+            begin = header.parse(parsed)
+            ensure(begin.mode === c.mode, '拉取脚本同步模式不匹配')
+            continue
+          }
+          if (parsed?.type === 'end') {
+            end = footer.parse(parsed)
+            ensure(end.count === rows.length, '拉取脚本记录数不匹配')
+            ensure(c.mode === 'full' || !!end.nextCursor, '增量更新需要 nextCursor')
+            continue
+          }
+          const data = change.parse(parsed)
+          const key = data.externalId
+          ensure(!keys.has(key), '拉取脚本批次中有重复的外部 ID')
+          keys.add(key)
+          const base = {
+            key,
+            remote: data.revision,
+            location: '拉取脚本 · ' + key + ' · 修订 ' + data.revision,
+          }
+          if (data.type === 'delete') {
+            rows.push({ ...base, title: key, hash: '', format: 'md', removed: true })
+            continue
+          }
+          // The preview validates the protocol without persisting content.
+          // A real run retains only metadata and the path to each staged body.
+          let staged
+          if (runId) {
+            const path = join(cachePath('staging', runId), 'pull-' + rows.length)
+            await writeFile(path, data.content, { flag: 'wx', mode: 0o600, signal })
+            staged = { path, size: Buffer.byteLength(data.content) }
+          }
+          rows.push({
+            ...base,
+            title: data.title,
+            staged,
+            format: { markdown: 'md', text: 'txt', html: 'html' }[data.format],
+            hash: digest(data.content),
+            url: data.url,
+            tags: data.tags,
+          })
+        }
+      } catch (err) {
+        if (
+          err instanceof z.ZodError ||
+          err instanceof SyntaxError ||
+          err instanceof TypeError ||
+          err instanceof RangeError
+        )
+          throw new SyncFailure(invalid)
+        throw err
       }
-    }
-    return { rows, skipped: 0, full: c.mode === 'full', cursor: end.nextCursor, batch: start.batchId }
-  } catch (err) {
-    if (err instanceof SyncFailure) throw err
-    throw new SyncFailure('Wiki NDJSON 不完整或格式无效，请检查 schemaVersion、稳定 ID 和结束标记')
-  }
+    },
+  })
+  if (!begin || !end) throw new SyncFailure(invalid)
+  return { rows, skipped: 0, full: c.mode === 'full', cursor: end.nextCursor, batch: begin.batchId }
 }
 
 export function checkGit(c: Config) {
@@ -267,7 +320,7 @@ export async function pullGit({
   }
   const listing = (await git(['ls-tree', '-rlz', current], 32 * 1024 * 1024)).toString().split('\0')
   const rows: RecordData[] = []
-  let skipped = 0
+  const skippedItems: NonNullable<Snapshot['skippedItems']> = []
   const prefix = c.subdir ? c.subdir + '/' : ''
   let found = !prefix
   for (const line of listing) {
@@ -277,14 +330,17 @@ export async function pullGit({
     if (!key.startsWith(prefix)) continue
     found = true
     const [mode, kind, oid, size] = line.slice(0, tab).split(/\s+/)
-    if (
-      !/^100(644|755)$/.test(mode) ||
-      kind !== 'blob' ||
-      Number(size) > c.maxMB * 1024 * 1024 ||
-      (origin && isPrivate(privateRoots, join(origin, key))) ||
-      !accepts(c, key.slice(prefix.length))
-    ) {
-      skipped++
+    const reason =
+      mode === '120000'
+        ? '符号链接'
+        : !/^100(644|755)$/.test(mode) || kind !== 'blob'
+          ? '非普通文件'
+          : origin && isPrivate(privateRoots, join(origin, key))
+            ? '插件内部目录'
+            : rejection(c, key.slice(prefix.length)) ||
+              (Number(size) > c.maxMB * 1024 * 1024 ? '超过 ' + c.maxMB + ' MiB' : '')
+    if (reason) {
+      skippedItems.push({ kind: '跳过', to: key, reason })
       continue
     }
     const rename = renames.get(key)
@@ -331,5 +387,5 @@ export async function pullGit({
       }
     }
   }
-  return { rows, full: true, skipped, rewritten, cursor: current }
+  return { rows, full: true, skipped: skippedItems.length, skippedItems, rewritten, cursor: current }
 }

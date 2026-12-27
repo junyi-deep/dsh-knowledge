@@ -1,7 +1,8 @@
 // Browser acceptance against the actual installed DSH panel, without test plugins.
 import { chromium } from 'playwright'
 import { isolated } from './dsh-isolated.mjs'
-import { rmSync, realpathSync, mkdirSync } from 'node:fs'
+import { rmSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -65,14 +66,17 @@ try {
   }
   await page.goto(url)
   await btn('知识库').waitFor()
-  await btn('Continue')
-    .waitFor({ timeout: 5000 })
-    .catch(() => {})
-  if (await btn('Continue').isVisible()) await click('Continue')
-  await btn('Sign in')
-    .waitFor({ timeout: 2600 })
-    .catch(() => {})
-  if (await btn('Sign in').isVisible()) await page.keyboard.press('Escape')
+  // These first-run overlays may arrive after the sidebar is already interactive.
+  const notice = page
+    .getByRole('dialog')
+    .filter({ hasText: 'Preview Notice' })
+    .getByRole('button', { name: 'Continue' })
+  // On clean profiles wait for the initial notice so it cannot steal hover focus.
+  await notice.waitFor({ timeout: 6500 }).catch(() => {})
+  if (await notice.isVisible()) await notice.click()
+  await page.addLocatorHandler(notice, async (button) => button.click())
+  const signIn = page.getByRole('dialog').getByRole('button', { name: 'Sign in', exact: true }).first()
+  await page.addLocatorHandler(signIn, async () => page.keyboard.press('Escape'))
   await click('知识库')
   await btn('新建知识库').hover()
   await page.getByRole('tooltip').filter({ hasText: '新建知识库' }).waitFor()
@@ -134,12 +138,66 @@ try {
   await click('核对引用和修改内容')
   await click('驳回此草稿')
   await click('查看知识源')
+  const source = join(fixture.cwd, '同步文件')
+  mkdirSync(source, { recursive: true })
+  const filename = 'DSH-验证-' + crypto.randomUUID().slice(0, 8) + '.pdf'
+  const pdf = await browser.newPage()
+  await pdf.setContent('<main style="margin:64px;font:28px system-ui">DSH Knowledge · Test document</main>')
+  await pdf.pdf({ path: join(source, filename) })
+  await pdf.close()
+  writeFileSync(join(source, '空白.txt'), '')
+  writeFileSync(join(source, '图片.png'), '')
+  writeFileSync(join(source, '交付要求.md'), '检查发布批次')
+  await click('新增知识源')
+  await set('来源名称', '发布文档')
+  await set('目录或文件绝对路径', source)
+  await click('检查来源范围与可读资料')
+  await page
+    .locator('.sync-preview')
+    .getByText(/不支持的格式/)
+    .waitFor()
+  await click('保存来源并立即同步')
+  await page.locator('.sync-source tbody tr').filter({ hasText: '提取失败' }).first().waitFor()
+  await click('查看知识源详情 发布文档')
+  await btn('重新提取上次失败的文件').waitFor()
+  await page.locator('.sync-files .sync-error').first().waitFor()
+  assert.equal(await page.locator('.dsk-root [role=dialog]:visible').count(), 0)
+  await delay(2200)
+  await check('source-detail')
+  await set('搜索同步文件', 'dsh-')
+  await page.waitForFunction(() => document.querySelectorAll('.sync-files .sync-change').length === 1)
+  const openName = '用系统应用打开 ' + filename
+  await page.getByLabel('筛选文件状态').focus()
+  await page.keyboard.press('Tab')
+  assert(await btn(openName).evaluate((node) => node.matches(':focus-visible')))
+  await page.getByRole('tooltip').filter({ hasText: filename }).waitFor()
+  await page.keyboard.press('Shift+Tab')
+  await btn(openName).hover()
+  await page.getByRole('tooltip').filter({ hasText: filename }).waitFor()
+  if (process.env.DSH_TEST_OPEN === '1') {
+    await click(openName)
+    await delay(1800)
+    await page.waitForFunction(
+      () => document.querySelector('.sync-files .sync-open')?.getAttribute('aria-disabled') !== 'true',
+    )
+    assert.deepEqual(await page.locator('.sync-files [role=alert]').allTextContents(), [])
+    console.log('System open dispatched for', filename)
+  }
+  await page.locator('.sync-recent .sync-small').first().click()
+  await page.getByLabel('筛选变更类型').selectOption('skipped')
+  await page.locator('.sync-change').filter({ hasText: '图片.png' }).waitFor()
+  await page.getByLabel('筛选变更类型').selectOption('')
+  await page.locator('.sync-files .sync-error').first().waitFor()
+  await check('run-detail')
+  await click('返回上一级')
+  await btn('重新提取上次失败的文件').waitFor()
+  await click('返回上一级')
   await click('查看定时任务')
   await check('sources')
   await click('查看运行记录')
   await click('查看Agent 接入')
   await click('查看CLI 与 MCP')
-  await btn('新建 30 天的连接，默认只读，可选管理知识').waitFor()
+  await btn('新建连接，默认只读，可选管理知识').waitFor()
   await click('知识库设置')
   await click('查看XERJ')
   await page.getByText('语义检索与图谱索引', { exact: true }).waitFor()

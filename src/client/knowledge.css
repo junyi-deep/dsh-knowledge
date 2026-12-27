@@ -740,6 +740,16 @@ blockquote {
 .k-connection {
   container: k-connection / inline-size;
 }
+.k-connection-expired {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  padding: 4px 8px;
+}
+.k-connection-expired small {
+  color: var(--muted);
+}
 .k-connection .nav strong {
   font-size: 12px;
   font-weight: 400;

@@ -163,7 +163,7 @@ try {
     await nav('管理知识源与同步')
     await safe()
     await click('添加知识源')
-    await click('使用Wiki 脚本')
+    await click('使用拉取脚本')
     await safe()
     await escape()
     await modalsClosed()

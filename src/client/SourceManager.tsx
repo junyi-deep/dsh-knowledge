@@ -22,7 +22,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { Btn, Input, Menu, Modal } from '../ui'
+import { Btn, Input, Menu } from '../ui'
+import { SkipReasons, SyncFiles, SyncStatus } from './SyncFiles'
 
 type Row = Record<string, any>
 type Call = (op: string, input?: Row, signal?: AbortSignal) => Promise<any>
@@ -36,7 +37,7 @@ type Props = {
 }
 const types = {
   local: ['本地目录', FolderOpen],
-  wiki: ['Wiki 脚本', FileCode2],
+  wiki: ['拉取脚本', FileCode2],
   git: ['Git 仓库', GitBranch],
 } as const
 const statuses: Record<string, string> = {
@@ -57,6 +58,12 @@ const tabs = { source: '知识源', schedule: '定时任务', run: '运行记录
 type Tab = keyof typeof tabs
 type Kind = keyof typeof types
 const active = (r: Row) => ['queued', 'running'].includes(r.status)
+const hasErrors = (r: Row) =>
+  r.status === 'failed' ||
+  /提取失败|上次失败未重试/.test(r.message) ||
+  !!(r.diff?.counts?.['提取失败'] || r.diff?.unchangedErrors)
+const outcome = (r: Row) =>
+  r.status === 'success' && hasErrors(r) ? '有异常' : statuses[r.status] || '未执行'
 const datetime = (v: number, zone?: string) => {
   if (!v) return '—'
   return new Date(v).toLocaleString('zh-CN', {
@@ -79,6 +86,62 @@ function failure(e: unknown) {
   return e instanceof Error ? e.message : '操作失败，请重试'
 }
 const uid = () => crypto.randomUUID()
+
+function Subpage({
+  title,
+  close,
+  description,
+  className,
+  children,
+  actions,
+  hidden,
+}: {
+  title: string
+  close: () => void
+  description?: string
+  className: string
+  children: ReactNode
+  actions?: ReactNode
+  hidden?: boolean
+}) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    if (!hidden) heading.current?.focus({ preventScroll: true })
+  }, [hidden])
+  return (
+    <section className={'sync-page ' + className} hidden={hidden} aria-label={title}>
+      <div className="sync-page-header">
+        <Btn className="icon" tip="返回上一级" onClick={close}>
+          <ChevronLeft />
+        </Btn>
+        <h2 ref={heading} tabIndex={-1} data-tip={title}>
+          {title}
+        </h2>
+        {actions && <div className="sync-cta">{actions}</div>}
+      </div>
+      {description && <p className="sync-description">{description}</p>}
+      {children}
+    </section>
+  )
+}
+
+function Facts({ values }: { values: Record<string, ReactNode> }) {
+  return (
+    <dl className="sync-facts">
+      {Object.entries(values).map(([label, value]) =>
+        value == null ? null : (
+          <div
+            key={label}
+            className={['运行编号', '来源地址', '未来三次'].includes(label) ? 'sync-wide' : ''}
+          >
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ),
+      )}
+    </dl>
+  )
+}
 
 function Select({
   label,
@@ -270,7 +333,8 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
         return
       }
       if (action === 'preview') {
-        const config = { ...c, args: args.trim() ? args.split('\n') : [] }
+        const config: Row = { ...c, args: args.trim() ? args.split('\n') : [] }
+        if (script) delete config.maxMB
         review(
           await call('source.preview', { config, id: row.id, expectedRevision: row.revision }, handle.signal),
         )
@@ -292,7 +356,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
     }
   }
   return (
-    <Modal
+    <Subpage
       className="sync-form"
       title={row.id ? '配置知识源' : '新增知识源'}
       description={
@@ -322,11 +386,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
               })}
             </div>
           )}
-          {field(
-            'name',
-            '来源名称',
-            local ? '例如，研究笔记' : script ? '例如，团队 Wiki' : '例如，开发规范',
-          )}
+          {field('name', '来源名称', local ? '例如，研究笔记' : script ? '例如，团队文档' : '例如，开发规范')}
           <div className="sync-line">
             {field(
               'location',
@@ -411,14 +471,18 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
             field(
               'credential',
               '凭据引用',
-              script ? '例如 WIKI_TOKEN，留空不传令牌' : '仅用于 HTTPS 访问令牌',
+              script ? '例如 DOCS_TOKEN，留空不传令牌' : '仅用于 HTTPS 访问令牌',
             )}
           <div className="sync-pair">
-            {field('maxMB', script ? '输出上限 (MiB)' : '单文件上限 (MiB)', '', true)}
+            {!script && field('maxMB', '单文件上限 (MiB)', '', true)}
             {!local && field('timeout', '超时 (秒)', '', true)}
-            {local && <Picker call={call} value={c.folderId} change={(v) => change('folderId', v)} />}
+            {(local || script) && (
+              <Picker call={call} value={c.folderId} change={(v) => change('folderId', v)} />
+            )}
           </div>
-          {!local && <Picker call={call} value={c.folderId} change={(v) => change('folderId', v)} />}
+          {c.kind === 'git' && (
+            <Picker call={call} value={c.folderId} change={(v) => change('folderId', v)} />
+          )}
           {check && (
             <div className="sync-preview" aria-live="polite" ref={summary}>
               <b>
@@ -427,6 +491,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                   : '匹配 ' + check.count + ' 份资料，跳过 ' + check.skipped + ' 项'}
                 {check.plans ? ' · 影响 ' + check.plans + ' 条计划' : ''}
               </b>
+              <SkipReasons reasons={check.skipReasons} />
               {script && (
                 <>
                   <small>SHA-256 · {check.scriptHash}</small>
@@ -493,7 +558,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
           </>
         )}
       </footer>
-    </Modal>
+    </Subpage>
   )
 }
 
@@ -546,7 +611,7 @@ function PlanForm({ row, call, close, done }: EditorProps) {
     }
   }
   return (
-    <Modal
+    <Subpage
       className="sync-form"
       title={row.id ? '编辑定时任务' : '新建定时任务'}
       close={close}
@@ -653,11 +718,11 @@ function PlanForm({ row, call, close, done }: EditorProps) {
           保存
         </Btn>
       </footer>
-    </Modal>
+    </Subpage>
   )
 }
 
-type Target = { view: Tab; row: Row; history?: Row[] }
+type Target = { view: Tab; row: Row; history?: Row[]; parent?: Target }
 type Filters = {
   query: string
   kind: string
@@ -675,7 +740,6 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
   )
   const root = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
-  const [narrow, resize] = useState(false)
   const [tab, to] = useState<Tab>('source')
   const [filters, filter] = useState<Filters>(blank)
   const [query, type] = useState('')
@@ -722,10 +786,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
   const buttons = useRef(new Set<string>())
   useEffect(() => {
     mounted.current = true
-    const observer = new ResizeObserver(([item]) => resize(item.contentRect.width < 1120))
-    observer.observe(root.current!)
     return () => {
-      observer.disconnect()
       mounted.current = false
       stop.current = true
     }
@@ -780,20 +841,22 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
         try {
           const next = await call('source.revision', {}, ctrl.signal)
           if (ctrl.signal.aborted || next.revision === result.revision) return
-          if (pages.length || global || selected.length || scroller.current?.scrollTop)
+          if (!detail && (pages.length || global || selected.length || scroller.current?.scrollTop))
             updates(next.revision - result.revision)
           else load()
         } catch (e) {
           if (!ctrl.signal.aborted) report(failure(e))
         }
       },
-      result.items.some(active) ? 1250 : 5000,
+      result.items.some(active) || (detail && (active(detail.row) || detail.history?.some(active)))
+        ? 1250
+        : 5000,
     )
     return () => {
       ctrl.abort()
       clearInterval(timer)
     }
-  }, [call, result, pages, global, selected, busy, form, prompt, bulk, load])
+  }, [call, result, pages, global, selected, busy, form, prompt, bulk, load, detail])
   const isSelected = (id: string) => global !== selected.includes(id)
   const checked = result.items.length > 0 && result.items.every((r: Row) => isSelected(r.id))
   function choose(id: string) {
@@ -838,10 +901,10 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
   }
   function dismiss() {
     request.current++
-    inspect(undefined)
-    requestAnimationFrame(() => focus.current?.focus({ preventScroll: true }))
+    inspect(detail?.parent)
+    if (!detail?.parent) requestAnimationFrame(() => focus.current?.focus({ preventScroll: true }))
   }
-  async function open(view: Tab, row: Row, editing = false) {
+  async function open(view: Tab, row: Row, editing = false, updating = false) {
     const seq = ++request.current
     if (!editing && !detail) focus.current = document.activeElement as HTMLElement
     try {
@@ -855,7 +918,12 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
           })
         ).items
       if (mounted.current && seq === request.current)
-        (editing ? edit : inspect)({ view, row: current, history })
+        (editing ? edit : inspect)({
+          view,
+          row: current,
+          history,
+          parent: updating ? detail?.parent : detail,
+        })
     } catch (e) {
       if (seq === request.current) {
         inspect(undefined)
@@ -864,7 +932,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
     }
   }
   useEffect(() => {
-    if (detail && result.revision) void open(detail.view, detail.row)
+    if (detail && result.revision) void open(detail.view, detail.row, false, true)
   }, [result.revision])
   function add(view: Tab, values: Row = {}) {
     edit({ view, row: values })
@@ -1022,218 +1090,243 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
   const context = detail?.row
   const item = detail?.view
   const special = context?.diff?.confirmation
+  const heading = item === 'run' ? '运行详情 · ' + context?.name : context?.name || context?.config?.name
   const panel = context && item && (
-    <div className="sync-detail">
-      <div className="sync-cta">
-        {item === 'run' ? (
-          <>
-            {active(context) ? (
+    <Subpage
+      className="sync-detail"
+      key={item + context.id}
+      title={heading}
+      close={dismiss}
+      hidden={!!(prompt || form || bulk)}
+      actions={
+        <>
+          <Btn
+            className="icon"
+            tip="刷新详情"
+            onClick={() => {
+              load()
+              void open(item, context, false, true)
+            }}
+          >
+            <RefreshCw />
+          </Btn>
+          {item === 'run' ? (
+            active(context) ? (
               <Btn
                 tip="取消本次执行"
                 onClick={() => action('run.cancel', { id: context.id }, '已取消本次执行')}
               >
-                <Square />
-                取消执行
+                <Square /> 取消执行
               </Btn>
-            ) : (
-              context.status !== 'success' &&
-              !special && (
-                <Btn tip="使用当前来源重试" onClick={() => retry(context)}>
-                  <RotateCcw />
-                  重试
-                </Btn>
-              )
-            )}
-          </>
-        ) : (
-          <>
-            <Btn
-              className="primary"
-              tip="立即执行一次同步，不修改计划时间"
-              disabled={!(item === 'source' ? context.enabled : true)}
-              onClick={() => start(item, context)}
-            >
-              <Play />
-              立即执行
-            </Btn>
-            <Btn tip="编辑配置" onClick={() => open(item, context, true)}>
-              <Pencil />
-              编辑
-            </Btn>
-            <Btn
-              className="icon"
-              tip={item === 'source' ? '移除来源，保留知识与历史' : '删除定时任务'}
-              onClick={() => remove(item, context)}
-            >
-              <Trash2 />
-            </Btn>
-          </>
-        )}
-      </div>
-      {item === 'source' && (
-        <>
-          <dl>
-            <dt>类型</dt>
-            <dd>{types[context.config.kind as Kind][0]}</dd>
-            <dt>同步</dt>
-            <dd>{context.enabled ? '已启用' : '已停用'}</dd>
-            <dt>来源地址</dt>
-            <dd>{context.config.location}</dd>
-            {context.config.kind === 'git' && (
-              <>
-                <dt>分支</dt>
-                <dd>{context.config.branch}</dd>
-              </>
-            )}
-            <dt>原始资料</dt>
-            <dd>{context.documents} 份</dd>
-            <dt>计划数</dt>
-            <dd>{context.plans}</dd>
-          </dl>
-          <div className="sync-line">
-            <Btn tip="查看该来源的原始资料" onClick={() => onFiles(context.id)}>
-              <Files />
-              原始资料
-            </Btn>
-            <Btn
-              tip="为此知识源新建计划"
-              disabled={!context.enabled}
-              onClick={() => add('schedule', { sourceId: context.id, sourceName: context.config.name })}
-            >
-              <Plus />
-              新建任务
-            </Btn>
-          </div>
-        </>
-      )}
-      {item === 'schedule' && (
-        <>
-          <dl>
-            <dt>来源</dt>
-            <dd>
-              <Btn tip="查看任务所属来源" onClick={() => open('source', { id: context.sourceId })}>
-                {context.sourceName}
+            ) : context.status !== 'success' && !special ? (
+              <Btn tip="使用当前来源重试" onClick={() => retry(context)}>
+                <RotateCcw /> 重试
               </Btn>
-            </dd>
-            <dt>状态</dt>
-            <dd>{context.enabled ? '已启用' : '已暂停'}</dd>
-            <dt>频率</dt>
-            <dd>{frequency(context.rule)}</dd>
-            <dt>时区</dt>
-            <dd>{context.rule.timeZone}</dd>
-            <dt>自动重试</dt>
-            <dd>{context.rule.retries} 次</dd>
-            <dt>最近变更</dt>
-            <dd>{datetime(context.updated)}</dd>
-            <dt>未来三次</dt>
-            <dd>
-              {context.next.length
-                ? context.next.map((t: number) => <div key={t}>{datetime(t, context.rule.timeZone)}</div>)
-                : '已暂停'}
-            </dd>
-          </dl>
-        </>
-      )}
-      {item !== 'run' ? (
-        <>
-          <div className="sync-line">
-            <b>最近运行</b>
-            <Btn
-              tip="查看全部运行记录"
-              onClick={() => history(item, { ...context, name: context.name || context.config.name })}
-            >
-              <History />
-              全部记录
-            </Btn>
-          </div>
-          {!detail.history?.length && <small>还没有运行记录</small>}
-          {detail.history?.map((r) => (
-            <Btn
-              key={r.id}
-              className="sync-small"
-              tip={'查看运行 ' + datetime(r.created)}
-              onClick={() => open('run', r)}
-            >
-              <span>{datetime(r.created)}</span>
-              <span>{triggers[r.reason]}</span>
-              <span>{statuses[r.status]}</span>
-              <ChevronRight />
-            </Btn>
-          ))}
-        </>
-      ) : (
-        <>
-          <dl>
-            <dt>状态</dt>
-            <dd>{statuses[context.status]}</dd>
-            <dt>触发</dt>
-            <dd>{triggers[context.reason]}</dd>
-            <dt>阶段</dt>
-            <dd>{context.phase || '等待同源任务完成'}</dd>
-            <dt>提交</dt>
-            <dd>{datetime(context.created)}</dd>
-            <dt>开始</dt>
-            <dd>{datetime(context.started)}</dd>
-            <dt>结束</dt>
-            <dd>{datetime(context.ended)}</dd>
-            <dt>耗时</dt>
-            <dd>
-              {context.ended && context.started
-                ? (Math.max(0, context.ended - context.started) / 1000).toFixed(2) + ' 秒'
-                : '—'}
-            </dd>
-            <dt>尝试</dt>
-            <dd>{context.attempt} 次</dd>
-            <dt>运行编号</dt>
-            <dd>{context.id}</dd>
-          </dl>
-          <div className="sync-preview">
-            <b>{context.message || statuses[context.status]}</b>
-            {context.diff && (
-              <span>
-                {Object.entries(context.diff.counts)
-                  .map(([k, n]) => k + ' ' + n)
-                  .join(' · ')}
-              </span>
-            )}
-          </div>
-          {special && (
-            <div className="sync-preview">
-              {special.reasons.map((r: string) => (
-                <p key={r}>{r}</p>
-              ))}
-              <p>请核对差异。确认后将重新拉取，若内容变化需再次确认。</p>
-              <Btn tip="确认差异，疑似换件按新资料导入" onClick={() => retry(context, false)}>
-                <Check />
-                {special.canLink ? '作为新资料' : '确认并同步'}
-              </Btn>
-              {special.canLink && (
-                <Btn tip="确认是同一原件，沿用已有资料标识" onClick={() => retry(context, true)}>
-                  沿用原件
-                </Btn>
-              )}
-            </div>
-          )}
-          {context.diff?.examples?.length > 0 && (
+            ) : null
+          ) : (
             <>
-              <b>变更明细 · 最多 100 项</b>
-              {context.diff.examples.map((v: Row, i: number) => (
-                <div key={i} className="sync-change">
-                  <span>{v.kind}</span>
-                  <span>
-                    {v.from && v.from !== v.to ? v.from + ' → ' : ''}
-                    {v.to}
-                    {v.reason && <small>{v.reason}</small>}
-                  </span>
-                </div>
-              ))}
+              <Btn
+                className="primary"
+                tip="立即执行一次同步，不修改计划时间"
+                disabled={item === 'source' && !context.enabled}
+                onClick={() => start(item, context)}
+              >
+                <Play /> 立即执行
+              </Btn>
+              <Btn tip="编辑配置" onClick={() => open(item, context, true)}>
+                <Pencil /> 编辑
+              </Btn>
+              <Btn
+                className="icon"
+                tip={
+                  context.enabled
+                    ? item === 'source'
+                      ? '停用来源'
+                      : '暂停计划'
+                    : item === 'source'
+                      ? '启用来源'
+                      : '恢复计划'
+                }
+                onClick={() => toggle(item, context)}
+              >
+                {context.enabled ? <Pause /> : <Check />}
+              </Btn>
+              <Btn
+                className="icon"
+                tip={item === 'source' ? '移除来源，保留知识与历史' : '删除定时任务'}
+                onClick={() => remove(item, context)}
+              >
+                <Trash2 />
+              </Btn>
             </>
           )}
         </>
-      )}
-    </div>
+      }
+    >
+      <div className="sync-body scroll">
+        {error && <p role="alert">{error}</p>}
+        {item === 'source' && (
+          <>
+            <Facts
+              values={{
+                类型: types[context.config.kind as Kind][0],
+                同步: <SyncStatus label={context.enabled ? '已启用' : '已停用'} />,
+                原始资料: context.documents + ' 份',
+                计划数: context.plans,
+                分支: context.config.kind === 'git' ? context.config.branch : null,
+                来源地址: context.config.location,
+              }}
+            />
+            <div className="sync-cta">
+              <Btn tip="查看该来源的原始资料" onClick={() => onFiles(context.id)}>
+                <Files /> 原始资料
+              </Btn>
+              <Btn
+                tip="为此知识源新建计划"
+                disabled={!context.enabled}
+                onClick={() => add('schedule', { sourceId: context.id, sourceName: context.config.name })}
+              >
+                <Plus /> 新建任务
+              </Btn>
+            </div>
+            {context.errors > 0 && (
+              <div className="sync-retry">
+                <SyncStatus label="提取失败" count={context.errors} />
+                <span>
+                  正常同步并重试上次提取失败且未变化的文件。
+                  {context.config.kind === 'wiki' &&
+                    context.config.mode === 'delta' &&
+                    '增量脚本仅处理本次返回的记录。'}
+                </span>
+                <Btn
+                  tip="重新提取上次失败的文件"
+                  disabled={!context.enabled}
+                  onClick={() =>
+                    action(
+                      'run.start',
+                      { sourceId: context.id, expectedRevision: context.revision, retryErrors: true },
+                      '同步与重新提取已加入队列',
+                    )
+                  }
+                >
+                  <RotateCcw /> 同步并重试
+                </Btn>
+              </div>
+            )}
+          </>
+        )}
+        {item === 'schedule' && (
+          <Facts
+            values={{
+              来源: (
+                <Btn tip="查看任务所属来源" onClick={() => open('source', { id: context.sourceId })}>
+                  {context.sourceName}
+                </Btn>
+              ),
+              状态: <SyncStatus label={context.enabled ? '已启用' : '已暂停'} />,
+              频率: frequency(context.rule),
+              时区: context.rule.timeZone,
+              自动重试: context.rule.retries + ' 次',
+              最近变更: datetime(context.updated),
+              未来三次: context.next.length
+                ? context.next.map((t: number) => datetime(t, context.rule.timeZone)).join(' · ')
+                : '已暂停',
+            }}
+          />
+        )}
+        {item === 'run' && (
+          <>
+            <Facts
+              values={{
+                状态: <SyncStatus label={outcome(context)} />,
+                触发: triggers[context.reason],
+                阶段: context.phase || '等待同源任务完成',
+                耗时:
+                  context.ended && context.started
+                    ? (Math.max(0, context.ended - context.started) / 1000).toFixed(2) + ' 秒'
+                    : '—',
+                提交: datetime(context.created),
+                开始: datetime(context.started),
+                结束: datetime(context.ended),
+                尝试: context.attempt + ' 次',
+                运行编号: context.id,
+              }}
+            />
+            <div className="sync-summary">
+              {context.message && (context.status !== 'success' || !context.diff) && (
+                <strong className={hasErrors(context) ? 'sync-error' : ''}>{context.message}</strong>
+              )}
+              {context.diff && (
+                <>
+                  {context.diff.matched != null && <span>匹配 {context.diff.matched}</span>}
+                  {Object.entries(context.diff.counts || {}).map(([key, count]) => (
+                    <SyncStatus key={key} label={key} count={Number(count)} />
+                  ))}
+                  {context.diff.unchanged != null && <span>未变化 {context.diff.unchanged}</span>}
+                  {!!context.diff.unchangedErrors && (
+                    <span className="sync-error">
+                      其中 {context.diff.unchangedErrors} 份上次提取失败，本次未重试
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+            <SkipReasons reasons={context.diff?.skipReasons} />
+            {special && (
+              <div className="sync-preview">
+                {special.reasons.map((r: string) => (
+                  <p key={r}>{r}</p>
+                ))}
+                <p>请核对差异。确认后将重新拉取，若内容变化需再次确认。</p>
+                <div className="sync-cta">
+                  <Btn tip="确认差异，疑似换件按新资料导入" onClick={() => retry(context, false)}>
+                    <Check />
+                    {special.canLink ? '作为新资料' : '确认并同步'}
+                  </Btn>
+                  {special.canLink && (
+                    <Btn tip="确认是同一原件，沿用已有资料标识" onClick={() => retry(context, true)}>
+                      沿用原件
+                    </Btn>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+        {item !== 'schedule' && (
+          <SyncFiles call={call} row={context} run={item === 'run'} revision={version} />
+        )}
+        {item !== 'run' && (
+          <section className="sync-recent">
+            <div className="sync-line">
+              <b>最近运行</b>
+              <Btn
+                tip="查看全部运行记录"
+                onClick={() => history(item, { ...context, name: context.name || context.config.name })}
+              >
+                <History /> 全部记录
+              </Btn>
+            </div>
+            {!detail.history?.length && <small>还没有运行记录</small>}
+            {detail.history?.map((r) => (
+              <Btn
+                key={r.id}
+                className="sync-small"
+                tip={'查看运行 ' + datetime(r.created)}
+                onClick={() => open('run', r)}
+              >
+                <span>{datetime(r.created)}</span>
+                <span>{triggers[r.reason]}</span>
+                <SyncStatus label={outcome(r)} />
+                <span className={hasErrors(r) ? 'sync-error' : ''}>{r.message}</span>
+                <ChevronRight />
+              </Btn>
+            ))}
+          </section>
+        )}
+      </div>
+    </Subpage>
   )
-  const heading = item === 'run' ? '运行详情 · ' + context?.name : context?.name || context?.config?.name
   function rowActions(r: Row) {
     if (run)
       return (
@@ -1310,7 +1403,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
   const noResults = !!(filters.query || filters.kind || filters.status || filters.outcome || filters.focus)
   return (
     <div className="sync-root" ref={root}>
-      <div className="sync-main">
+      <div className="sync-main" hidden={!!(detail || form || prompt || bulk)}>
         <div className="sync-head">
           {(Object.keys(tabs) as Tab[]).map((t) => (
             <Btn
@@ -1391,7 +1484,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
               <Select
                 label="筛选来源类型"
                 value={filters.kind}
-                options={{ '': '全部类型', local: '本地目录', wiki: 'Wiki 脚本', git: 'Git 仓库' }}
+                options={{ '': '全部类型', local: '本地目录', wiki: '拉取脚本', git: 'Git 仓库' }}
                 change={(v) => chooseFilter('kind', v)}
               />
               <Select
@@ -1465,15 +1558,15 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
               {result.items.map((r: Row) => {
                 const [kind, Icon] = types[r.kind as Kind]
                 const state = run
-                  ? statuses[r.status]
+                  ? outcome(r)
                   : !r.enabled
                     ? schedule
                       ? '已暂停'
                       : '已停用'
                     : schedule && !r.sourceEnabled
                       ? '来源停用'
-                      : active(r) || r.status === 'failed'
-                        ? statuses[r.status]
+                      : active(r) || hasErrors(r)
+                        ? outcome(r)
                         : '已启用'
                 const message = r.message || statuses[r.status] || '未执行'
                 const when = datetime(schedule ? r.nextAt : run ? r.created : r.ended)
@@ -1494,7 +1587,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
                         <span>
                           <strong>{r.name}</strong>
                           {(run || schedule) && <small>{run ? triggers[r.reason] : r.sourceName}</small>}
-                          <small className="sync-mobile">
+                          <small className="sync-mobile" data-failed={hasErrors(r)}>
                             {when} · {message}
                           </small>
                         </span>
@@ -1510,12 +1603,12 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
                           : kind}
                     </td>
                     <td className="sync-when">{when}</td>
-                    <td className="sync-result" data-failed={r.status === 'failed'}>
+                    <td className="sync-result" data-failed={hasErrors(r)} data-tip={message} tabIndex={0}>
                       {message}
                     </td>
                     {tab === 'source' && <td className="sync-num">{r.plans}</td>}
-                    <td className="sync-state" data-failed={r.status === 'failed'}>
-                      {state}
+                    <td className="sync-state">
+                      <SyncStatus label={state} />
                     </td>
                     <td className="sync-actions">{rowActions(r)}</td>
                   </tr>
@@ -1533,7 +1626,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
                     ? '还没有定时任务'
                     : run
                       ? '同步开始后，运行记录会出现在这里'
-                      : '接入本地目录、Wiki 脚本或 Git 仓库'}
+                      : '接入本地目录、拉取脚本或 Git 仓库'}
               {!busy && noResults && (
                 <Btn tip="清除所有筛选条件" onClick={() => navigate(tab)}>
                   清除筛选
@@ -1587,25 +1680,10 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
           </Btn>
         </div>
       </div>
-      {panel &&
-        (narrow ? (
-          <Modal title={heading} close={dismiss} className="sync-form">
-            {panel}
-          </Modal>
-        ) : (
-          <div className="sync-aside scroll">
-            <div className="sync-line">
-              <b>{heading}</b>
-              <Btn className="icon" tip="关闭详情" onClick={dismiss}>
-                <X />
-              </Btn>
-            </div>
-            {panel}
-          </div>
-        ))}
+      {panel}
       {form && editor && (form.view === 'source' ? <SourceForm {...editor} /> : <PlanForm {...editor} />)}
       {prompt && (
-        <Modal
+        <Subpage
           title={prompt.title}
           description={prompt.body}
           close={() => confirm(undefined)}
@@ -1626,10 +1704,10 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
               {prompt.ok}
             </Btn>
           </footer>
-        </Modal>
+        </Subpage>
       )}
       {bulk && (
-        <Modal
+        <Subpage
           title={bulk.done ? '批量操作结果' : '正在处理'}
           close={() => {
             if (bulk.done) progress(undefined)
@@ -1642,11 +1720,13 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
           </p>
           {bulk.done ? (
             <>
-              <p>
-                成功 {bulk.success} · 跳过 {bulk.skipped} · 失败 {bulk.failures.length}
-              </p>
+              <div className="sync-summary">
+                <SyncStatus label="成功" count={bulk.success} />
+                <SyncStatus label="跳过" count={bulk.skipped} />
+                <SyncStatus label="失败" count={bulk.failures.length} />
+              </div>
               {bulk.failures.slice(0, 50).map((r: Row) => (
-                <small key={r.id}>
+                <small key={r.id} className="sync-error">
                   {r.id} · {r.error}
                 </small>
               ))}
@@ -1656,7 +1736,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
               停止剩余操作
             </Btn>
           )}
-        </Modal>
+        </Subpage>
       )}
     </div>
   )

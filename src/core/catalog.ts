@@ -735,9 +735,8 @@ export class Catalog {
   grants(actor: Actor): Row[] {
     if ('clientId' in actor)
       return this.s.all(
-        `SELECT libraryId,access,kb_clients.name,kb_clients.expires,kb_clients.id version FROM kb_clients JOIN kb_libraries ON kb_libraries.id=kb_clients.libraryId WHERE kb_clients.id=? AND expires>? AND deleted=0`,
+        `SELECT libraryId,access,kb_clients.name,kb_clients.id version FROM kb_clients JOIN kb_libraries ON kb_libraries.id=kb_clients.libraryId WHERE kb_clients.id=? AND expires IS NULL AND deleted=0`,
         actor.clientId,
-        Date.now(),
       )
     return this.s.all(
       `SELECT g.* FROM kb_grants g JOIN kb_libraries l ON g.libraryId=l.id WHERE session=? AND access<>'off' AND l.deleted=0 ORDER BY g.libraryId`,

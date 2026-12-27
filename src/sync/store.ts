@@ -1,3 +1,4 @@
+import type { Detail } from './collect.ts'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { digest, type Source } from './types.ts'
 import { ensure, SyncFailure } from './process.ts'
@@ -35,6 +36,11 @@ CREATE TABLE IF NOT EXISTS sync_runs(
   readyAt INTEGER NOT NULL,lease INTEGER,attempt INTEGER DEFAULT 0,retries INTEGER DEFAULT 0,
   configRev INTEGER NOT NULL,message TEXT NOT NULL DEFAULT '',phase TEXT NOT NULL DEFAULT '',diff TEXT,decision TEXT,
   FOREIGN KEY(libraryId,sourceId) REFERENCES sync_sources(libraryId,id));
+CREATE TABLE IF NOT EXISTS sync_run_files(
+ runId TEXT NOT NULL REFERENCES sync_runs(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,kind TEXT NOT NULL,
+ original TEXT,filename TEXT NOT NULL,reason TEXT,docId TEXT,PRIMARY KEY(runId,ordinal)) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS sync_prune_files AFTER UPDATE OF diff ON sync_runs
+ WHEN NEW.diff IS NULL AND OLD.diff IS NOT NULL BEGIN DELETE FROM sync_run_files WHERE runId=OLD.id;END;
 CREATE INDEX IF NOT EXISTS sync_logs ON sync_runs(created DESC) WHERE diff IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sync_live ON sync_runs(status,sourceId) WHERE status='running';
 CREATE INDEX IF NOT EXISTS sync_history ON sync_runs(libraryId,created DESC,id DESC);
@@ -77,6 +83,13 @@ export class SyncStore {
     this.db = db
     this.tx(() => {
       this.db.exec(schema)
+      if (!this.one("SELECT 1 FROM pragma_table_info('sync_docs') WHERE name='error'")) {
+        this.db.exec("ALTER TABLE sync_docs ADD COLUMN error TEXT NOT NULL DEFAULT ''")
+        if (this.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_items'"))
+          this.db.exec(
+            "UPDATE sync_docs SET error=coalesce((SELECT k.error FROM kb_items k JOIN sync_sources s ON s.libraryId=k.libraryId AND s.id=k.sourceId WHERE k.sourceId=sync_docs.sourceId AND k.id=sync_docs.id),'') WHERE status='error'",
+          )
+      }
       ensure(this.one('SELECT version FROM sync_version')?.version === 1, '同步数据库版本不兼容')
     })
   }
@@ -116,6 +129,14 @@ export class SyncStore {
     const p = this.one('SELECT * FROM sync_schedules WHERE libraryId=? AND id=?', l, id)
     if (!p) throw new SyncFailure('计划已删除')
     return { ...p, rule: JSON.parse(p.rule) } as Row
+  }
+  saveDetails(id: string, changes: Detail[], skips: Detail[]) {
+    this.run('DELETE FROM sync_run_files WHERE runId=?', id)
+    const stmt = this.db.prepare('INSERT INTO sync_run_files VALUES(?,?,?,?,?,?,?)')
+    let i = 0
+    for (const group of [changes, skips])
+      for (const row of group)
+        stmt.run(id, i++, row.kind, row.from ?? null, row.to, row.reason ?? null, row.docId ?? null)
   }
   job(l: string, id: string) {
     const r = this.one(

@@ -62,6 +62,7 @@ export type Environment = {
   cacheDir?: string
   checkedCache?: () => string
   privateDirs?: () => string[]
+  openFile?: (file: string, signal: AbortSignal) => Promise<void>
   hasLibrary: (id: string) => boolean
   resolveCredential: (ref: string) => Promise<string | undefined>
   ingest: (item: Item) => void
@@ -75,6 +76,7 @@ export type RecordData = {
   remote?: string
   hash: string
   bytes?: Buffer
+  staged?: { path: string; size: number }
   url?: string
   format: string
   removed?: boolean
@@ -83,7 +85,9 @@ export type RecordData = {
   tags?: string[]
   reason?: string
 }
+export type SkippedItem = { to: string; kind: '跳过'; reason: string }
 export type Snapshot = {
+  skippedItems?: SkippedItem[]
   rows: RecordData[]
   skipped: number
   full: boolean
@@ -92,6 +96,7 @@ export type Snapshot = {
   batch?: string
 }
 export type FetchContext = {
+  runId?: string
   cachePath: (area: 'staging' | 'repos', id: string) => string
   privateRoots: Set<string>
   signal: AbortSignal

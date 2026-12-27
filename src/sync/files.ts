@@ -15,9 +15,22 @@ const inside = (base: string, file: string) => {
   const path = relative(base, file)
   return !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep)
 }
-export function accepts(c: Config, key: string) {
-  if (key.split('/').some((p) => sensitive.test(p)) || !supported.includes(formatOf(key))) return false
-  if (!c.recursive && key.includes('/')) return false
+function protectedName(name: string) {
+  if (name.startsWith('.')) return '隐藏文件或目录'
+  if (sensitive.test(name)) return '临时、依赖或敏感文件'
+}
+export function rejection(c: Config, key: string) {
+  for (const part of key.split('/')) {
+    const reason = protectedName(part)
+    if (reason) return reason
+  }
+  if (!c.recursive && key.includes('/')) return '未启用递归扫描'
+  const format = formatOf(key)
+  if (!supported.includes(format))
+    return (
+      '不支持的格式 · ' +
+      (/^[a-z0-9]{1,12}$/.test(format) ? format.toUpperCase() : format ? '其他' : '无扩展名')
+    )
   function match(list: string) {
     return list
       .split(',')
@@ -25,7 +38,16 @@ export function accepts(c: Config, key: string) {
       .filter(Boolean)
       .some((p) => matchesGlob(p.includes('/') ? key : basename(key), p))
   }
-  return (!c.include || match(c.include)) && !match(c.exclude)
+  if (c.include && !match(c.include)) return '未匹配包含规则'
+  if (match(c.exclude)) return '匹配排除规则'
+}
+export function accepts(c: Config, key: string) {
+  return !rejection(c, key)
+}
+export function skipReasons(snapshot: Snapshot) {
+  const reasons: Record<string, number> = {}
+  for (const { reason } of snapshot.skippedItems || []) reasons[reason] = (reasons[reason] || 0) + 1
+  return reasons
 }
 
 export async function checkedLocal(root: string, privateRoots: Set<string>) {
@@ -63,32 +85,30 @@ export async function scan({ privateRoots, signal, source, preview }: FetchConte
   ensure(canonical === source.proof, '目录实际位置已变化，请重新确认来源')
   const root = await stat(canonical, { bigint: true })
   const rows: RecordData[] = []
-  let skipped = 0
+  const skippedItems: NonNullable<Snapshot['skippedItems']> = []
   const visit = async (file: string) => {
     signal.throwIfAborted()
     const key = isFile ? basename(file) : relativeName(canonical, file)
-    if (key && (sensitive.test(basename(file)) || isPrivate(privateRoots, file))) {
-      skipped++
-      return
+    const skip = (reason: string) => {
+      skippedItems.push({ to: key, kind: '跳过', reason })
+    }
+    if (key) {
+      const why = protectedName(basename(file))
+      if (why) return skip(why)
+      if (isPrivate(privateRoots, file)) return skip('插件内部目录')
     }
     const entry = await lstat(file)
-    if (entry.isSymbolicLink()) {
-      skipped++
-      return
-    }
+    if (entry.isSymbolicLink()) return skip('符号链接')
     if (entry.isDirectory()) {
-      if (!c.recursive && key) {
-        skipped++
-        return
-      }
+      if (!c.recursive && key) return skip('未启用递归扫描')
       const entries = await readdir(file)
       for (const child of entries) await visit(join(file, child))
       return
     }
-    if (!entry.isFile() || !accepts(c, key) || entry.size > c.maxMB * 1024 * 1024) {
-      skipped++
-      return
-    }
+    if (!entry.isFile()) return skip('非普通文件')
+    const why = rejection(c, key)
+    if (why) return skip(why)
+    if (entry.size > c.maxMB * 1024 * 1024) return skip('超过 ' + c.maxMB + ' MiB')
     ensure(inside(canonical, await externalPath(privateRoots, file)), '发现越界文件，已停止读取')
     const { identity, hash } = preview
       ? { identity: '', hash: '' }
@@ -110,7 +130,7 @@ export async function scan({ privateRoots, signal, source, preview }: FetchConte
     '扫描期间根目录发生变化，请重新同步',
   )
   if (isFile && !rows.length) throw new SyncFailure('所选文件不支持、超出大小限制或被规则排除')
-  return { rows, skipped, full: true }
+  return { rows, skipped: skippedItems.length, skippedItems, full: true }
 }
 
 function plainText(html: string) {

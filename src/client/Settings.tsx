@@ -129,7 +129,7 @@ function CreateConnection({
   return (
     <Modal
       title="新建连接"
-      description={'授权外部 Agent 访问「' + library + '」，30 天后到期。'}
+      description={'授权外部 Agent 访问「' + library + '」。连接长期有效，可随时撤销。'}
       close={() => !pending && close()}
     >
       <Input
@@ -270,7 +270,7 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
         保持运行。连接文件含访问凭据，请仅保留在本机。
       </p>
       <div className="k-inline">
-        <Btn className="primary" tip="新建 30 天的连接，默认只读，可选管理知识" onClick={() => show(true)}>
+        <Btn className="primary" tip="新建连接，默认只读，可选管理知识" onClick={() => show(true)}>
           <Plus /> 新建连接
         </Btn>
         <Save
@@ -284,32 +284,40 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
       {error && <span role="alert">{error}</span>}
       {value?.items.map((r: Row) => {
         const access = r.access === 'manage' ? 'manage' : 'read'
+        const expired = r.status === 'expired'
         return (
           <div className="k-connection" key={r.id}>
             <div className="k-inline">
-              <Btn
-                className="nav"
-                tip={'查看 ' + r.name + ' 的接入配置'}
-                aria-pressed={active === r.id}
-                aria-description={permissions[access].label + '，' + date(r.expires) + ' 到期'}
-                onClick={() => select(r.id)}
-              >
-                <span className="k-truncate">{r.name}</span>
-                <strong data-access={access}>{permissions[access].label}</strong>
-                <small>{date(r.expires)} 到期</small>
-              </Btn>
+              {expired ? (
+                <div className="k-connection-expired">
+                  <span className="k-truncate">{r.name}</span>
+                  <small>已失效 · 如需继续使用，请新建连接</small>
+                </div>
+              ) : (
+                <Btn
+                  className="nav"
+                  tip={'查看 ' + r.name + ' 的接入配置'}
+                  aria-pressed={active === r.id}
+                  aria-description={permissions[access].label + '，长期有效'}
+                  onClick={() => select(r.id)}
+                >
+                  <span className="k-truncate">{r.name}</span>
+                  <strong data-access={access}>{permissions[access].label}</strong>
+                  <small>长期有效</small>
+                </Btn>
+              )}
               <Save
                 className=""
-                tip="立即撤销此连接"
+                tip={expired ? '移除此失效连接记录' : '立即撤销此连接'}
                 run={async () => {
                   await call('connection.revoke', { id: r.id })
                   refresh()
                 }}
               >
-                撤销
+                {expired ? '移除记录' : '撤销'}
               </Save>
             </div>
-            {active === r.id && (
+            {!expired && active === r.id && (
               <ClientConfig bin={value.bin} file={r.file} access={access} notify={notify} />
             )}
           </div>

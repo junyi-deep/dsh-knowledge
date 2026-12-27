@@ -108,7 +108,8 @@ export function manage(
       ? publish(c, libraryId, origin, addition)
       : propose(c, libraryId, origin, proposal!)
     signal?.throwIfAborted()
-    if (grant.expires <= Date.now()) fail('连接已到期', 'REVOKED')
+    if (!c.grants({ clientId }).some((g) => g.libraryId === libraryId && g.access === 'manage'))
+      fail('连接已失效', 'REVOKED')
     s.run('INSERT INTO kb_mcp_requests VALUES(?,?,?,?)', clientId, key, digest, JSON.stringify(result))
     s.touch(libraryId, op, clientId + '/' + result.pageId)
     return result

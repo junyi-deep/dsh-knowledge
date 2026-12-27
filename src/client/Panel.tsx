@@ -867,7 +867,7 @@ function Workspace(
                         {!draft && (
                           <>
                             <p className="k-hint">
-                              可接入本地目录、Wiki 脚本或 Git 仓库，也可以直接录入文字。
+                              可接入本地目录、拉取脚本或 Git 仓库，也可以直接录入文字。
                             </p>
                             <div className="k-inline">
                               <Btn
