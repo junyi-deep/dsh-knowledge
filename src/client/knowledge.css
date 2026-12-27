@@ -417,7 +417,7 @@ blockquote {
   color: var(--fg);
 }
 .k-settings :is(select, input:not([type='checkbox']), textarea),
-.modal label :is(input:not([type='checkbox']), textarea),
+.modal label :is(input:not([type='checkbox'], [type='radio']), textarea),
 .k-editor .k-inline input,
 .modal .k-inline input {
   border: 1px solid var(--line);
@@ -715,13 +715,62 @@ blockquote {
 .k-move-stats strong {
   font-weight: 550;
 }
-.k-connection-code {
+.k-connection-access label {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 8px;
+  padding: 9px 11px;
+  cursor: pointer;
+  border-radius: 10px;
+  font-weight: 550;
+}
+.k-connection-access label:has(:checked),
+.k-connection-access label:hover {
+  background: var(--rail);
+}
+.k-connection-access input {
+  accent-color: var(--fg);
+  align-self: start;
+  margin-top: 4px;
+}
+.k-connection-access .k-hint {
+  display: block;
+  margin-top: 2px;
+}
+.k-connection {
+  container: k-connection / inline-size;
+}
+.k-connection .nav strong {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.k-connection .nav strong[data-access='manage'] {
+  color: var(--fg);
+  font-weight: 600;
+}
+.k-connection > .k-connection-code {
+  margin-top: 8px;
   border-top: 1px solid var(--line);
   padding-top: 10px;
   gap: 8px;
 }
 .k-connection-code > .btn {
   align-self: flex-start;
+}
+@container k-connection (max-width: 385px) {
+  .k-connection .nav {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    height: auto;
+    text-align: start;
+    padding: 5px 8px;
+    gap: 1px 6px;
+  }
+  .k-connection .nav small {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
 }
 @container k-storage (max-width: 430px) {
   .k-storage-line {

@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { createServer, type Socket } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, writeFileSync, chmodSync, unlinkSync, existsSync, lstatSync } from 'node:fs'
@@ -5,6 +6,32 @@ import { join } from 'node:path'
 import { type Row, hash, uid, required, fail } from './store.ts'
 import type { Catalog } from './catalog.ts'
 import { fileURLToPath } from 'node:url'
+
+const requestSchema = z.strictObject({
+  id: z.uuid(),
+  token: z.string().regex(/^[a-f0-9]{64}$/),
+  op: z.enum([
+    'knowledge_capabilities',
+    'knowledge_search',
+    'knowledge_read',
+    'knowledge_neighbors',
+    'knowledge_add',
+    'knowledge_propose',
+    'knowledge_folders',
+  ]),
+  input: z.record(z.string(), z.unknown()).default({}),
+})
+// Only export fixed codes to a client. Database errors and local paths stay private.
+const errors = new Set([
+  'MCP_REPLAY',
+  'MCP_LINK',
+  'MCP_QUOTE',
+  'MCP_STALE',
+  'CONFLICT',
+  'STALE',
+  'STORAGE',
+  'NOT_FOUND',
+])
 
 export function connections(c: Catalog, home = c.s.dir) {
   const s = c.s
@@ -38,11 +65,16 @@ export function connections(c: Catalog, home = c.s.dir) {
     socket.setEncoding('utf8')
     socket.on('data', (chunk) => {
       text += chunk
-      if (text.length > 16384) socket.destroy()
+      if (text.length > 1_500_000) {
+        text = ''
+        socket.destroy()
+      }
     })
     socket.on('end', async () => {
+      if (socket.destroyed) return
       try {
-        const request = JSON.parse(text)
+        const request = requestSchema.parse(JSON.parse(text))
+        s.paths.require('root')
         const id = required(request.id)
         const row =
           s.one(
@@ -52,13 +84,17 @@ export function connections(c: Catalog, home = c.s.dir) {
             Date.now(),
           ) || fail('连接已撤销')
         const op = request.op
-        if (!['knowledge_search', 'knowledge_read', 'knowledge_neighbors'].includes(op)) fail('方法不可用')
+        if (Object.hasOwn(request.input, 'libraryId')) fail('连接只允许访问绑定的知识库')
         const args = { ...request.input, libraryId: row.libraryId }
-        const result = await c.agent(op, args, { clientId: id }, AbortSignal.timeout(25000))
+        const result =
+          op === 'knowledge_capabilities'
+            ? { access: row.access }
+            : await c.agent(op, args, { clientId: id }, AbortSignal.timeout(25000))
         const library = { id: row.libraryId, name: s.lib(row.libraryId).name }
         socket.end(JSON.stringify({ data: { library, ...result } }))
-      } catch {
-        socket.end(JSON.stringify({ error: '查询被拒绝，请检查授权及页面范围' }))
+      } catch (err: any) {
+        const error = err instanceof z.ZodError ? 'INPUT' : errors.has(err.code) ? err.code : 'DENIED'
+        socket.end(JSON.stringify({ error }))
       }
     })
   })
@@ -67,7 +103,7 @@ export function connections(c: Catalog, home = c.s.dir) {
       bin: fileURLToPath(new URL('../../bin/knowledge.mjs', import.meta.url)),
       items: s
         .all(
-          'SELECT id,name,expires,created FROM kb_clients WHERE libraryId=? ORDER BY created DESC LIMIT 100',
+          'SELECT id,name,expires,created,access FROM kb_clients WHERE libraryId=? ORDER BY created DESC LIMIT 100',
           l,
         )
         .map((r) => ({ ...r, file: file(r.id) })),
@@ -96,21 +132,23 @@ export function connections(c: Catalog, home = c.s.dir) {
       if (op === 'connection.create') {
         if (s.one('SELECT count(*) n FROM kb_clients WHERE libraryId=?', l)!.n >= 100)
           fail('请先清理不再使用的连接')
+        const access = z.enum(['read', 'manage']).default('read').parse(i.access)
         const id = uid(),
           token = randomBytes(32).toString('hex')
         const expires = Date.now() + 86400000 * Math.min(365, Math.max(1, Number(i.days) || 30))
         s.run(
-          'INSERT INTO kb_clients VALUES(?,?,?,?,?,?)',
+          'INSERT INTO kb_clients(id,libraryId,name,token,expires,created,access) VALUES(?,?,?,?,?,?,?)',
           id,
           l,
           required(i.name, 100),
           hash(token),
           expires,
           Date.now(),
+          access,
         )
         writeFileSync(file(id), JSON.stringify({ id, token, endpoint }), { mode: 0o600, flag: 'wx' })
         s.touch(l, op, id)
-        return list(l)
+        return { ...list(l), createdId: id }
       }
       if (op === 'connection.revoke') {
         const row =

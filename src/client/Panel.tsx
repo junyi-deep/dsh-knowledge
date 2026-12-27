@@ -394,6 +394,34 @@ function Workspace(
   const listing = ['graph', 'page', 'draft', 'doc'].includes(view),
     graph = view === 'graph',
     draft = view === 'draft'
+  // External MCP writes don't go through this component. Refresh only visible
+  // lists, never an editor, review dialog or open detail panel.
+  const watch = props.active && listing && !target && !dialog && !drawer && !full
+  const sequence = info.value?.seq
+  useEffect(() => {
+    if (!watch || sequence == null) return
+    const controller = new AbortController()
+    let busy = false
+    const check = async () => {
+      if (busy || document.hidden || document.querySelector('[role=dialog]')) return
+      busy = true
+      try {
+        const latest = await call('library.sequence', {}, controller.signal)
+        if (!controller.signal.aborted && latest.seq !== sequence) refresh()
+      } catch {
+        // A storage move or a host restart can make the library temporarily unavailable.
+      } finally {
+        busy = false
+      }
+    }
+    const timer = setInterval(check, 4000)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [call, refresh, sequence, watch])
   const { items: rules, pager: rulePager } = usePages(call, 'collection.list', { limit: 10 }, epoch)
   const { items, pager, value, loading } = usePages(
     call,

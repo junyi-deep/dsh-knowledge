@@ -1,5 +1,11 @@
 # 验证记录
 
+## 0.3.0 MCP 连接权限
+
+用隔离的本地 DSH 安装包，在真实面板新建只读和管理连接，核对 Claude Code 和 Codex 配置。使用界面给出的启动参数分别建立 MCP SDK 会话，核对三项和六项工具。验证带目录、标签和来源的新增页立即可查、已发布页修改进入待审核、界面采纳后旧版可追溯。撤销后原进程也不能继续读写。
+
+真实 Claude Code 与 Codex 测试使用隔离配置和本地消息，分别调用查询、读取、关联、列目录、新增和提议修改，另从 Host 和独立只读连接核对持久化结果。[宿主边界测试](../scripts/test-mcp-access.mjs)还覆盖旧版连接权限、直接调用本地接口、并发重试、跨库目录、错误引文、凭据过期、重启和备份恢复。
+
 ## 0.2.0 目录迁移与 MCP
 
 使用两个隔离知识库，从 `v0.1.0` 归档安装后写入数据、建立连接，再用同一 DSH profile 安装本地 0.2.0 包。通过真实面板切换全局目录、设置本库目录、再次更改全局并恢复跟随，另经宿主接口迁移缓存和备份。重启两次后检查版本、全文检索、引用、待审内容、授权、备份和原 CLI 与 MCP 连接。原连接只能查询原来的库。
@@ -29,7 +35,8 @@
 
 ```sh
 npm pack --ignore-scripts --pack-destination /tmp
-pkg=/tmp/dsh-knowledge-0.2.0.tgz
+pkg=/tmp/dsh-knowledge-0.3.0.tgz
+node scripts/test-live-mcp.mjs "$pkg"
 node scripts/test-live-storage.mjs "$pkg"
 node scripts/test-panel.mjs "$pkg"
 node scripts/test-live-sync.mjs "$pkg"

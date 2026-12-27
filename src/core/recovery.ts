@@ -72,7 +72,7 @@ export function recover(paths: Paths) {
   try {
     if (
       db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok' ||
-      ![1, 2].includes(Number(db.prepare('pragma user_version').get()?.user_version))
+      ![1, 2, 3].includes(Number(db.prepare('pragma user_version').get()?.user_version))
     )
       fail('备份版本或完整性不符合要求')
     db.exec(`PRAGMA journal_mode=DELETE;
@@ -84,7 +84,7 @@ export function recover(paths: Paths) {
    UPDATE sync_schedules SET enabled=0,nextAt=NULL;
    UPDATE sync_runs SET status='canceled' WHERE status IN ('queued','running');
    COMMIT;`)
-    if (db.prepare('pragma user_version').get()?.user_version === 2) {
+    if (Number(db.prepare('pragma user_version').get()?.user_version) >= 2) {
       db.exec('DELETE FROM kb_index_keys; INSERT OR IGNORE INTO kb_dirty SELECT libraryId,id FROM kb_items')
     }
     const files = new Set(data.files.map((entry: any) => entry.file))

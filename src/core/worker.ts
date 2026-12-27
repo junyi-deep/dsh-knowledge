@@ -215,6 +215,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   }
   if (op.startsWith('backup.')) return backups(s, op, i)
   const l = i.libraryId
+  if (op === 'library.sequence') return { seq: s.lib(required(l)).seq }
   if (!['library.create', 'library.list', 'grant.check'].includes(op)) s.lib(required(l))
   if (/^(source|schedule|run)\./.test(op)) return sync.call(op, i, signal)
   if (op.startsWith('index.')) return engine.call(op, i, signal)

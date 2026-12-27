@@ -3,7 +3,6 @@ import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import {
   chmodSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -42,15 +41,44 @@ const run = async (command, args) => (await launch(command, args, options)).stdo
 const cli = (...args) => run(process.execPath, [bin, ...args])
 const start = () => createKnowledge({ dir, profile: 'ipc-test', resolveCredential: async () => undefined })
 const client = new Client({ name: 'live-test', version: '1.0.0' })
-const tool = (name, args) => client.callTool({ name: 'knowledge_' + name, arguments: args })
+const manager = new Client({ name: 'manage-test', version: '1.0.0' })
+const connect = (sdk, file) =>
+  sdk.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [bin, 'mcp', '--connection', file],
+      env,
+      cwd: temp,
+    }),
+  )
+const invoke = (sdk, name, args) => sdk.callTool({ name: 'knowledge_' + name, arguments: args })
+const tool = (name, args) => invoke(client, name, args)
+const manage = (name, args) => invoke(manager, name, args)
 const quote = '重复通知按事件号去重。'
 const query = '幂等'
 const forbidden = /仅供原文|草稿未发布|他库密文/
 const name = 'dshkb'
 let core
 
+async function readOnly(sdk) {
+  const { tools } = await sdk.listTools()
+  assert.deepEqual(tools.map((t) => t.name).sort(), [
+    'knowledge_neighbors',
+    'knowledge_read',
+    'knowledge_search',
+  ])
+  assert(tools.every((t) => t.annotations?.readOnlyHint))
+  try {
+    const result = await invoke(sdk, 'add', { title: '意外写入', body: '只读连接禁止写入' })
+    assert(result.isError && !result.structuredContent)
+  } catch (error) {
+    // Unknown tools are rejected as protocol errors by some SDK versions.
+    assert([-32601, -32602].includes(error.code), error.message)
+  }
+}
+
 // Deterministic local Messages fixture. The real Claude Code process discovers
-// and invokes all three tools. No real model service or login is required.
+// and invokes the requested tools. No real model service or login is required.
 async function claude(file, calls) {
   const command = process.env.CLAUDE_BIN || 'claude'
   const version = (await run(command, ['--version'])).trim()
@@ -144,6 +172,7 @@ async function claude(file, calls) {
         ...options,
         env: {
           ...env,
+          CLAUDE_CONFIG_DIR: mkdtempSync(join(env.CLAUDE_CONFIG_DIR, 'profile-')),
           ANTHROPIC_BASE_URL: 'http://127.0.0.1:' + server.address().port,
           ANTHROPIC_API_KEY: 'local-fixture',
           ENABLE_TOOL_SEARCH: 'false',
@@ -151,15 +180,15 @@ async function claude(file, calls) {
         },
       },
     )
-    assert(discovered, 'Claude Code 没有发现三个只读工具')
+    assert(discovered, 'Claude Code 没有发现预期的知识库工具')
     assert.equal(observed.length, calls.length)
     for (const [i, r] of observed.entries()) {
-      assert(!r.is_error, 'Claude Code 工具调用失败')
+      assert(!r.is_error, 'Claude Code 工具调用失败 ' + calls[i][0])
       const data = JSON.stringify(r.content)
       assert(data.includes(calls[i][2]), 'Claude Code 缺少预期内容')
       assert.doesNotMatch(data, forbidden)
     }
-    console.log(version, '真实 stdio 发现与调用 3 项通过，使用本地定序响应')
+    console.log(version, '真实 stdio 发现与调用通过，使用本地定序响应', calls.map((c) => c[0]).join(', '))
   } finally {
     server.closeAllConnections()
     server.close()
@@ -170,9 +199,13 @@ async function claude(file, calls) {
 async function codex(file, calls) {
   const command = process.env.CODEX_BIN || 'codex'
   const version = (await run(command, ['--version'])).trim()
-  await run(command, ['mcp', 'add', name, '--', process.execPath, bin, 'mcp', '--connection', file])
-  assert(existsSync(join(env.CODEX_HOME, 'config.toml')))
-  const child = spawn(command, ['app-server'], { cwd: temp, env, stdio: ['pipe', 'pipe', 'ignore'] })
+  const local = { ...env, CODEX_HOME: mkdtempSync(join(env.CODEX_HOME, 'profile-')) }
+  await launch(command, ['mcp', 'add', name, '--', process.execPath, bin, 'mcp', '--connection', file], {
+    ...options,
+    env: local,
+  })
+  assert(existsSync(join(local.CODEX_HOME, 'config.toml')))
+  const child = spawn(command, ['app-server'], { cwd: temp, env: local, stdio: ['pipe', 'pipe', 'ignore'] })
   const pending = new Map()
   let seq = 0
   const send = (payload) => child.stdin.write(JSON.stringify(payload) + '\n')
@@ -199,7 +232,7 @@ async function codex(file, calls) {
       clientInfo: { name: 'dsh_kb_ipc', version: '1.0.0' },
       capabilities: { experimentalApi: true },
     })
-    assert.equal(realpathSync(init.codexHome), env.CODEX_HOME)
+    assert.equal(realpathSync(init.codexHome), local.CODEX_HOME)
     send({ method: 'initialized' })
     const { thread } = await request('thread/start', { cwd: temp, ephemeral: true })
     const { data } = await request('mcpServerStatus/list', { threadId: thread.id, serverName: name })
@@ -213,10 +246,10 @@ async function codex(file, calls) {
         tool: 'knowledge_' + op,
         arguments: args,
       })
-      assert(!result.isError && JSON.stringify(result.content).includes(expected))
+      assert(!result.isError && JSON.stringify(result.content).includes(expected), 'Codex 工具调用失败 ' + op)
       assert.doesNotMatch(JSON.stringify(result), forbidden)
     }
-    console.log(version, '真实 stdio 发现与调用 3 项通过，未发起模型会话')
+    console.log(version, '真实 stdio 发现与调用通过，未发起模型会话', calls.map((c) => c[0]).join(', '))
   } finally {
     lines.close()
     const exit = once(child, 'close')
@@ -253,9 +286,13 @@ try {
   writeFileSync(snapshot, JSON.stringify(await op('snapshot')), { mode: 0o600 })
   const issued = await op('connection.create', { name: '临时验收', days: 1 })
   assert.equal(resolve(issued.bin), bin)
-  const { file, id } = issued.items[0]
-  const saved = join(temp, '撤权前保留的连接.json')
-  copyFileSync(file, saved)
+  const { file, id, access } = issued.items[0]
+  assert.equal(access, 'read')
+  // A connection descriptor issued before access modes were introduced.
+  const saved = join(temp, '旧版只读连接.json')
+  const descriptor = JSON.parse(readFileSync(file, 'utf8'))
+  const legacy = { id: descriptor.id, token: descriptor.token, endpoint: descriptor.endpoint }
+  writeFileSync(saved, JSON.stringify(legacy), { mode: 0o600 })
   const json = async (...args) => JSON.parse(await cli(...args, '--connection', file, '--json'))
   const search = await json('search', query)
   const read = await json('read', pageId)
@@ -266,6 +303,7 @@ try {
     [pageId],
   )
   assert.equal(read.page.text, quote)
+  assert.equal(JSON.parse(await cli('read', pageId, '--connection', saved, '--json')).page.text, quote)
   assert.equal(read.sources[0].revision, source.revision)
   assert.equal(read.sources[0].desc, quote)
   assert.equal(neighbors.results[0].page.id, adjacent)
@@ -281,12 +319,8 @@ try {
     await assert.rejects(cli('read', pageId, '--connection', saved))
     chmodSync(saved, 0o600)
   }
-  await client.connect(
-    new StdioClientTransport({ command: process.execPath, args: [bin, 'mcp', '--connection', file] }),
-  )
-  const { tools } = await client.listTools()
-  assert.equal(tools.length, 3)
-  assert(tools.every((t) => t.annotations?.readOnlyHint))
+  await connect(client, file)
+  await readOnly(client)
   for (const [key, input, output] of [
     ['search', { query }, search],
     ['read', { pageId }, read],
@@ -311,9 +345,126 @@ try {
     ['read', { pageId }, quote],
     ['neighbors', { pageId }, adjacent],
   ]
+
+  const explicit = (await op('connection.create', { name: '明确只读', access: 'read' })).items.find(
+    (c) => c.name === '明确只读',
+  )
+  assert.equal(explicit.access, 'read')
+  const restricted = new Client({ name: 'explicit-read-test', version: '1.0.0' })
+  try {
+    await connect(restricted, explicit.file)
+    await readOnly(restricted)
+  } finally {
+    await restricted.close()
+  }
+  await op('connection.revoke', { id: explicit.id })
+  assert(!(await op('browse.list', { kind: 'page' })).items.some((p) => p.title === '意外写入'))
+
+  const folderName = '客户端访问测试'
+  const folder = await op('folder.save', { name: folderName })
+  await op('folder.save', { name: '他库密文', libraryId: external })
+  const editable = (await op('connection.create', { name: '管理验收', access: 'manage' })).items.find(
+    (c) => c.name === '管理验收',
+  )
+  assert.equal(editable.access, 'manage')
+  await connect(manager, editable.file)
+  const { tools } = await manager.listTools()
+  for (const key of ['search', 'read', 'neighbors', 'folders', 'add', 'propose']) {
+    const entry = tools.find((t) => t.name === 'knowledge_' + key)
+    assert(entry, '管理连接缺少工具 ' + key)
+    assert.equal(entry.annotations?.readOnlyHint, !['add', 'propose'].includes(key))
+  }
+  const manageCalls = (agent) => [
+    ['folders', {}, folderName],
+    [
+      'add',
+      {
+        title: agent + ' 新建知识',
+        body: agent + ' 直接发布的正文',
+        folderId: folder.id,
+        tags: ['客户端验收'],
+        requestId: crypto.randomUUID(),
+      },
+      'published',
+    ],
+    [
+      'propose',
+      { pageId, baseVersion: read.page.version, body: agent + ' 草稿未发布', requestId: crypto.randomUUID() },
+      'pending',
+    ],
+  ]
+  // Independently verify persisted data through the Host and the reader. A
+  // successful tool response alone doesn't prove that the two write paths differ.
+  async function verifyWrites(requests) {
+    const added = requests[1][1],
+      suggested = requests[2][1]
+    const matches = (await op('browse.list', { kind: 'page' })).items.filter((p) => p.title === added.title)
+    assert.equal(matches.length, 1)
+    const published = (await tool('read', { pageId: matches[0].id })).structuredContent.page
+    assert.equal(published.text, added.body)
+    assert.equal(published.category, folderName)
+    assert.deepEqual(published.tags, added.tags)
+    const drafts = (await op('draft.list', { state: 'pending' })).items.filter(
+      (d) => d.summary === suggested.body,
+    )
+    assert.equal(drafts.length, 1)
+    const pending = await op('draft.get', { id: drafts[0].id })
+    assert.equal(pending.state, 'pending')
+    assert.equal(pending.page, pageId)
+    assert.equal(pending.baseVersion, suggested.baseVersion)
+    assert.equal(pending.body, suggested.body)
+    assert.equal(pending.refs[0].doc, doc.id)
+    assert.equal(pending.refs[0].sourceRev, source.revision)
+    assert.equal(pending.links[0].target, adjacent)
+    const existing = (await tool('read', { pageId })).structuredContent.page
+    assert.equal(existing.version, read.page.version)
+    assert.equal(existing.text, quote)
+    assert.doesNotMatch(JSON.stringify(await op('snapshot')), forbidden)
+    return { published, pending }
+  }
+  const sdkCalls = manageCalls('SDK')
+  const replies = []
+  for (const [key, input, expected] of sdkCalls) {
+    const result = await manage(key, input)
+    assert(!result.isError, '管理工具调用失败 ' + key)
+    const data = result.structuredContent
+    assert.equal(data.library.id, libraryId)
+    assert.deepEqual(JSON.parse(result.content[0].text), data)
+    assert(JSON.stringify(data).includes(expected))
+    assert.doesNotMatch(JSON.stringify(data), forbidden)
+    replies.push(data)
+  }
+  const [folders, added, proposed] = replies
+  assert.deepEqual(
+    folders.folders.map((f) => [f.id, f.name, f.path]),
+    [[folder.id, folderName, folderName]],
+  )
+  assert.equal(added.state, 'published')
+  assert.equal(proposed.state, 'pending')
+  for (const [key, input] of sdkCalls.slice(1)) {
+    const repeated = await manage(key, input)
+    assert.deepEqual(repeated.structuredContent, { ...(key === 'add' ? added : proposed), replayed: true })
+  }
+  const { published, pending } = await verifyWrites(sdkCalls)
+  assert.equal(added.pageId, published.id)
+  assert.equal(added.version, published.version)
+  assert.equal(proposed.draftId, pending.id)
+  assert(
+    (await manage('propose', { ...sdkCalls[2][1], pageId: other, requestId: crypto.randomUUID() })).isError,
+  )
+  assert(!(await op('draft.list', { libraryId: external })).items.length)
+  console.log('MCP 默认和显式只读、管理目录、直接发布、待审核修改、幂等重放和跨库拒绝通过')
+
   if (process.argv.includes('--clients')) {
-    await claude(file, calls)
-    await codex(file, calls)
+    for (const [label, exercise] of [
+      ['Claude Code', claude],
+      ['Codex', codex],
+    ]) {
+      await exercise(file, calls)
+      const writes = manageCalls(label)
+      await exercise(editable.file, writes)
+      await verifyWrites(writes)
+    }
   }
   const changed = '新版规则已生效。'
   await publish('幂等规则', changed, { pageId, baseVersion: read.page.version, refs, links })
@@ -323,12 +474,19 @@ try {
   assert.equal(JSON.parse(await cli('read', pageId, '--snapshot', snapshot, '--json')).page.text, quote)
   core = await start()
   assert.equal((await tool('read', { pageId })).structuredContent.page.text, changed)
+  assert.equal((await manage('read', { pageId: added.pageId })).structuredContent.page.text, published.text)
+  assert.equal((await op('draft.get', { id: pending.id })).state, 'pending')
+  await op('connection.revoke', { id: editable.id })
+  assert(!existsSync(editable.file))
+  assert((await manage('add', { title: '撤权试写', body: '禁止写入' })).isError)
+  assert(!(await op('browse.list', { kind: 'page' })).items.some((p) => p.title === '撤权试写'))
   await op('connection.revoke', { id })
   assert(!existsSync(file))
   assert((await tool('read', { pageId })).isError)
   await assert.rejects(cli('read', pageId, '--connection', saved))
   console.log('通过真实 Host、CLI、SDK、授权撤销、跨库拒绝、重启与离线快照验收')
 } finally {
+  await manager.close()
   await client.close()
   await core?.close()
   rmSync(temp, { recursive: true, force: true })

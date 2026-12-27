@@ -1,3 +1,4 @@
+import { manage } from './mcp.ts'
 import { Store, type Row, type Actor, required, guard, uid, pageSize, parse, fail } from './store.ts'
 import type { Item } from '../sync/types.ts'
 import { z } from 'zod'
@@ -734,7 +735,7 @@ export class Catalog {
   grants(actor: Actor): Row[] {
     if ('clientId' in actor)
       return this.s.all(
-        `SELECT libraryId,'read' access,kb_clients.id version FROM kb_clients JOIN kb_libraries ON kb_libraries.id=kb_clients.libraryId WHERE kb_clients.id=? AND expires>? AND deleted=0`,
+        `SELECT libraryId,access,kb_clients.name,kb_clients.expires,kb_clients.id version FROM kb_clients JOIN kb_libraries ON kb_libraries.id=kb_clients.libraryId WHERE kb_clients.id=? AND expires>? AND deleted=0`,
         actor.clientId,
         Date.now(),
       )
@@ -794,7 +795,10 @@ export class Catalog {
     if (!allowed.length) fail('该调用没有可读知识库', 'FORBIDDEN')
     const n = pageSize(i.limit ?? (op === 'knowledge_search' ? 8 : 20), 20)
     let result: Row = {}
-    if (op === 'knowledge_search') {
+    if ('clientId' in actor && ['knowledge_folders', 'knowledge_add', 'knowledge_propose'].includes(op)) {
+      if (allowed.length !== 1) fail('调用未获授权', 'FORBIDDEN')
+      result = manage(this, actor.clientId, allowed[0], op, i, signal)
+    } else if (op === 'knowledge_search') {
       const query = required(i.query, 256)
       const hits: Row[][] = []
       for (const g of allowed) hits.push((await this.search(g.libraryId, query, n, signal)).items)

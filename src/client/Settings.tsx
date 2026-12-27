@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useId } from 'react'
 import { ChevronDown, Copy, Download, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Btn, Input, Modal, Textarea } from '../ui'
 import { Storage } from './Storage'
@@ -100,20 +100,128 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
     </>
   )
 }
-function ClientConfig({ bin, file, notify }: { bin: string; file: string } & Pick<Shared, 'notify'>) {
+const permissions = {
+  read: {
+    label: '只读',
+    hint: '可搜索、读取本库已发布的知识页，查看直接关联的页面。',
+  },
+  manage: {
+    label: '管理知识',
+    hint: '含只读权限，可直接发布新知识页，设置标签、分类和来源。已有页只能提交修改草稿，需审核后发布。不能删除知识或修改权限。',
+  },
+}
+type Permission = keyof typeof permissions
+
+function CreateConnection({
+  library,
+  close,
+  save,
+}: {
+  library: string
+  close: () => void
+  save: (name: string, access: Permission) => Promise<void>
+}) {
+  const group = useId()
+  const [name, setName] = useState('')
+  const [access, setAccess] = useState<Permission>('read')
+  const [pending, setPending] = useState(false)
+  const label = access === 'manage' ? '创建管理连接' : '创建'
+  return (
+    <Modal
+      title="新建连接"
+      description={'授权外部 Agent 访问「' + library + '」，30 天后到期。'}
+      close={() => !pending && close()}
+    >
+      <Input
+        aria-label="连接名称"
+        placeholder="输入连接名称"
+        value={name}
+        autoFocus
+        maxLength={64}
+        disabled={pending}
+        onChange={(e) => setName(e.target.value)}
+      />
+      <fieldset className="k-connection-access" disabled={pending}>
+        <legend className="sr-only">MCP 连接权限</legend>
+        {(['read', 'manage'] as const).map((key) => (
+          <label key={key}>
+            <input
+              type="radio"
+              name={group}
+              value={key}
+              checked={access === key}
+              aria-label={permissions[key].label}
+              aria-describedby={group + key}
+              onChange={() => setAccess(key)}
+            />
+            <span>
+              {permissions[key].label}
+              <span className="k-hint" id={group + key}>
+                {permissions[key].hint}
+              </span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <footer>
+        <Btn tip="放弃并关闭" disabled={pending} onClick={close}>
+          取消
+        </Btn>
+        <Save
+          tip={label}
+          run={async () => {
+            if (!name.trim()) throw new Error('请输入连接名称')
+            setPending(true)
+            try {
+              await save(name.trim(), access)
+            } finally {
+              setPending(false)
+            }
+          }}
+        >
+          {label}
+        </Save>
+      </footer>
+    </Modal>
+  )
+}
+
+function ClientConfig({
+  bin,
+  file,
+  access,
+  notify,
+}: { bin: string; file: string; access: Permission } & Pick<Shared, 'notify'>) {
   const [target, setTarget] = useState('Claude Code')
+  const manage = access === 'manage'
+  const server = manage ? 'knowledge_manage' : 'knowledge'
   const windows = /^(?:[a-z]:[\\/]|\\\\)/i.test(bin)
   const shell = (value: string) => "'" + value.replaceAll("'", windows ? "''" : "'\\''") + "'"
   const args = [bin, 'mcp', '--connection', file]
   const toml = JSON.stringify(args).replaceAll('\u007f', '\\u007f')
   const code =
     target === 'Claude Code'
-      ? JSON.stringify({ mcpServers: { knowledge: { command: 'node', args } } }, null, 2)
+      ? JSON.stringify({ mcpServers: { [server]: { command: 'node', args } } }, null, 2)
       : target === 'Codex'
-        ? '[mcp_servers.knowledge]\ncommand = "node"\nargs = ' + toml
+        ? '[mcp_servers.' + server + ']\ncommand = "node"\nargs = ' + toml
         : 'node ' + shell(bin) + ' search ' + shell('关键词') + ' --connection ' + shell(file)
+  const copy =
+    target === 'CLI'
+      ? '复制 CLI 命令'
+      : manage
+        ? '复制 ' + target + ' 管理配置'
+        : target === 'Claude Code'
+          ? '复制 MCP 配置'
+          : '复制 Codex 配置'
   return (
     <section className="k-connection-code">
+      <p>
+        <strong>{permissions[access].label}</strong>
+        {' · '}
+        {target === 'CLI'
+          ? '此命令仅查询。' + (manage ? '此连接文件仍可通过 MCP 发布新页，请勿共享。' : '')
+          : permissions[access].hint}
+      </p>
       <div className="k-tabs">
         {['Claude Code', 'Codex', 'CLI'].map((label) => (
           <Btn
@@ -128,7 +236,7 @@ function ClientConfig({ bin, file, notify }: { bin: string; file: string } & Pic
       </div>
       <p className="k-hint">
         {target === 'Claude Code'
-          ? '将 knowledge 合并到 Claude Code 的 mcpServers。'
+          ? '将 ' + server + ' 合并到 Claude Code 的 mcpServers。'
           : target === 'Codex'
             ? '在 Codex 的 config.toml 中添加下方配置。已有同名配置时请替换对应段落。'
             : '在 ' + (windows ? 'PowerShell' : '终端') + ' 中运行，将“关键词”替换为查询内容。'}
@@ -136,20 +244,16 @@ function ClientConfig({ bin, file, notify }: { bin: string; file: string } & Pic
       <pre className="k-pre">{code}</pre>
       <Save
         className=""
-        tip={
-          target === 'Claude Code'
-            ? '复制 MCP 配置'
-            : target === 'Codex'
-              ? '复制 Codex 配置'
-              : '复制 CLI 命令'
-        }
+        tip={copy}
         run={async () => {
           await navigator.clipboard.writeText(code)
-          notify(target === 'CLI' ? 'CLI 命令已复制' : target + ' 配置已复制')
+          notify(
+            target === 'CLI' ? 'CLI 命令已复制' : target + ' ' + permissions[access].label + '配置已复制',
+          )
         }}
       >
         <Copy />
-        {target === 'CLI' ? '复制命令' : '复制配置'}
+        {target === 'CLI' ? '复制命令' : manage ? '复制管理配置' : '复制配置'}
       </Save>
     </section>
   )
@@ -159,15 +263,14 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
   const { value, error } = useData(call, 'connection.list', {}, epoch)
   const [create, show] = useState(false),
     [active, select] = useState('')
-  const entry = value?.items.find((r: Row) => r.id === active)
   return (
     <>
       <p className="k-hint">
-        实时连接仅开放本库的搜索、读取与一跳关系。DSH
-        需要保持运行。连接文件包含访问凭据，请保留在本机，勿提交到代码仓库。
+        MCP 默认只读，选择「管理知识」可在本库直接发布新页。CLI 查询和离线快照均为只读。实时连接需要 DSH
+        保持运行。连接文件含访问凭据，请仅保留在本机。
       </p>
       <div className="k-inline">
-        <Btn className="primary" tip="为外部 Agent 创建 30 天的只读连接" onClick={() => show(true)}>
+        <Btn className="primary" tip="新建 30 天的连接，默认只读，可选管理知识" onClick={() => show(true)}>
           <Plus /> 新建连接
         </Btn>
         <Save
@@ -179,38 +282,46 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
         </Save>
       </div>
       {error && <span role="alert">{error}</span>}
-      {value?.items.map((r: Row) => (
-        <div className="k-inline" key={r.id}>
-          <Btn
-            className="nav"
-            tip={'查看 ' + r.name + ' 的接入配置'}
-            aria-pressed={active === r.id}
-            onClick={() => select(r.id)}
-          >
-            {r.name}
-            <small>{date(r.expires)} 到期</small>
-          </Btn>
-          <Save
-            className=""
-            tip="立即撤销此连接"
-            run={async () => {
-              await call('connection.revoke', { id: r.id })
-              refresh()
-            }}
-          >
-            撤销
-          </Save>
-        </div>
-      ))}
-      {entry && <ClientConfig bin={value.bin} file={entry.file} notify={notify} />}
+      {value?.items.map((r: Row) => {
+        const access = r.access === 'manage' ? 'manage' : 'read'
+        return (
+          <div className="k-connection" key={r.id}>
+            <div className="k-inline">
+              <Btn
+                className="nav"
+                tip={'查看 ' + r.name + ' 的接入配置'}
+                aria-pressed={active === r.id}
+                aria-description={permissions[access].label + '，' + date(r.expires) + ' 到期'}
+                onClick={() => select(r.id)}
+              >
+                <span className="k-truncate">{r.name}</span>
+                <strong data-access={access}>{permissions[access].label}</strong>
+                <small>{date(r.expires)} 到期</small>
+              </Btn>
+              <Save
+                className=""
+                tip="立即撤销此连接"
+                run={async () => {
+                  await call('connection.revoke', { id: r.id })
+                  refresh()
+                }}
+              >
+                撤销
+              </Save>
+            </div>
+            {active === r.id && (
+              <ClientConfig bin={value.bin} file={r.file} access={access} notify={notify} />
+            )}
+          </div>
+        )
+      })}
       {create && (
-        <NameDialog
-          title="新建只读连接"
-          label="创建"
+        <CreateConnection
+          library={lib.name}
           close={() => show(false)}
-          save={async (name) => {
-            const result = await call('connection.create', { name })
-            select(result.items[0].id)
+          save={async (name, access) => {
+            const result = await call('connection.create', { name, access })
+            select(result.createdId ?? result.items[0].id)
             show(false)
             refresh()
           }}

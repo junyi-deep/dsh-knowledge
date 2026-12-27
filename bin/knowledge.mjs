@@ -4,6 +4,7 @@ import { createConnection } from 'node:net'
 import { isAbsolute } from 'node:path'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
+import { managementInputs } from './mcp-inputs.mjs'
 
 const usage = `用法
   dsh-knowledge search <关键词> <数据源> [--limit 1..20] [--json]
@@ -12,7 +13,7 @@ const usage = `用法
   dsh-knowledge mcp <数据源>
 
 数据源二选一
-  --connection <连接文件>   实时只读访问 DSH 当前授权的知识库
+  --connection <连接文件>   CLI 实时查询。MCP 根据此连接权限开放只读或管理工具
   --snapshot <快照文件>     离线查询单库 JSON 快照
 
 MCP 使用标准输入输出。连接文件包含凭据，请勿分享。`
@@ -138,7 +139,19 @@ function checkPrivate(filename, socket = false) {
   if (!privatePath || (socket ? !info.isSocket() : !info.isFile() || info.size > 4096)) throw new Error()
 }
 
-function loadConnection(filename) {
+const messages = new Map([
+  ['MCP_REPLAY', '该 requestId 已用于其他内容。如需新增，请使用新的 requestId。'],
+  ['MCP_QUOTE', '引文必须是 source.text 中实际存在的连续片段。'],
+  ['MCP_LINK', '关联目标必须是当前库中不同的已发布知识页。'],
+  ['MCP_STALE', '当前页面的来源待复核，请先在 DSH 中核对。'],
+  ['CONFLICT', '页面版本已变化，请重新读取并比较后再提交。'],
+  ['STALE', '目录列表已变化，请从第一页重新查询。'],
+  ['STORAGE', '知识库存储不可用，请检查磁盘和目录设置。'],
+  ['NOT_FOUND', '此库中没有该知识页，请核对 ID。'],
+  ['INPUT', '请求参数不正确，请核对工具参数。'],
+])
+
+async function loadConnection(filename, mcp) {
   let descriptor
   try {
     checkPrivate(filename)
@@ -164,7 +177,7 @@ function loadConnection(filename) {
   // enforced by the running Host, even for a long-lived MCP session.
   function request(op, input, signal) {
     return new Promise((resolve, reject) => {
-      const refused = new Error('实时查询失败，请检查 DSH 是否在运行、连接授权及知识页范围')
+      const refused = new Error('实时请求失败，请检查 DSH 是否在运行、连接授权及知识页范围')
       let socket
       try {
         if (process.platform !== 'win32') checkPrivate(endpoint, true)
@@ -194,6 +207,7 @@ function loadConnection(filename) {
       socket.once('end', () => {
         try {
           const response = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+          if (messages.has(response.error)) return reject(new Error(messages.get(response.error)))
           if (response.error || !response.data?.library?.id) return fail()
           resolve(response.data)
         } catch {
@@ -202,7 +216,35 @@ function loadConnection(filename) {
       })
     })
   }
+  // Discovery uses the running host's authenticated grant, never fields in
+  // the connection file. Each call is authorized again, including retries.
+  const management = mcp && (await request('knowledge_capabilities', {})).access === 'manage'
+  const extra = management
+    ? {
+        folders: {
+          description:
+            '查询获准库的分类目录，返回 folders（含 id 和 path）及 nextCursor。新增时可指定 folderId。',
+          inputSchema: managementInputs.folders,
+          run: (input, signal) => request('knowledge_folders', input, signal),
+        },
+        add: {
+          description:
+            '直接新建并发布一篇知识页，其他获准连接随即可读。仅在用户要求保存时使用。可附标签、同库目录、原文和关联。相同请求会去重，返回 pageId、version 和 state。不会覆盖已有页。',
+          inputSchema: managementInputs.add,
+          write: true,
+          run: (input, signal) => request('knowledge_add', input, signal),
+        },
+        propose: {
+          description:
+            '对已有知识页提交修改草稿，保留原有引用和关联。先用 knowledge_read 核对 page.version。等待用户在 DSH 审核，提交不会直接替换已发布内容。',
+          inputSchema: managementInputs.propose,
+          write: true,
+          run: (input, signal) => request('knowledge_propose', input, signal),
+        },
+      }
+    : {}
   return {
+    ...extra,
     search: {
       description: '实时查询获准库内已发布的知识页，返回 ID、当前修订和摘要。用 knowledge_read 核对依据。',
       inputSchema: schemas.search,
@@ -259,8 +301,13 @@ async function serve(tools) {
     name: 'dsh-knowledge',
     version: JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version,
   })
-  const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
-  for (const [key, { description, inputSchema, run }] of Object.entries(tools)) {
+  for (const [key, { description, inputSchema, run, write = false }] of Object.entries(tools)) {
+    const annotations = {
+      readOnlyHint: !write,
+      destructiveHint: false,
+      openWorldHint: false,
+      ...(write ? { idempotentHint: true } : {}),
+    }
     server.registerTool(
       'knowledge_' + key,
       { description, inputSchema, annotations },
@@ -320,7 +367,9 @@ async function main() {
   )
     throw new Error(usage)
   const tools =
-    values.connection !== undefined ? loadConnection(values.connection) : loadSnapshot(values.snapshot)
+    values.connection !== undefined
+      ? await loadConnection(values.connection, command === 'mcp')
+      : loadSnapshot(values.snapshot)
   if (command === 'mcp') return serve(tools)
   const params = command === 'search' ? { query: value } : { pageId: value }
   if (values.limit !== undefined) params.limit = Number(values.limit)

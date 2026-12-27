@@ -139,7 +139,7 @@ try {
   await click('查看运行记录')
   await click('查看Agent 接入')
   await click('查看CLI 与 MCP')
-  await btn('为外部 Agent 创建 30 天的只读连接').waitFor()
+  await btn('新建 30 天的连接，默认只读，可选管理知识').waitFor()
   await click('知识库设置')
   await click('查看XERJ')
   await page.getByText('语义检索与图谱索引', { exact: true }).waitFor()

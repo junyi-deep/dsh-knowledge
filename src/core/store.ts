@@ -71,13 +71,16 @@ CREATE TABLE IF NOT EXISTS kb_drafts(id TEXT PRIMARY KEY,libraryId TEXT,title TE
 CREATE INDEX IF NOT EXISTS kb_queue ON kb_drafts(libraryId,state,updated DESC,id DESC);
 CREATE TABLE IF NOT EXISTS kb_grants(session TEXT,libraryId TEXT,access TEXT,version INTEGER DEFAULT 1,PRIMARY KEY(session,libraryId));
 CREATE TABLE IF NOT EXISTS kb_clients(id TEXT PRIMARY KEY,libraryId TEXT,name TEXT,token TEXT,expires INTEGER,created INTEGER);
+CREATE TABLE IF NOT EXISTS kb_mcp_requests(
+ clientId TEXT NOT NULL REFERENCES kb_clients(id) ON DELETE CASCADE,requestId TEXT NOT NULL,digest TEXT NOT NULL,result TEXT NOT NULL,
+ PRIMARY KEY(clientId,requestId)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kb_log(id INTEGER PRIMARY KEY,libraryId TEXT,event TEXT,subject TEXT,ts INTEGER);
 CREATE INDEX IF NOT EXISTS kb_events ON kb_log(libraryId,id DESC);
 CREATE TABLE IF NOT EXISTS kb_replay(id TEXT PRIMARY KEY,digest TEXT,result TEXT,ts INTEGER);
 CREATE TABLE IF NOT EXISTS kb_dirty(libraryId TEXT,id TEXT,PRIMARY KEY(libraryId,id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kb_index_keys(libraryId TEXT PRIMARY KEY,token TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kb_locations(libraryId TEXT PRIMARY KEY,folder TEXT NOT NULL);
-PRAGMA user_version=2;
+PRAGMA user_version=3;
 `
 
 export class Store {
@@ -96,9 +99,15 @@ export class Store {
         'PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL',
       )
       const old = this.one('pragma user_version')!.user_version
-      if (old > 2) fail('数据库版本更高，请更新插件。', 'SCHEMA')
+      if (old > 3) fail('数据库版本更高，请更新插件。', 'SCHEMA')
       this.tx(() => {
         this.db.exec(schema)
+        // Every previously issued connection keeps read-only access. The
+        // descriptor remains unchanged and cannot be used to choose a role.
+        if (!this.one("SELECT 1 FROM pragma_table_info('kb_clients') WHERE name='access'"))
+          this.db.exec(
+            "ALTER TABLE kb_clients ADD COLUMN access TEXT NOT NULL DEFAULT 'read' CHECK (access IN ('read','manage'))",
+          )
         if (old === 1) {
           this.db.exec(
             'INSERT OR IGNORE INTO kb_dirty SELECT libraryId,id FROM kb_items; DROP TABLE IF EXISTS kb_fts; DROP TABLE IF EXISTS kb_fts_rows; DROP TABLE IF EXISTS kb_terms;',
