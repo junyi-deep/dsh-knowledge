@@ -73,7 +73,11 @@ try {
     .getByRole('button', { name: 'Continue' })
   // On clean profiles wait for the initial notice so it cannot steal hover focus.
   await notice.waitFor({ timeout: 6500 }).catch(() => {})
-  if (await notice.isVisible()) await notice.click()
+  if (await notice.isVisible()) {
+    await notice.click()
+    // Do not let the fallback handler click a second time during the exit animation.
+    await notice.waitFor({ state: 'hidden' })
+  }
   await page.addLocatorHandler(notice, async (button) => button.click())
   const signIn = page.getByRole('dialog').getByRole('button', { name: 'Sign in', exact: true }).first()
   await page.addLocatorHandler(signIn, async () => page.keyboard.press('Escape'))
