@@ -14,7 +14,7 @@
     "test:dsh": "node scripts/test-dsh.mjs",
     "build:demo": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test:core": "node scripts/test-core.mjs && node scripts/test-storage.mjs && node scripts/test-ipc.mjs && node scripts/test-mcp-access.mjs && node scripts/test-sync.mjs && node scripts/test-sync-details.mjs",
+    "test:core": "node scripts/test-core.mjs && node scripts/test-storage.mjs && node scripts/test-ipc.mjs && node scripts/test-mcp-access.mjs && node scripts/test-sync.mjs && node scripts/test-sync-details.mjs && node scripts/test-imports.mjs && node scripts/test-scope.mjs && node scripts/test-publish.mjs",
     "check:dist": "node scripts/notice.mjs --check --artifacts",
     "test:panel": "node scripts/test-panel.mjs",
     "test:live": "node scripts/test-live-dsh.mjs"
@@ -69,7 +69,7 @@
       "@tailwindcss/oxide"
     ]
   },
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Local-first knowledge libraries, attributed retrieval, and multi-source sync for DeepSeek Harness",
   "engines": {
     "node": ">=24.0.0",

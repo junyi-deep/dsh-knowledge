@@ -4,6 +4,7 @@ import { basename, extname, isAbsolute, join, matchesGlob, relative, sep } from 
 import { digest, type Config, type RecordData, type FetchContext, type Snapshot } from './types.ts'
 import { ensure, execute, SyncFailure } from './process.ts'
 import { externalPath, isPrivate } from './storage.ts'
+import { recognizePages } from './ocr.ts'
 
 const supported = ['md', 'mdx', 'markdown', 'txt', 'doc', 'docx', 'pdf', 'html', 'htm', 'rst', 'csv']
 const sensitive =
@@ -129,7 +130,8 @@ export async function scan({ privateRoots, signal, source, preview }: FetchConte
     root.dev === end.dev && root.ino === end.ino && root.mtimeNs === end.mtimeNs,
     '扫描期间根目录发生变化，请重新同步',
   )
-  if (isFile && !rows.length) throw new SyncFailure('所选文件不支持、超出大小限制或被规则排除')
+  if (isFile && !rows.length)
+    throw new SyncFailure('无法收录所选文件，' + (skippedItems[0]?.reason || '请检查读取权限'))
   return { rows, skipped: skippedItems.length, skippedItems, full: true }
 }
 
@@ -144,22 +146,62 @@ function plainText(html: string) {
     .replace(/&amp;/g, '&')
 }
 
-export async function extract(file: RecordData, bytes: Buffer, dir: string, signal: AbortSignal) {
-  let text: string
-  let segments: { location: string; text: string }[] = []
-  if (file.format === 'pdf') {
-    const { getDocumentProxy, extractText } = await import('unpdf')
+async function pdfPages(bytes: Buffer, signal: AbortSignal) {
+  const { getDocumentProxy, extractText } = await import('unpdf')
+  try {
     const pdf = await getDocumentProxy(new Uint8Array(bytes), { verbosity: 0 })
     try {
-      ensure(pdf.numPages <= 5000, 'PDF 页数超限')
+      ensure(pdf.numPages <= 5000, 'PDF 超过 5000 页，请拆分文件')
+      signal.throwIfAborted()
       const result = await extractText(pdf, { mergePages: false })
-      segments = result.text
-        .map((s, i) => ({ location: '第 ' + (i + 1) + ' 页', text: s.trim() }))
-        .filter((s) => s.text)
-      text = segments.map((s) => s.text).join('\n\n')
+      return result.text.map((s) => s.trim())
     } finally {
       await pdf.loadingTask.destroy()
     }
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof SyncFailure) throw error
+    if (error instanceof Error && (error.name === 'PasswordException' || /password/i.test(error.message)))
+      throw new SyncFailure('PDF 已加密，请使用有权读取的无密码副本重新导入')
+    throw new SyncFailure('PDF 格式无效或文件损坏，请检查文件完整性并重新导出')
+  }
+}
+
+export async function extract(
+  file: RecordData,
+  bytes: Buffer,
+  dir: string,
+  signal: AbortSignal,
+  options: { ocr?: boolean } = {},
+) {
+  signal.throwIfAborted()
+  ensure(bytes.length > 0, '文件为空，请检查原件内容后重试')
+  ensure(!options.ocr || file.format === 'pdf', '本地文字识别仅支持 PDF')
+  let text: string
+  let segments: { location: string; text: string }[] = []
+  const emptyPages: number[] = []
+  const ocrPages: number[] = []
+  if (file.format === 'pdf') {
+    const pages = await pdfPages(bytes, signal)
+    if (options.ocr) {
+      const indices = pages.flatMap((page, i) => (page ? [] : [i]))
+      if (indices.length) {
+        const recognized = await recognizePages(bytes, indices, signal)
+        for (const [i, index] of indices.entries()) {
+          const page = recognized[i].trim()
+          if (!page) continue
+          pages[index] = page
+          ocrPages.push(index + 1)
+        }
+        ensure(ocrPages.length, '本地 OCR 未识别到文字，请检查空白页、清晰度和语言')
+      }
+    }
+    for (const [i, page] of pages.entries()) {
+      if (page) segments.push({ location: '第 ' + (i + 1) + ' 页', text: page })
+      else emptyPages.push(i + 1)
+    }
+    ensure(segments.length, 'PDF 未提取到文字层。可能是空白页、图片或字体编码问题，可尝试本地 OCR')
+    text = segments.map((s) => s.text).join('\n\n')
   } else if (file.format === 'doc' || file.format === 'docx') {
     ensure(process.platform === 'darwin', '本机没有可用的 Word 提取器，请先转换成 UTF-8 文本')
     const data = await execute(
@@ -173,16 +215,33 @@ export async function extract(file: RecordData, bytes: Buffer, dir: string, sign
       .map((s, i) => ({ location: '第 ' + (i + 1) + ' 段', text: s.trim() }))
       .filter((s) => s.text)
   } else {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-    if (file.format === 'html' || file.format === 'htm') text = plainText(text)
-    text = text.trim()
-    const lines = text.split(/\r?\n/)
-    for (let i = 0; i < lines.length; i += 50) {
-      const last = Math.min(lines.length, i + 50)
-      segments.push({ location: '第 ' + (i + 1) + '–' + last + ' 行', text: lines.slice(i, last).join('\n') })
+    ensure(supported.includes(file.format), '格式不支持，请转换为 PDF 或 UTF-8 文本')
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    } catch {
+      throw new SyncFailure('文本编码无法读取，请将原件另存为 UTF-8 后重试')
     }
+    if (file.format === 'html' || file.format === 'htm') text = plainText(text)
+    text = text.replace(/\r\n?/g, '\n')
+    const lines = text.split('\n')
+    const markdown = ['md', 'mdx', 'markdown'].includes(file.format)
+    for (let i = 0; i < lines.length;) {
+      let last = i + 1
+      while (last < lines.length && last - i < 50 && !(markdown && /^#{1,6}\s/.test(lines[last]))) last++
+      const body = lines.slice(i, last).join('\n').trim()
+      if (body) segments.push({ location: '第 ' + (i + 1) + '–' + last + ' 行', text: body })
+      i = last
+    }
+    text = text.trim()
   }
-  ensure(text.length && !text.includes('\0'), '没有可提取的文字，请检查扫描件、权限或编码')
+  signal.throwIfAborted()
+  ensure(text.length, '没有可提取的文字，请检查原件是否为空或另存为文本')
+  ensure(!text.includes('\0'), '文件疑似包含二进制内容，请核对格式并转换为 UTF-8')
   ensure(text.length <= 4_000_000, '正文超过 400 万字符，请拆分文件')
-  return { text, segments }
+  return {
+    text,
+    segments,
+    ...(emptyPages.length ? { emptyPages } : {}),
+    ...(ocrPages.length ? { ocrPages } : {}),
+  }
 }

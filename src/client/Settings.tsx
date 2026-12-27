@@ -2,6 +2,7 @@ import { useState, useEffect, useId } from 'react'
 import { ChevronDown, Copy, Download, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Btn, Input, Modal, Textarea } from '../ui'
 import { Storage } from './Storage'
+import { ScopePicker, serialize, selected, scopeLabel, notifyGrants } from './Grant'
 import {
   Choose,
   Save,
@@ -34,15 +35,18 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
   const { items, pager, loading } = usePages(call, 'session.list', { query: q, limit: 20 }, epoch)
   const { value, error } = useData(call, id ? 'grant.get' : '', { sessionId: id }, epoch)
   const [access, change] = useState('')
+  const [raw, setRaw] = useState(selected(undefined))
   useEffect(() => {
     if (sessionId) set(sessionId)
   }, [sessionId])
-  useEffect(() => change(''), [id, value])
+  useEffect(() => {
+    change('')
+    setRaw(selected(value))
+  }, [id, value])
   return (
     <>
       <p className="k-hint">
-        一次只授权一个会话读取「{lib.name}
-        」的已发布知识页。子会话不会继承权限，当前仅支持主会话。撤销后，已进入对话的内容仍保留。
+        为主会话单独设置「{lib.name}」的知识页权限和原文范围。子会话不会继承，撤销后已进入对话的内容仍保留。
       </p>
       {id && (
         <div className="k-setting">
@@ -52,30 +56,55 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
           </div>
           {error && <span role="alert">{error}</span>}
           {value && (
-            <div className="k-inline">
-              <select
-                data-tip="设置此会话可用的工具"
-                aria-label="会话权限"
-                value={access || value.access}
-                onChange={(e) => change(e.target.value)}
-              >
-                <option value="off">未授权</option>
-                <option value="read">只读</option>
-                <option value="propose">读取并提议修改</option>
-              </select>
-              <Save
-                tip="保存会话权限"
-                run={async () => {
-                  await call('grant.set', {
-                    sessionId: id,
-                    access: access || value.access,
-                    expectedRevision: value.version,
-                  })
-                  refresh()
-                }}
-              >
-                保存权限
-              </Save>
+            <div className="k-session-access">
+              <label>
+                已发布知识页
+                <select
+                  data-tip="设置此会话的知识页权限"
+                  aria-label="会话权限"
+                  value={access || value.access}
+                  onChange={(e) => change(e.target.value)}
+                >
+                  <option value="off">未授权</option>
+                  <option value="read">只读</option>
+                  <option value="propose">读取并提议修改</option>
+                </select>
+              </label>
+              <ScopePicker value={raw} call={call} onChange={setRaw} />
+              <div className="k-inline">
+                <Save
+                  tip="保存会话权限"
+                  run={async () => {
+                    await call('grant.set', {
+                      sessionId: id,
+                      access: access || value.access,
+                      raw: serialize(raw),
+                      expectedRevision: value.version,
+                    })
+                    notifyGrants()
+                    refresh()
+                  }}
+                >
+                  保存权限
+                </Save>
+                {(value.access !== 'off' || value.raw) && (
+                  <Save
+                    className=""
+                    tip="撤销当前会话对本库的全部权限"
+                    run={async () => {
+                      await call('grant.set', {
+                        sessionId: id,
+                        access: 'off',
+                        expectedRevision: value.version,
+                      })
+                      notifyGrants()
+                      refresh()
+                    }}
+                  >
+                    撤销全部
+                  </Save>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -113,15 +142,18 @@ const permissions = {
 type Permission = keyof typeof permissions
 
 function CreateConnection({
+  call,
   library,
   close,
   save,
 }: {
   library: string
   close: () => void
-  save: (name: string, access: Permission) => Promise<void>
+  call: Call
+  save: (name: string, access: Permission, raw: Row) => Promise<void>
 }) {
   const group = useId()
+  const [raw, setRaw] = useState(selected(undefined))
   const [name, setName] = useState('')
   const [access, setAccess] = useState<Permission>('read')
   const [pending, setPending] = useState(false)
@@ -163,6 +195,7 @@ function CreateConnection({
           </label>
         ))}
       </fieldset>
+      <ScopePicker value={raw} onChange={setRaw} call={call} />
       <footer>
         <Btn tip="放弃并关闭" disabled={pending} onClick={close}>
           取消
@@ -173,7 +206,7 @@ function CreateConnection({
             if (!name.trim()) throw new Error('请输入连接名称')
             setPending(true)
             try {
-              await save(name.trim(), access)
+              await save(name.trim(), access, serialize(raw))
             } finally {
               setPending(false)
             }
@@ -187,14 +220,17 @@ function CreateConnection({
 }
 
 function ClientConfig({
+  call,
+  row,
   bin,
   file,
   access,
   notify,
-}: { bin: string; file: string; access: Permission } & Pick<Shared, 'notify'>) {
+}: { bin: string; file: string; access: Permission; call: Call; row: Row } & Pick<Shared, 'notify'>) {
   const [target, setTarget] = useState('Claude Code')
   const manage = access === 'manage'
-  const server = manage ? 'knowledge_manage' : 'knowledge'
+  const server = (manage ? 'knowledge_manage_' : 'knowledge_') + row.id.replaceAll('-', '').slice(0, 12)
+  const [status, report] = useState('')
   const windows = /^(?:[a-z]:[\\/]|\\\\)/i.test(bin)
   const shell = (value: string) => "'" + value.replaceAll("'", windows ? "''" : "'\\''") + "'"
   const args = [bin, 'mcp', '--connection', file]
@@ -222,6 +258,29 @@ function ClientConfig({
           ? '此命令仅查询。' + (manage ? '此连接文件仍可通过 MCP 发布新页，请勿共享。' : '')
           : permissions[access].hint}
       </p>
+      <p className="k-hint">原文 · {scopeLabel(row)}</p>
+      <div className="k-inline">
+        <Save
+          className=""
+          tip="测试连接"
+          run={async () => {
+            report('')
+            const test = await call('connection.test', { id: row.id })
+            const current = (await call('connection.list')).items.find((r: Row) => r.id === row.id)
+            report(
+              '宿主可达 · ' +
+                (current?.lastCall ? '客户端已调用' : '尚未收到客户端调用') +
+                (test.readable ? '' : ' · 当前范围无可读资料'),
+            )
+          }}
+        >
+          测试连接
+        </Save>
+        <span role="status" className="k-hint">
+          {status ||
+            (row.lastCall ? '客户端已调用 · ' + date(row.lastCall) : '配置已生成 · 请在客户端完成接入')}
+        </span>
+      </div>
       <div className="k-tabs">
         {['Claude Code', 'Codex', 'CLI'].map((label) => (
           <Btn
@@ -261,6 +320,7 @@ function ClientConfig({
 
 function Connections({ call, epoch, refresh, lib, notify }: Shared) {
   const { value, error } = useData(call, 'connection.list', {}, epoch)
+  const [snapshot, preview] = useState<Row>()
   const [create, show] = useState(false),
     [active, select] = useState('')
   return (
@@ -276,12 +336,48 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
         <Save
           className=""
           tip="下载已发布内容的独立副本，撤权后仍可使用"
-          run={async () => download(await call('snapshot'), lib.name)}
+          run={async () => preview(await call('snapshot'))}
         >
           <Download /> 导出离线快照
         </Save>
       </div>
       {error && <span role="alert">{error}</span>}
+      {snapshot && (
+        <Modal
+          title="导出离线快照"
+          close={() => preview(undefined)}
+          description="导出的是明文副本，不含原件。撤销权限后仍能读取，无法远程收回。"
+        >
+          <p>
+            「{lib.name}」 · {snapshot.pages.length} 个已发布页 · {snapshot.sources.length} 条引文
+          </p>
+          <div className="k-choices scroll">
+            {snapshot.pages.map((p: Row) => (
+              <div key={p.id}>{p.name}</div>
+            ))}
+          </div>
+          <p className="k-hint">请核对正文和引文中是否包含隐私、敏感路径或链接。</p>
+          <footer>
+            <Btn tip="放弃并关闭" onClick={() => preview(undefined)}>
+              取消
+            </Btn>
+            <Save
+              tip="确认下载明文快照"
+              run={async () => {
+                const current = await call('snapshot')
+                if (JSON.stringify(current) !== JSON.stringify(snapshot)) {
+                  preview(current)
+                  throw new Error('内容已变化，请重新核对后导出。')
+                }
+                download(current, lib.name)
+                preview(undefined)
+              }}
+            >
+              确认导出
+            </Save>
+          </footer>
+        </Modal>
+      )}
       {value?.items.map((r: Row) => {
         const access = r.access === 'manage' ? 'manage' : 'read'
         const expired = r.status === 'expired'
@@ -318,17 +414,25 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
               </Save>
             </div>
             {!expired && active === r.id && (
-              <ClientConfig bin={value.bin} file={r.file} access={access} notify={notify} />
+              <ClientConfig
+                call={call}
+                row={r}
+                bin={value.bin}
+                file={r.file}
+                access={access}
+                notify={notify}
+              />
             )}
           </div>
         )
       })}
       {create && (
         <CreateConnection
+          call={call}
           library={lib.name}
           close={() => show(false)}
-          save={async (name, access) => {
-            const result = await call('connection.create', { name, access })
+          save={async (name, access, raw) => {
+            const result = await call('connection.create', { name, access, raw })
             select(result.createdId ?? result.items[0].id)
             show(false)
             refresh()

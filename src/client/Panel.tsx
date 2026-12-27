@@ -38,6 +38,8 @@ import { Btn, Menu, Modal, Input } from '../ui'
 import { install } from '../tooltip.js'
 import Graph from '../Graph'
 import type { Page, Edge } from '../data'
+import PublishCenter from './PublishCenter'
+import { Intake, EvidenceGraph, RetryImports } from './Intake'
 import SourceManager from './SourceManager'
 import { Access, Settings } from './Settings'
 import { Storage } from './Storage'
@@ -58,10 +60,11 @@ import {
 
 const views: Row = {
   page: '知识页',
-  doc: '原始资料',
-  draft: '审核',
+  doc: '全部资料',
+  draft: '待处理',
+  publish: '整理与发布',
   source: '知识源',
-  access: 'Agent 接入',
+  access: '使用权限',
   settings: '库设置',
   graph: '知识图谱',
   tags: '标签管理',
@@ -360,6 +363,7 @@ function Workspace(
     change: (id: string) => void
     switcher: () => void
     notify: (s: string) => void
+    initial?: Row
     small: boolean
   },
 ) {
@@ -376,13 +380,18 @@ function Workspace(
   useEffect(() => {
     if (info.value) last.current = info.value
   }, [info.value])
-  const [view, setView] = useState(sessionId ? 'access' : 'page'),
-    [rule, filter] = useState<Row>({ kind: 'page' }),
+  useEffect(() => {
+    if (!props.active || !info.value?.pendingIndex || info.value.offline) return
+    const timer = setTimeout(refresh, 2500)
+    return () => clearTimeout(timer)
+  }, [info.value, refresh, props.active])
+  const [view, setView] = useState(sessionId ? 'access' : 'doc'),
+    [rule, filter] = useState<Row>({ kind: 'doc' }),
     [draftState, review] = useState('pending')
-  const [stack, push] = useState<Row[]>([]),
+  const [stack, push] = useState<Row[]>(props.initial?.id ? [props.initial] : []),
     target = stack.at(-1)
-  const [dialog, show] = useState(''),
-    [seed, setSeed] = useState<Row>({}),
+  const [dialog, show] = useState(props.initial?.manual ? 'edit' : ''),
+    [seed, setSeed] = useState<Row>(props.initial?.manual ? { manual: true } : {}),
     [drawer, expand] = useState(false),
     [collapsed, collapse] = useState(false)
   const [question, type] = useState(''),
@@ -391,9 +400,12 @@ function Workspace(
     [group, scope] = useState(-1)
   const [identity, identify] = useState(''),
     [collection, current] = useState<Row>()
+  const [mapMode, setMap] = useState<'docs' | 'pages'>()
+  const [lookup, keepLookup] = useState<Row>({ query: '', kind: 'both', scroll: 0 })
   const listing = ['graph', 'page', 'draft', 'doc'].includes(view),
     graph = view === 'graph',
-    draft = view === 'draft'
+    draft = view === 'draft',
+    docMap = graph && (mapMode ? mapMode === 'docs' : !lib?.pages)
   // External MCP writes don't go through this component. Refresh only visible
   // lists, never an editor, review dialog or open detail panel.
   const watch = props.active && listing && !target && !dialog && !drawer && !full
@@ -425,7 +437,7 @@ function Workspace(
   const { items: rules, pager: rulePager } = usePages(call, 'collection.list', { limit: 10 }, epoch)
   const { items, pager, value, loading } = usePages(
     call,
-    listing ? (graph ? 'graph' : draft ? 'draft.list' : 'browse.list') : '',
+    listing && !docMap ? (graph ? 'graph' : draft ? 'draft.list' : 'browse.list') : '',
     draft ? { state: draftState, query: rule.query } : { ...rule, limit: graph ? 100 : 50 },
     epoch,
   )
@@ -452,6 +464,7 @@ function Workspace(
   }
   const reset = (v: string, r: Row = {}, c?: Row) => {
     setView(v)
+    if (v === 'graph') setMap(undefined)
     expand(false)
     push([])
     focus(false)
@@ -536,10 +549,11 @@ function Workspace(
         </Btn>
       </div>
       <nav className="scroll">
-        {nav('page', <BookOpen />, lib.pages)}
         {nav('doc', <Files />, lib.docs)}
+        {nav('page', <BookOpen />, lib.pages)}
         {nav('graph', <Network />)}
-        {nav('draft', <Inbox />, lib.drafts)}
+        {nav('draft', <Inbox />, lib.drafts + lib.stale + lib.issues + lib.failedTasks)}
+        {nav('publish', <Sparkles />)}
         <Section
           title="分类目录"
           action={
@@ -644,7 +658,9 @@ function Workspace(
       </div>
     </div>
   )
-  const title = collection?.name || rule.folderName || states[rule.state] || views[view]
+  const title = rule.issue
+    ? '提取失败或失联'
+    : collection?.name || rule.folderName || states[rule.state] || views[view]
   function ask() {
     if (!question.trim()) return
     modal('ask', { question: question.trim() })
@@ -652,7 +668,18 @@ function Workspace(
   }
   const empty = !items.length && !loading
   return (
-    <div className={'k-app' + (full ? ' k-full' : '')}>
+    <div
+      className={'k-app' + (full ? ' k-full' : '')}
+      onDragOver={(e) => {
+        if (!dialog && e.dataTransfer.types.includes('Files')) e.preventDefault()
+      }}
+      onDrop={(e) => {
+        if (e.dataTransfer.files.length) {
+          e.preventDefault()
+          if (!dialog) modal('upload', { files: Array.from(e.dataTransfer.files) })
+        }
+      }}
+    >
       {!small && !collapsed && !full && rail}
       {small && drawer && (
         <Modal title="知识库导航" className="sidebar-modal" close={() => expand(false)}>
@@ -711,6 +738,7 @@ function Workspace(
                   className="primary"
                   align="end"
                   items={[
+                    { label: '添加文件', icon: <Files />, action: () => modal('upload') },
                     {
                       label: '新建知识页',
                       icon: <FilePenLine />,
@@ -733,8 +761,35 @@ function Workspace(
           </div>
         )}
         <div className="k-work">
-          {view === 'source' ? (
+          {lib.offline ? (
+            <div className="k-empty">
+              <HardDrive />
+              <h2>知识库存储离线</h2>
+              <p className="k-danger">{lib.offline}</p>
+              <Btn tip="重新检查知识库存储" onClick={refresh}>
+                <RefreshCw />
+                重新连接
+              </Btn>
+              <Btn tip="使用其他知识库" onClick={switcher}>
+                切换知识库
+              </Btn>
+            </div>
+          ) : view === 'publish' ? (
+            <PublishCenter
+              libraryId={lib.id}
+              call={call}
+              notify={notify}
+              open={(r) => {
+                reset(r.kind)
+                open(r)
+              }}
+            />
+          ) : view === 'source' ? (
             <SourceManager
+              onOpen={(r) => {
+                reset(r.kind)
+                open(r)
+              }}
               libraryId={id}
               libraryName={lib.name}
               call={remote}
@@ -759,6 +814,59 @@ function Workspace(
           ) : (
             <>
               <div className="k-column">
+                {graph && !full && (
+                  <div className="k-bar k-tools">
+                    <Btn
+                      tip="查看来源、原文和引用"
+                      aria-pressed={docMap}
+                      onClick={() => {
+                        push([])
+                        setMap('docs')
+                      }}
+                    >
+                      <Files />
+                      资料关系
+                    </Btn>
+                    <Btn
+                      tip="查看知识页之间的关系"
+                      aria-pressed={!docMap}
+                      onClick={() => {
+                        push([])
+                        setMap('pages')
+                      }}
+                    >
+                      <Network />
+                      知识页关系
+                    </Btn>
+                  </div>
+                )}
+                {draft && (
+                  <div className="k-tasks">
+                    {!!lib.issues && (
+                      <Btn
+                        tip="查看提取失败和失联的资料"
+                        className="k-danger"
+                        onClick={() => reset('doc', { issue: true })}
+                      >
+                        <Files />
+                        提取失败或失联 {lib.issues}
+                      </Btn>
+                    )}
+                    {!!lib.stale && (
+                      <Btn tip="核对资料变化的知识页" onClick={() => reset('page', { state: 'review' })}>
+                        <BookOpen />
+                        引用待核对 {lib.stale}
+                      </Btn>
+                    )}
+                    {!!lib.failedTasks && (
+                      <Btn tip="重试整理失败的任务" onClick={() => reset('publish')}>
+                        <Sparkles />
+                        整理失败 {lib.failedTasks}
+                      </Btn>
+                    )}
+                    <span className="k-hint">待审草稿 {lib.drafts}</span>
+                  </div>
+                )}
                 {!graph && (
                   <div className="k-bar k-tools">
                     <Filter
@@ -780,6 +888,12 @@ function Workspace(
                       </Menu>
                     ) : (
                       <>
+                        {view === 'doc' && !!lib.docs && (
+                          <Btn tip="添加资料" onClick={() => modal('upload')}>
+                            <Plus />
+                            <span className="k-time">添加资料</span>
+                          </Btn>
+                        )}
                         <Menu
                           tip="筛选内容状态"
                           items={Object.keys(states).map((v) => ({
@@ -792,6 +906,7 @@ function Workspace(
                           <ChevronDown />
                         </Menu>
                         {(tags.length > 0 ||
+                          rule.issue ||
                           rule.sourceId ||
                           rule.folderId !== undefined ||
                           rule.state ||
@@ -807,7 +922,42 @@ function Workspace(
                     )}
                   </div>
                 )}
-                {graph ? (
+                {view === 'doc' && !!lib.docs && (
+                  <div className="k-docbar">
+                    <span>
+                      {lib.docs - lib.issues} 份可用
+                      {lib.pendingIndex ? ' · ' + lib.pendingIndex + ' 份建索引中' : ''}
+                    </span>
+                    {rule.issue && items.length > 0 ? (
+                      <Btn tip="批量重试本页异常资料" onClick={() => modal('repair', { items })}>
+                        <RefreshCw />
+                        批量重试
+                      </Btn>
+                    ) : (
+                      !!lib.issues && (
+                        <Btn
+                          tip="只看无法使用的资料"
+                          className="k-danger"
+                          onClick={() => reset('doc', { issue: true })}
+                        >
+                          {lib.issues} 份异常
+                        </Btn>
+                      )
+                    )}
+                    <Btn tip="按来源设置整理与发布策略" className="ml-auto" onClick={() => reset('publish')}>
+                      <Sparkles />
+                      整理与发布
+                    </Btn>
+                  </div>
+                )}
+                {docMap ? (
+                  <EvidenceGraph
+                    call={call}
+                    epoch={epoch}
+                    open={open}
+                    source={(sourceId) => reset('doc', { sourceId })}
+                  />
+                ) : graph ? (
                   <Graph
                     pages={pages}
                     edges={data.edges}
@@ -832,13 +982,40 @@ function Workspace(
                         className="k-result"
                         aria-pressed={target?.id === r.id}
                         tip={'打开「' + r.title + '」'}
-                        onClick={() => open({ id: r.id, kind: draft ? 'draft' : r.kind })}
+                        onClick={() => open({ id: r.id, kind: draft ? 'draft' : r.kind, query: rule.query })}
                       >
-                        {draft ? <Inbox /> : r.kind === 'doc' ? <Files /> : <BookOpen />}
+                        {draft ? (
+                          <Inbox />
+                        ) : r.kind === 'doc' ? (
+                          status[r.status] ? (
+                            <Inbox className="k-danger" />
+                          ) : (
+                            <Files />
+                          )
+                        ) : (
+                          <BookOpen />
+                        )}
                         <span className="k-summary">
                           <b className="k-truncate">{r.title}</b>
                           <span className="k-truncate">
-                            {r.summary?.replace(/[#*>\n]/g, ' ') || r.folder}
+                            {r.kind === 'doc' ? (
+                              r.error ? (
+                                <span className="k-danger">{r.error}</span>
+                              ) : (
+                                (r.source || '手动添加') +
+                                ' · ' +
+                                (r.indexing
+                                  ? '正在建立索引'
+                                  : r.status === 'available'
+                                    ? '可提问'
+                                    : '原文不可用') +
+                                ' · ' +
+                                r.citations +
+                                ' 个引用页'
+                              )
+                            ) : (
+                              r.summary?.replace(/[#*>\n]/g, ' ') || r.folder
+                            )}
                           </span>
                         </span>
                         {!!r.review && <span className="k-danger">待核对</span>}
@@ -854,38 +1031,90 @@ function Workspace(
                         <ChevronRight />
                       </Btn>
                     ))}
-                    {empty && (
+                    {empty &&
+                    (rule.query ||
+                      rule.sourceId ||
+                      rule.issue ||
+                      rule.folderId !== undefined ||
+                      tags.length ||
+                      rule.state) ? (
                       <div className="k-empty">
-                        <BookOpen />
-                        <h2>
-                          {draft
-                            ? '没有符合条件的草稿'
-                            : lib.pages || lib.docs
-                              ? '暂无匹配内容'
-                              : '从第一份资料开始'}
-                        </h2>
-                        {!draft && (
-                          <>
-                            <p className="k-hint">
-                              可接入本地目录、拉取脚本或 Git 仓库，也可以直接录入文字。
-                            </p>
-                            <div className="k-inline">
-                              <Btn
-                                className="primary"
-                                tip="管理本库的知识来源"
-                                onClick={() => reset('source')}
-                              >
-                                <Database />
-                                配置知识源
-                              </Btn>
-                              <Btn tip="手动添加一份原始资料" onClick={() => modal('edit', { manual: true })}>
-                                <Plus />
-                                录入资料
-                              </Btn>
-                            </div>
-                          </>
-                        )}
+                        <Search />
+                        <h2>「{title}」没有匹配内容</h2>
+                        <div className="k-inline">
+                          <Btn
+                            tip="清除当前筛选并保留搜索词"
+                            onClick={() => reset(view, { query: rule.query })}
+                          >
+                            清除筛选
+                          </Btn>
+                          <Btn
+                            tip="扩大到本库全部原始资料"
+                            className="primary"
+                            onClick={() => reset('doc', { query: rule.query })}
+                          >
+                            查全部资料
+                          </Btn>
+                        </div>
                       </div>
+                    ) : (
+                      empty && (
+                        <div className="k-empty">
+                          <BookOpen />
+                          <h2>
+                            {draft
+                              ? '没有符合条件的草稿'
+                              : lib.pages || lib.docs
+                                ? view === 'page'
+                                  ? '还没有已发布的知识页'
+                                  : '暂无匹配内容'
+                                : '从第一份资料开始'}
+                          </h2>
+                          {!draft && (
+                            <>
+                              <p className="k-hint">
+                                {view === 'page'
+                                  ? '原文已可独立检索。可以直接写作，或让知识源自动整理。'
+                                  : '选择文件或拖到这里。导入后即可问原文，无需先发布。'}
+                              </p>
+                              <div className="k-inline">
+                                {view === 'page' ? (
+                                  <Btn
+                                    className="primary"
+                                    tip="从空白新建知识页"
+                                    onClick={() => modal('edit')}
+                                  >
+                                    <FilePenLine />
+                                    写知识页
+                                  </Btn>
+                                ) : (
+                                  <Btn className="primary" tip="添加资料" onClick={() => modal('upload')}>
+                                    <Plus />
+                                    添加资料
+                                  </Btn>
+                                )}
+                                {view === 'page' && (
+                                  <Btn tip="查看已经收录的原始资料" onClick={() => reset('doc')}>
+                                    <Files />
+                                    查看资料
+                                  </Btn>
+                                )}
+                                <Btn tip="管理本库的知识来源" onClick={() => reset('source')}>
+                                  <Database />
+                                  配置知识源
+                                </Btn>
+                                <Btn
+                                  tip="手动添加一份原始资料"
+                                  onClick={() => modal('edit', { manual: true })}
+                                >
+                                  <Plus />
+                                  录入资料
+                                </Btn>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )
                     )}
                   </div>
                 )}
@@ -914,9 +1143,13 @@ function Workspace(
               {target && !full && (
                 <Reader
                   {...shared}
+                  sessionId={sessionId}
                   target={target}
                   open={open}
-                  back={() => push(stack.slice(0, -1))}
+                  back={() => {
+                    push(stack.slice(0, -1))
+                    if (target.lookup) show('search')
+                  }}
                   close={() => push([])}
                   edit={(r) => modal('edit', r)}
                   ask={(r) => modal('ask', r)}
@@ -926,16 +1159,46 @@ function Workspace(
           )}
         </div>
       </main>
+      {dialog === 'repair' && <RetryImports call={call} rows={seed.items} close={close} refresh={refresh} />}
+      {dialog === 'upload' && (
+        <Intake
+          call={call}
+          lib={lib}
+          files={seed.files}
+          folder={rule.folderId}
+          close={close}
+          done={(_, r) => {
+            close()
+            reset('doc')
+            refresh()
+            if (r?.id) open({ ...r, kind: 'doc' })
+            notify(
+              r.duplicate
+                ? '已收录，打开已有资料'
+                : r.status === 'error'
+                  ? '已保留原件，请检查提取失败原因'
+                  : '已加入本库',
+            )
+          }}
+          paste={() => modal('edit', { manual: true, folderId: rule.folderId, folder: rule.folderName })}
+          source={() => {
+            close()
+            reset('source')
+          }}
+        />
+      )}
       {dialog === 'search' && (
         <Lookup
           call={call}
-          raw={view === 'doc'}
+          state={lookup}
+          keep={keepLookup}
+          lib={lib}
           close={close}
           open={(r) => {
             close()
             if (full) focus(false)
-            if (!listing || draft) reset('page')
-            open(r)
+            if (!listing || draft) reset(r.kind)
+            open({ ...r, lookup: true })
           }}
         />
       )}
@@ -1026,27 +1289,62 @@ function Workspace(
 
 function Lookup({
   call,
-  raw,
+  state,
+  keep,
   close,
   open,
+  lib,
 }: {
   call: Call
-  raw: boolean
+  state: Row
+  keep: (s: Row) => void
   close: () => void
   open: (r: Row) => void
+  lib: Row
 }) {
-  const [query, type] = useState(''),
-    [docs, set] = useState(raw)
-  const { value, error } = useData(call, query.trim() ? 'search' : '', { query, raw: docs, limit: 20 })
+  const { query, kind, local } = state
+  const list = useRef<HTMLDivElement>(null)
+  const { value, error } = useData(call, query.trim() ? 'search' : '', {
+    query,
+    both: kind === 'both',
+    raw: kind === 'doc',
+    localOnly: !!local,
+    limit: 20,
+  })
+  useEffect(() => {
+    if (value && list.current) list.current.scrollTop = state.scroll || 0
+  }, [value])
   return (
     <Modal title="全库检索" close={close} className="reading">
       <div className="k-inline">
-        <Filter query={query} set={type} hint="搜索整个知识库" />
-        <Btn tip="切换已发布页与原始资料" onClick={() => set(!docs)}>
-          {docs ? '原始资料' : '知识页'}
+        <Filter query={query} set={(q) => keep({ ...state, query: q, scroll: 0 })} hint="搜索整个知识库" />
+        <Menu
+          tip="选择检索范围"
+          items={['both', 'doc', 'page'].map((k) => ({
+            label: k === 'both' ? '全部内容' : views[k],
+            selected: k === kind,
+            action: () => keep({ ...state, kind: k, scroll: 0 }),
+          }))}
+        >
+          {kind === 'both' ? '全部内容' : views[kind]}
           <ChevronDown />
-        </Btn>
+        </Menu>
       </div>
+      {lib.searchEndpoint && (
+        <label className="k-hint">
+          <input
+            type="checkbox"
+            checked={!!local}
+            onChange={(e) => keep({ ...state, local: e.currentTarget.checked })}
+          />{' '}
+          仅在本机查找 · XERJ {lib.searchEndpoint.url} {lib.searchEndpoint.includeRaw ? '含原文' : '仅知识页'}
+        </label>
+      )}
+      {value?.warning && (
+        <span className="k-danger" role="status">
+          {value.warning}
+        </span>
+      )}
       <span className="k-hint">
         {error ||
           (value
@@ -1058,20 +1356,29 @@ function Lookup({
               ? '正在检索…'
               : '输入关键词，最多显示 20 条结果。')}
       </span>
-      <div className="k-list scroll">
+      {value && !value.items.length && kind !== 'both' && (
+        <Btn tip="在本库全部内容中查找" onClick={() => keep({ ...state, kind: 'both' })}>
+          扩大范围
+        </Btn>
+      )}
+      <div ref={list} className="k-list scroll k-hits">
         {value?.items.map((p: Row) => (
           <Btn
             key={p.id}
             className="k-result"
             tip={'查看 ' + p.name}
-            onClick={() => open({ id: p.id, revision: p.revision })}
+            onClick={() => {
+              keep({ ...state, scroll: list.current?.scrollTop })
+              open(p)
+            }}
           >
-            <BookOpen />
+            {p.kind === 'doc' ? <Files /> : <BookOpen />}
             <span className="k-summary">
-              <b className="k-truncate">{p.name}</b>
-              <span className="k-truncate">{p.excerpt}</span>
+              <b className="k-truncate">
+                {p.name} · {p.kind === 'doc' ? p.locator : '知识页'}
+              </b>
+              <span className="k-hit-body">{p.excerpt}</span>
             </span>
-            {p.needsReview && <span className="k-danger">待核对</span>}
           </Btn>
         ))}
       </div>
@@ -1143,6 +1450,8 @@ function FilterDialog({
 }
 export default function Panel(props: PanelProps) {
   const { call, active } = props
+  const [initial, init] = useState<Row>()
+  const [dropped, drop] = useState<File[]>([])
   const [id, select] = useState<string>(),
     [dialog, modal] = useState(''),
     [alert, notify] = useState(''),
@@ -1203,15 +1512,31 @@ export default function Panel(props: PanelProps) {
   const close = () => modal('')
   const change = (v: string) => {
     close()
+    init(undefined)
     select(v || undefined)
     tick((x) => x + 1)
   }
   return (
-    <div ref={ref} className="dsk-root" lang="zh-CN">
+    <div
+      ref={ref}
+      className="dsk-root"
+      lang="zh-CN"
+      onDragOver={(e) => {
+        if (id === '' && !dialog && e.dataTransfer.types.includes('Files')) e.preventDefault()
+      }}
+      onDrop={(e) => {
+        if (id === '' && !dialog && e.dataTransfer.files.length) {
+          e.preventDefault()
+          drop(Array.from(e.dataTransfer.files))
+          modal('upload')
+        }
+      }}
+    >
       {id ? (
         <Workspace
           key={id}
           {...props}
+          initial={initial}
           id={id}
           change={change}
           switcher={() => modal('switch')}
@@ -1244,7 +1569,18 @@ export default function Panel(props: PanelProps) {
             <>
               <p className="k-hint">每个库单独管理资料、分类、同步和会话权限。</p>
               <div className="k-inline">
-                <Btn className="primary" tip="新建知识库" onClick={() => modal('create')}>
+                <Btn
+                  className="primary"
+                  tip="添加资料"
+                  onClick={() => {
+                    drop([])
+                    modal('upload')
+                  }}
+                >
+                  <Plus />
+                  添加资料
+                </Btn>
+                <Btn tip="新建知识库" onClick={() => modal('create')}>
                   <Plus />
                   新建知识库
                 </Btn>
@@ -1260,6 +1596,17 @@ export default function Panel(props: PanelProps) {
             </Btn>
           )}
         </div>
+      )}
+      {dialog === 'upload' && (
+        <Intake
+          call={call}
+          files={dropped}
+          close={close}
+          done={(l, r) => {
+            change(l)
+            init({ ...r, kind: 'doc' })
+          }}
+        />
       )}
       {dialog === 'switch' && (
         <Choose

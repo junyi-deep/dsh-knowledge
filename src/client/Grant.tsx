@@ -1,0 +1,569 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  ArrowRight,
+  BookOpen,
+  Check,
+  ChevronDown,
+  FileText,
+  FolderOpen,
+  Library,
+  Plus,
+  X,
+} from 'lucide-react'
+import { Btn, Modal } from '../ui'
+import { Choose, Save, useData, type Call, type Row } from './common'
+import { importFile, fileTypes } from './upload'
+
+type Choice = { documents: Row[]; sources: Row[] }
+const empty: Choice = { documents: [], sources: [] }
+export function serialize(choice: Choice) {
+  return { docIds: choice.documents.map((d) => d.id), sourceIds: choice.sources.map((s) => s.id) }
+}
+export function selected(row: Row | undefined): Choice {
+  return { documents: row?.documents || [], sources: row?.sources || [] }
+}
+export function scopeLabel(r: Row) {
+  const labels = [
+    ...(r.documents || []).map((d: Row) => d.name),
+    ...(r.sources || []).map((d: Row) => d.name + '（含后续新增）'),
+  ]
+  return labels.join('、') || '不读取原文'
+}
+export function notifyGrants() {
+  window.dispatchEvent(new Event('dsh-knowledge:grants'))
+}
+
+export function ScopePicker({
+  call,
+  value,
+  onChange,
+}: {
+  call: Call
+  value: Choice
+  onChange: (v: Choice) => void
+}) {
+  const [pick, show] = useState<'documents' | 'sources'>()
+  const preview = useData(call, value.sources.length ? 'grant.preview' : '', { raw: serialize(value) })
+  const names = { documents: '资料', sources: '来源' }
+  return (
+    <div className="k-scope-picker">
+      {preview.value && <span className="k-hint">当前包含 {preview.value.count} 份可用资料</span>}
+      {preview.error && <span role="alert">{preview.error}</span>}
+      <p>
+        原文范围{' '}
+        <span className="k-hint">
+          {value.documents.length + value.sources.length ? '仅读可用片段' : '默认关闭'}
+        </span>
+      </p>
+      {(['documents', 'sources'] as const).map((k) =>
+        value[k].map((item) => (
+          <div key={k + item.id} className="k-inline">
+            <span className="k-truncate">
+              {item.name}
+              {k === 'sources' ? ' · 含后续新增资料' : ''}
+            </span>
+            <Btn
+              className="icon"
+              tip={'移除' + names[k] + '「' + item.name + '」'}
+              onClick={() => onChange({ ...value, [k]: value[k].filter((x) => x.id !== item.id) })}
+            >
+              <X />
+            </Btn>
+          </div>
+        )),
+      )}
+      <div className="k-inline">
+        <Btn tip="选择可读取的原始资料" onClick={() => show('documents')}>
+          <FileText />
+          选资料
+        </Btn>
+        <Btn tip="选择可读取的整个知识源" onClick={() => show('sources')}>
+          <FolderOpen />
+          选知识源
+        </Btn>
+      </div>
+      {!!(value.documents.length + value.sources.length) && (
+        <p className="k-hint">
+          允许检索选中资料的原文片段，调用时片段可能发给模型。
+          {value.sources.length ? '所选知识源后续新增的资料也会自动可读。' : ''}
+        </p>
+      )}
+      {pick && (
+        <Choose
+          call={call}
+          title={pick === 'documents' ? '选择原始资料' : '选择知识源'}
+          op={pick === 'documents' ? 'browse.list' : 'source.list'}
+          input={pick === 'documents' ? { kind: 'doc', onlyAvailable: true } : {}}
+          selected={value[pick].map((x) => x.id)}
+          close={() => show(undefined)}
+          select={(r) => {
+            if (!value[pick].some((item) => item.id === r.id))
+              onChange({ ...value, [pick]: [...value[pick], { id: r.id, name: r.name || r.title }] })
+            show(undefined)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+type GrantProps = {
+  call: Call
+  lib: Row
+  docId: string
+  sessionId?: string
+  close: () => void
+  notify: (s: string) => void
+}
+export function Grant({ call, lib, docId, sessionId, close, notify }: GrantProps) {
+  const [session, set] = useState<Row | undefined>(
+    sessionId ? { id: sessionId, name: '当前会话' } : undefined,
+  )
+  const [choose, show] = useState(!sessionId)
+  const { value, error } = useData(call, 'browse.list', { kind: 'doc', ids: [docId], onlyAvailable: true })
+  const doc = value?.items?.[0]
+  const current = useData(call, session ? 'grant.get' : '', { sessionId: session?.id })
+  return (
+    <Modal
+      title="在会话中使用资料"
+      close={close}
+      description={'「' + lib.name + '」 · 只读这份资料，命中片段会交给所选会话的模型。'}
+    >
+      <strong>{doc?.title || error || (value ? '资料已不可用' : '正在读取资料…')}</strong>
+      <Btn className="nav" tip="选择 DSH 主会话" onClick={() => show(true)}>
+        <span className="k-truncate">
+          {session ? session.name + ' · ' + session.id.slice(-8) : '选择会话'}
+        </span>
+        <ChevronDown />
+      </Btn>
+      {current.error && <span role="alert">{current.error}</span>}
+      {current.value && <Explain grant={current.value} />}
+      <footer>
+        <Btn tip="放弃并关闭" onClick={close}>
+          取消
+        </Btn>
+        {session && doc && current.value && (
+          <Save
+            tip="用这份提问"
+            run={async () => {
+              await saveGrant(call, session.id, current.value, [doc.id])
+              notify('已授权。请在所选会话中提问')
+              close()
+            }}
+          >
+            用这份提问
+          </Save>
+        )}
+      </footer>
+      {choose && (
+        <Choose
+          call={call}
+          title="选择会话"
+          op="session.list"
+          close={() => (session ? show(false) : close())}
+          select={(s) => {
+            set(s)
+            show(false)
+          }}
+        />
+      )}
+    </Modal>
+  )
+}
+function Explain({ grant }: { grant: Row }) {
+  return (
+    <p className="k-hint">
+      {grant.raw ? '本库之前选择的原文范围将替换为当前选择。' : ''}
+      {grant.access !== 'off' ? '已有的知识页权限保持不变。' : ''}撤销后，已进入对话的内容仍保留。
+    </p>
+  )
+}
+async function saveGrant(call: Call, sessionId: string, g: Row, docIds: string[], sourceIds: string[] = []) {
+  await call('grant.set', {
+    sessionId,
+    access: g.access,
+    expectedRevision: g.version,
+    raw: { docIds, sourceIds },
+  })
+  notifyGrants()
+}
+let lastLibrary = ''
+type ContextProps = { call: Call; sessionId: string }
+export function ConversationGrant({
+  call,
+  sessionId,
+  close,
+  manage,
+}: { close: () => void; manage: () => void } & ContextProps) {
+  const { value, error } = useData(call, 'library.list', { limit: 100 })
+  const [selectedLib, setLib] = useState<Row>()
+  const lib = selectedLib || value?.items.find((l: Row) => l.id === lastLibrary) || value?.items[0]
+  const [file, setFile] = useState<File>()
+  const [choice, setChoice] = useState<Choice>(empty)
+  const [choose, show] = useState<'library' | 'doc' | 'source'>()
+  const [progress, setProgress] = useState<number>()
+  const control = useRef<AbortController | null>(null)
+  const picker = useRef<HTMLInputElement>(null)
+  const scoped = useCallback<Call>(
+    (op, input, signal) => call(op, { ...input, libraryId: lib?.id }, signal),
+    [call, lib?.id],
+  )
+  const grant = useData(scoped, lib ? 'grant.get' : '', { sessionId, libraryId: lib?.id })
+  const [policyEpoch, recheck] = useState(0)
+  // This is independent of the session grant. A first import has no
+  // pre-existing library or policy, so it never waits on this lookup.
+  const policy = useData(
+    scoped,
+    lib && file ? 'publish.policy' : '',
+    { libraryId: lib?.id, sourceId: 'manual' },
+    policyEpoch,
+  )
+  const other = useData(call, 'grant.session', { sessionId })
+  const [message, feedback] = useState('')
+  const [notice, explain] = useState('')
+  useEffect(() => () => control.current?.abort(), [])
+  function pick(f?: File) {
+    if (!f || progress != null) return
+    setChoice(empty)
+    setFile(f)
+    feedback('')
+  }
+  const active = file || choice.documents.length || choice.sources.length
+  async function confirm(use: boolean) {
+    if (control.current || !value || !active) return
+    if (lib && !grant.value) throw new Error(grant.error || '请等待会话权限加载完成')
+    const c = new AbortController()
+    control.current = c
+    setProgress(0)
+    try {
+      if (file && lib) {
+        const latest = await scoped('publish.policy', { sourceId: 'manual' }, c.signal)
+        if (latest.enabled && latest.config.mode !== 'collect' && latest.version !== policy.value?.version) {
+          recheck((v) => v + 1)
+          throw new Error('本库后台整理策略已更新，请核对处理范围后再提交。')
+        }
+      }
+      const dest = lib || (await call('library.create', { name: '个人资料' }, c.signal))
+      if (!lib) setLib(dest)
+      lastLibrary = dest.id
+      const { docIds, sourceIds } = serialize(choice)
+      if (file) {
+        const doc = await importFile(call, dest.id, file, { signal: c.signal, onProgress: setProgress })
+        if (doc.status !== 'available')
+          throw new Error(doc.error || '资料暂不可用，未授权当前会话。请在待处理中检查。')
+        docIds.push(doc.id)
+      }
+      c.signal.throwIfAborted()
+      if (use) {
+        const target: Call = (op, input) => call(op, { ...input, libraryId: dest.id }, c.signal)
+        await saveGrant(target, sessionId, grant.value || { access: 'off', version: 0 }, docIds, sourceIds)
+        close()
+      } else {
+        feedback('资料已加入本库，没有授予会话使用权。')
+        setFile(undefined)
+      }
+    } finally {
+      control.current = null
+      setProgress(undefined)
+    }
+  }
+  function cancel() {
+    if (control.current) control.current.abort()
+    else close()
+  }
+  return (
+    <Modal
+      title="在当前会话使用资料"
+      close={cancel}
+      className="k-scope-dialog"
+      description={'当前会话 · ' + sessionId.slice(-8) + '。仅在本次会话中使用，子会话不继承。'}
+    >
+      {error && <p role="alert">{error}</p>}
+      {value && (
+        <>
+          <Btn
+            className="nav"
+            tip="切换目标知识库"
+            disabled={!lib || progress != null}
+            onClick={() => show('library')}
+          >
+            <Library />
+            <span className="k-truncate">{lib?.name || '个人资料 · 导入时创建'}</span>
+            {lib && <ChevronDown />}
+          </Btn>
+          <input
+            ref={picker}
+            type="file"
+            hidden
+            aria-label="选择会话资料文件"
+            accept={fileTypes}
+            onChange={(e) => {
+              pick(e.target.files?.[0])
+              e.target.value = ''
+            }}
+          />
+          <div
+            className="k-scope-drop"
+            onDragOver={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+            }}
+            onDrop={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              if (e.dataTransfer.files.length !== 1) explain('请每次选择一份文件')
+              else {
+                explain('')
+                pick(e.dataTransfer.files[0])
+              }
+            }}
+          >
+            <Btn
+              tip="添加文件并在本次会话使用"
+              disabled={progress != null}
+              onClick={() => picker.current?.click()}
+            >
+              <Plus />
+              <span className="k-truncate">{file?.name || '添加文件并在本次会话使用'}</span>
+            </Btn>
+            <span className="k-hint">
+              {progress != null
+                ? '提取中 · ' + Math.floor(progress) + '%'
+                : '可拖入一份 PDF、Word 或文本文件。默认在本机保存副本。'}
+            </span>
+          </div>
+          {notice && <p role="alert">{notice}</p>}
+          {lib && !file && !active && (
+            <Btn className="nav" tip="从库中选取" onClick={() => show('doc')}>
+              <FolderOpen />
+              从库中选取
+              <ArrowRight />
+            </Btn>
+          )}
+          {lib && !file && !active && (
+            <Btn className="nav" tip="按知识源授权原文" onClick={() => show('source')}>
+              <Library />
+              按知识源选择
+              <ArrowRight />
+            </Btn>
+          )}
+          {!!active && !file && <ScopePicker call={scoped} value={choice} onChange={setChoice} />}
+          {!!active && (
+            <div className="k-scope-note">
+              <strong>
+                {file || (choice.documents.length === 1 && !choice.sources.length)
+                  ? '只读这一份原文'
+                  : '只读所选原文'}
+              </strong>
+              <p>检索命中片段会交给当前会话模型。无需发布知识页。</p>
+              <Explain grant={grant.value || { access: 'off' }} />
+              {other.value?.grants.some((g: Row) => g.libraryId !== lib?.id) && (
+                <p className="k-hint">其他知识库已授予本会话的权限保持不变。</p>
+              )}
+            </div>
+          )}
+          {file && policy.value?.enabled && policy.value.config.mode !== 'collect' && (
+            <p className="k-scope-alert" role="status">
+              <strong>
+                本库「手动添加」已启用{policy.value.config.mode === 'auto' ? '自动发布' : '整理后审核'}。
+              </strong>
+              即使只加入本库，新资料也会按策略交给 DSH 默认模型后台整理。
+              {policy.value.config.mode === 'auto'
+                ? '通过检查后自动发布，已有知识页读取权的会话和外部连接均可查看。'
+                : '生成的草稿需经审核才会发布。'}
+            </p>
+          )}
+          {file && policy.error && <p role="alert">无法核对本库后台整理设置，提交时将重试。</p>}
+          {grant.error && <span role="alert">{grant.error}</span>}
+          {message && <span role="status">{message}</span>}
+          <footer>
+            {progress != null ? (
+              <Btn tip="取消本次添加" onClick={cancel}>
+                取消
+              </Btn>
+            ) : (
+              <>
+                {!active && (
+                  <Btn
+                    tip="管理会话与外部连接"
+                    onClick={() => {
+                      close()
+                      manage()
+                    }}
+                  >
+                    管理权限
+                  </Btn>
+                )}
+                {file && (
+                  <Save tip="只加入本库" className="" run={() => confirm(false)}>
+                    只加入本库
+                  </Save>
+                )}
+                {!!active && (
+                  <Save tip={file ? '加入本库并在此会话使用' : '用这份提问'} run={() => confirm(true)}>
+                    <Check />
+                    {file ? '加入本库并在此会话使用' : '用这份提问'}
+                  </Save>
+                )}
+              </>
+            )}
+          </footer>
+          {choose === 'library' && (
+            <Choose
+              call={call}
+              title="切换知识库"
+              op="library.list"
+              close={() => show(undefined)}
+              select={(l) => {
+                setLib(l)
+                setChoice(empty)
+                show(undefined)
+              }}
+            />
+          )}
+          {choose === 'source' && (
+            <Choose
+              call={scoped}
+              title="选择知识源"
+              op="source.list"
+              close={() => show(undefined)}
+              select={(s) => {
+                setChoice({ documents: [], sources: [{ id: s.id, name: s.name }] })
+                show(undefined)
+              }}
+            />
+          )}
+          {choose === 'doc' && (
+            <Choose
+              call={scoped}
+              title="选择原始资料"
+              op="browse.list"
+              input={{ kind: 'doc', onlyAvailable: true }}
+              close={() => show(undefined)}
+              select={(d) => {
+                setChoice({ documents: [{ id: d.id, name: d.title }], sources: [] })
+                show(undefined)
+              }}
+            />
+          )}
+        </>
+      )}
+    </Modal>
+  )
+}
+export function ConversationDock({ call, sessionId }: ContextProps) {
+  const [snapshot, set] = useState<Row>()
+  const [ticket, select] = useState<Row>()
+  const [error, fail] = useState('')
+  useEffect(() => {
+    set(undefined)
+    select(undefined)
+    let current = true,
+      pending = false
+    const controller = new AbortController()
+    const load = async () => {
+      if (!current || pending || document.hidden) return
+      pending = true
+      try {
+        const data = await call('grant.session', { sessionId }, controller.signal)
+        if (current) set({ ...data, sessionId })
+      } catch {
+        if (current) set(undefined)
+      } finally {
+        pending = false
+      }
+    }
+    void load()
+    const timer = setInterval(load, 2500)
+    window.addEventListener('dsh-knowledge:grants', load)
+    return () => {
+      current = false
+      controller.abort()
+      clearInterval(timer)
+      window.removeEventListener('dsh-knowledge:grants', load)
+    }
+  }, [call, sessionId])
+  const citation = useData(call, ticket ? 'grant.citation' : '', {
+    sessionId,
+    ticket: ticket?.ticket,
+    libraryId: ticket?.libraryId,
+  })
+  if (snapshot?.sessionId !== sessionId || !snapshot?.grants.length) return null
+  return (
+    <div className="dsk-root dsk-scope-container">
+      <div className="k-scope-dock">
+        {snapshot.grants.map((g: Row) => {
+          const label = g.raw ? scopeLabel(g) : g.name + ' · 已发布页'
+          return (
+            <div key={g.libraryId} className="k-scope-chip">
+              <FileText />
+              <span className="k-truncate">{label}</span>
+              <small>
+                {g.visibility === 'offline'
+                  ? '存储离线'
+                  : g.visibility === 'empty'
+                    ? '无可读资料'
+                    : snapshot.grants.length === 1 &&
+                        g.raw &&
+                        g.access === 'off' &&
+                        g.documents.length === 1 &&
+                        !g.sources.length
+                      ? '仅这份 · 可提问'
+                      : '可提问'}
+              </small>
+              <Btn
+                className="icon"
+                tip={'撤销本会话对「' + g.name + '」的' + (g.raw ? '原文' : '知识页') + '读取权'}
+                onClick={async () => {
+                  try {
+                    await call('grant.set', {
+                      sessionId,
+                      libraryId: g.libraryId,
+                      access: g.raw ? g.access : 'off',
+                      expectedRevision: g.version,
+                    })
+                    fail('')
+                    select(undefined)
+                    notifyGrants()
+                  } catch (e: any) {
+                    fail(e.message)
+                  }
+                }}
+              >
+                <X />
+              </Btn>
+            </div>
+          )
+        })}
+        {snapshot.hits.map((r: Row) => (
+          <Btn
+            key={r.ticket}
+            tip={'查看出处「' + r.title + '」' + (r.locator || '')}
+            onClick={() => select(r)}
+          >
+            <BookOpen />
+            <span className="k-truncate">{r.title}</span>
+            {r.locator}
+          </Btn>
+        ))}
+        {error && <span role="alert">{error}</span>}
+        {ticket && snapshot.hits.some((r: Row) => r.ticket === ticket.ticket) && (
+          <Modal title="查看出处" close={() => select(undefined)} className="reading">
+            {citation.error && <p role="alert">{citation.error}</p>}
+            {citation.value && (
+              <>
+                <strong>
+                  {citation.value.title} · {citation.value.locator}
+                </strong>
+                <p className="k-scope-quote">
+                  {citation.value.before}
+                  <mark>{citation.value.quote}</mark>
+                  {citation.value.after}
+                </p>
+              </>
+            )}
+          </Modal>
+        )}
+      </div>
+    </div>
+  )
+}

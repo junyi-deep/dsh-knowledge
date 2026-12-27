@@ -1,0 +1,111 @@
+.k-scope-drop,
+.k-scope-note,
+.k-scope-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.k-scope-drop,
+.k-scope-note {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--hover);
+  overflow-wrap: anywhere;
+}
+.k-scope-drop {
+  align-items: center;
+  text-align: center;
+  border: 1px dashed var(--line);
+}
+.k-scope-note p,
+.k-scope-picker p {
+  margin: 0;
+}
+.k-scope-drop .btn {
+  max-width: 100%;
+}
+.k-scope-picker .k-inline,
+.k-scope-dialog footer {
+  flex-wrap: wrap;
+}
+.k-scope-picker > .k-inline > span {
+  flex: 1;
+}
+.k-scope-dock {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.k-scope-dock > .btn,
+.k-scope-chip {
+  display: inline-flex;
+  max-width: min(100%, 340px);
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  border-radius: 12px;
+  background: var(--hover);
+  padding: 5px 8px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.k-scope-chip > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.k-scope-chip .icon {
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+}
+.k-scope-chip small {
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+}
+.k-scope-quote {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.k-scope-quote mark {
+  color: inherit;
+  background: rgba(227, 175, 18, 0.32);
+}
+.k-session-access {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+.k-setting:has(.k-session-access) {
+  align-items: stretch;
+  flex-direction: column;
+}
+.k-setting:has(.k-session-access) .k-hint {
+  overflow-wrap: anywhere;
+}
+.k-session-access .k-inline {
+  flex-wrap: wrap;
+}
+:root.dsk-scope-container {
+  height: auto;
+  max-width: 100%;
+}
+
+.k-scope-alert {
+  border-inline-start: 3px solid #bc8221;
+  margin: 0;
+  padding: 6px 10px;
+  background: rgba(191, 139, 33, 0.09);
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 1.6;
+}

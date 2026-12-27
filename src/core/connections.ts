@@ -1,7 +1,8 @@
+import { rawScope, clientInfo, visibility } from './grants.ts'
 import { z } from 'zod'
 import { createServer, type Socket } from 'node:net'
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, writeFileSync, chmodSync, unlinkSync, existsSync, lstatSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, chmodSync, unlinkSync, existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Row, hash, uid, required, fail } from './store.ts'
 import type { Catalog } from './catalog.ts'
@@ -90,6 +91,14 @@ export function connections(c: Catalog, home = c.s.dir) {
             ? { access: row.access }
             : await c.agent(op, args, { clientId: id }, AbortSignal.timeout(25000))
         const library = { id: row.libraryId, name: s.lib(row.libraryId).name }
+        if (op !== 'knowledge_capabilities') {
+          s.run(
+            `INSERT INTO kb_client_scope(clientId,lastCall) VALUES(?,?)
+            ON CONFLICT(clientId) DO UPDATE SET lastCall=excluded.lastCall`,
+            id,
+            Date.now(),
+          )
+        }
         socket.end(JSON.stringify({ data: { library, ...result } }))
       } catch (err: any) {
         const error = err instanceof z.ZodError ? 'INPUT' : errors.has(err.code) ? err.code : 'DENIED'
@@ -102,9 +111,12 @@ export function connections(c: Catalog, home = c.s.dir) {
       bin: fileURLToPath(new URL('../../bin/knowledge.mjs', import.meta.url)),
       items: s
         .all(
-          'SELECT id,name,expires,created,access FROM kb_clients WHERE libraryId=? ORDER BY created DESC LIMIT 100',
+          `SELECT c.id,c.libraryId,c.name,c.expires,c.created,c.access,a.scope,a.lastCall
+           FROM kb_clients c LEFT JOIN kb_client_scope a ON c.id=a.clientId
+           WHERE c.libraryId=? ORDER BY c.created DESC LIMIT 100`,
           l,
         )
+        .map((row) => clientInfo(s, row))
         .map((r) =>
           r.expires === null ? { ...r, status: 'active', file: file(r.id) } : { ...r, status: 'expired' },
         ),
@@ -130,9 +142,37 @@ export function connections(c: Catalog, home = c.s.dir) {
     call(op: string, i: Row) {
       const l = i.libraryId
       if (op === 'connection.list') return list(l)
+      if (op === 'connection.test') {
+        const id = required(i.id)
+        const row = s.one(
+          'SELECT id,token FROM kb_clients WHERE libraryId=? AND id=? AND expires IS NULL',
+          l,
+          id,
+        )
+        if (!row) fail('此连接已失效')
+        let valid = false
+        try {
+          const info = lstatSync(file(id))
+          if (
+            info.isFile() &&
+            info.size <= 4096 &&
+            (process.platform === 'win32' || (info.uid === process.getuid?.() && !(info.mode & 0o077)))
+          ) {
+            const data = JSON.parse(readFileSync(file(id), 'utf8'))
+            valid = data.id === id && hash(data.token) === row.token && data.endpoint === endpoint
+          }
+        } catch {}
+        if (!valid || !server.listening) fail('连接文件不可用，请核对权限或重新创建连接')
+        const grant = c.grants({ clientId: id })[0]
+        const state = visibility(s, grant)
+        if (state === 'offline') fail('宿主可达，当前知识库的存储目录已离线', 'STORAGE')
+        const readable = state === 'ready'
+        return { host: true, readable }
+      }
       if (op === 'connection.create') {
         if (s.one('SELECT count(*) n FROM kb_clients WHERE libraryId=?', l)!.n >= 100)
           fail('请先清理不再使用的连接')
+        const serialized = rawScope(s, l, i.raw)
         const access = z.enum(['read', 'manage']).default('read').parse(i.access)
         const id = uid(),
           token = randomBytes(32).toString('hex')
@@ -145,6 +185,7 @@ export function connections(c: Catalog, home = c.s.dir) {
           Date.now(),
           access,
         )
+        if (serialized) s.run('INSERT INTO kb_client_scope(clientId,scope) VALUES(?,?)', id, serialized)
         writeFileSync(file(id), JSON.stringify({ id, token, endpoint }), { mode: 0o600, flag: 'wx' })
         s.touch(l, op, id)
         return { ...list(l), createdId: id }

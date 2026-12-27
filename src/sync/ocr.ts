@@ -1,0 +1,109 @@
+import { execute, ensure, SyncFailure } from './process.ts'
+
+const engine = 'macOS Vision'
+const maxPages = 32
+
+// osascript hosts the built-in Objective-C bridge, so this works without Xcode,
+// a Swift toolchain or an extra runtime. Documents go to stdin only. Never
+// interpolate a file name, page text or other document content into the script.
+const setup = `
+ObjC.import('AppKit')
+ObjC.import('PDFKit')
+ObjC.import('Vision')
+var request = $.VNRecognizeTextRequest.alloc.init
+request.recognitionLevel = 0
+request.usesLanguageCorrection = false
+var supported = ObjC.deepUnwrap(request.supportedRecognitionLanguagesAndReturnError(null))
+var languages = ['zh-Hans', 'zh-Hant', 'en-US'].filter(function (l) { return supported.indexOf(l) !== -1 })
+`
+const recognize =
+  setup +
+  `
+function run(argv) {
+  var indices = JSON.parse(argv[0])
+  var doc = $.PDFDocument.alloc.initWithData($.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile)
+  request.recognitionLanguages = $(languages)
+  var output = []
+  for (var n = 0; n < indices.length; n++) {
+    var p = doc.pageAtIndex(indices[n])
+    var size = p.boundsForBox(0).size
+    var factor = 2100 / Math.max(size.width, size.height)
+    var image = p.thumbnailOfSizeForBox($.NSMakeSize(size.width * factor, size.height * factor), 0)
+    var handler = $.VNImageRequestHandler.alloc.initWithDataOptions(image.TIFFRepresentation, $.NSDictionary.alloc.init)
+    if (!handler.performRequestsError($([request]), null)) throw Error('OCR unavailable')
+    var lines = []
+    for (var i = 0; i < request.results.count; i++) {
+      var best = request.results.objectAtIndex(i).topCandidates(1).firstObject
+      if (best) lines.push(ObjC.unwrap(best.string))
+    }
+    output.push(lines.join('\\n'))
+  }
+  return JSON.stringify(output)
+}
+`
+
+export async function ocrStatus(signal = new AbortController().signal) {
+  let languages: string[] = []
+  if (process.platform === 'darwin') {
+    try {
+      const output = await execute(
+        '/usr/bin/osascript',
+        ['-l', 'JavaScript', '-e', setup + 'JSON.stringify(languages)'],
+        {
+          signal,
+          cwd: '/',
+          label: '检测本地文字识别',
+          timeout: 12000,
+          maxBytes: 4096,
+        },
+      )
+      languages = JSON.parse(output.toString('utf8'))
+    } catch {
+      signal.throwIfAborted()
+    }
+  }
+  const available = languages.length > 0
+  const names = languages.map((l) => (l === 'zh-Hans' ? '简体中文' : l === 'zh-Hant' ? '繁体中文' : '英文'))
+  return {
+    available,
+    engine,
+    languages,
+    maxPages,
+    message: available
+      ? '本机使用 macOS Vision 识别 PDF 中没有文字层的页面，支持' +
+        names.join('、') +
+        '。每份最多识别 ' +
+        maxPages +
+        ' 页。识别不上传文件，不收取模型费用，结果请核对。'
+      : '当前设备无法使用 macOS Vision。可在本机为 PDF 补上文字层后重新导入。',
+  }
+}
+
+export async function recognizePages(
+  bytes: Buffer,
+  indices: number[],
+  signal: AbortSignal,
+): Promise<string[]> {
+  ensure(indices.length <= maxPages, '需要识别的页面超过 ' + maxPages + ' 页，请拆分 PDF 后重试')
+  const info = await ocrStatus(signal)
+  ensure(info.available, info.message)
+  const output = await execute(
+    '/usr/bin/osascript',
+    ['-l', 'JavaScript', '-e', recognize, JSON.stringify(indices)],
+    {
+      signal,
+      cwd: '/',
+      label: '本地文字识别',
+      timeout: 100000,
+      maxBytes: 20 * 1024 * 1024,
+      input: bytes,
+    },
+  )
+  let rows: unknown
+  try {
+    rows = JSON.parse(output.toString('utf8'))
+  } catch {}
+  if (!Array.isArray(rows) || rows.length !== indices.length || rows.some((r) => typeof r !== 'string'))
+    throw new SyncFailure('本地识别结果不完整，请拆分 PDF 或补上文字层后重试')
+  return rows
+}

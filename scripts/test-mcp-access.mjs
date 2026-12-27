@@ -206,9 +206,9 @@ try {
   }
   const restored = new DatabaseSync(file, { readOnly: true })
   assert.equal(restored.prepare('SELECT count(*) n FROM kb_mcp_requests').get().n, 0)
-  assert.equal(restored.prepare('PRAGMA user_version').get().user_version, 4)
+  assert.equal(restored.prepare('PRAGMA user_version').get().user_version, 5)
   restored.close()
-  console.log('MCP host OK · v2/v3 upgrade, permanent access, expired and revoked credentials, v3/v4 restore')
+  console.log('MCP host OK · v2/v3 upgrade, permanent access, expired and revoked credentials, v3/v5 restore')
 } finally {
   await host.close()
   rmSync(root, { recursive: true, force: true })

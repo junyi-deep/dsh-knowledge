@@ -23,7 +23,12 @@ function manifest(dir: string, id: string, check = false) {
     for (const { file, digest } of data.files) {
       if (
         file !== 'catalog.sqlite' &&
-        !/^libraries[\\/][a-f0-9-]{36}[\\/](wiki|excerpts)[\\/][a-f0-9]{64}[\\/][a-f0-9]{64}\.md$/.test(file)
+        !/^libraries[\\/][a-f0-9-]{36}[\\/](wiki|excerpts)[\\/][a-f0-9]{64}[\\/][a-f0-9]{64}\.md$/.test(
+          file,
+        ) &&
+        !/^libraries\/[a-f0-9-]{36}\/raw\/originals\/[a-f0-9]{64}\.(pdf|docx?|txt|mdx?|markdown|csv|rst|html?)$/.test(
+          file,
+        )
       )
         fail('备份文件名异常')
       if (hashData(safeFile(root, file)) !== digest) fail('备份校验失败，未更改当前数据')
@@ -72,10 +77,11 @@ export function recover(paths: Paths) {
   try {
     if (
       db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok' ||
-      ![1, 2, 3, 4].includes(Number(db.prepare('pragma user_version').get()?.user_version))
+      ![1, 2, 3, 4, 5].includes(Number(db.prepare('pragma user_version').get()?.user_version))
     )
       fail('备份版本或完整性不符合要求')
-    db.exec(`PRAGMA journal_mode=DELETE;
+    db.exec(`PRAGMA foreign_keys=ON;
+   PRAGMA journal_mode=DELETE;
    BEGIN IMMEDIATE;
    DELETE FROM kb_clients;DELETE FROM kb_grants;DELETE FROM kb_replay;DELETE FROM sync_requests;
    UPDATE kb_libraries SET model=0;
@@ -84,6 +90,10 @@ export function recover(paths: Paths) {
    UPDATE sync_schedules SET enabled=0,nextAt=NULL;
    UPDATE sync_runs SET status='canceled' WHERE status IN ('queued','running');
    COMMIT;`)
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='kb_pub_policy'").get())
+      db.exec(
+        "UPDATE kb_pub_policy SET enabled=0,version=version+1; UPDATE kb_pub_tasks SET state='canceled' WHERE state IN ('queued','running','paused');",
+      )
     if (Number(db.prepare('pragma user_version').get()?.user_version) >= 2) {
       db.exec('DELETE FROM kb_index_keys; INSERT OR IGNORE INTO kb_dirty SELECT libraryId,id FROM kb_items')
     }

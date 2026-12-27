@@ -18,6 +18,7 @@ import {
   LoaderCircle,
   RefreshCw,
   RotateCcw,
+  ScanText,
   Search,
   SkipForward,
   Unplug,
@@ -37,6 +38,7 @@ const states: Record<string, [typeof CheckCircle2, string]> = {
   来源停用: [CirclePause, 'warn'],
   失败: [CircleX, 'error'],
   有异常: [CircleAlert, 'error'],
+  '完成，有异常': [CircleAlert, 'error'],
   重试提取: [RotateCcw, 'info'],
   提取失败: [CircleAlert, 'error'],
   跳过: [SkipForward, 'warn'],
@@ -81,20 +83,30 @@ const labels: Record<string, string> = {
   deleted: '移除',
 }
 const limit = 20
-const initial = { page: 1, query: '', filter: '' }
+export const initialFiles = { page: 1, query: '', filter: '' }
+export type FileView = typeof initialFiles
 type Props = {
   call: Call
   row: Row
   run: boolean
   revision: number
+  filters: FileView
+  set: (value: FileView) => void
+  onChange: () => void
 }
 
-export function SyncFiles({ row, call, run, revision }: Props) {
-  const [filters, set] = useState(initial)
+export function SyncFiles({ row, call, run, revision, filters: history, set: setHistory, onChange }: Props) {
+  const [local, setLocal] = useState(initialFiles)
   const [inspection, inspect] = useState<Row>()
   const [current, select] = useState(false)
+  const [filters, set] = current ? [local, setLocal] : [history, setHistory]
   const [pending, wait] = useState('')
   const [failure, report] = useState('')
+  const [selected, choose] = useState<Row>()
+  const [message, inform] = useState('')
+  const task = useRef<AbortController | undefined>(undefined)
+  const confirm = useRef<HTMLDivElement>(null)
+  const ocr = useData(call, selected ? 'source.ocrStatus' : '', {})
   const { page, query, filter } = filters
   const table = useRef<HTMLDivElement>(null)
   const sourceId = run ? row.sourceId : row.id
@@ -120,10 +132,51 @@ export function SyncFiles({ row, call, run, revision }: Props) {
     if (table.current) table.current.scrollTop = 0
   }, [filters])
   useEffect(() => {
-    if (total !== undefined && page > last) set((f) => ({ ...f, page: last }))
+    if (total !== undefined && page > last) set({ ...filters, page: last })
   }, [total, page, last])
+  useEffect(() => () => task.current?.abort(), [])
+  useEffect(() => {
+    if (selected) confirm.current?.focus()
+  }, [selected])
+  async function recognize() {
+    if (pending || !selected || !ocr.value?.available) return
+    const controller = new AbortController()
+    task.current = controller
+    wait('ocr')
+    report('')
+    try {
+      const result = await call(
+        'source.ocr',
+        {
+          id: sourceId,
+          docId: selected.id,
+          revision: selected.revision,
+          confirmed: true,
+        },
+        controller.signal,
+      )
+      if (!controller.signal.aborted) {
+        inform(
+          '「' +
+            selected.key +
+            '」已识别 ' +
+            result.pages +
+            ' 页' +
+            (result.emptyPages ? '，仍有 ' + result.emptyPages + ' 页没有文字' : '') +
+            '。请对照原件核实内容。',
+        )
+        choose(undefined)
+        onChange()
+      }
+    } catch (e) {
+      if (!controller.signal.aborted) report(e instanceof Error ? e.message : '本机识别失败，请重试')
+    } finally {
+      task.current = undefined
+      wait('')
+    }
+  }
   function switchView(now: boolean) {
-    set(initial)
+    setLocal(initialFiles)
     report('')
     select(now)
   }
@@ -207,6 +260,31 @@ export function SyncFiles({ row, call, run, revision }: Props) {
           </select>
         )}
       </div>
+      {selected && (
+        <div ref={confirm} tabIndex={-1} className="sync-inspection sync-recognize">
+          <strong>本机文字识别 · {selected.key}</strong>
+          <p>{ocr.error || ocr.value?.message || '正在检查本机识别能力…'}</p>
+          <div className="sync-line">
+            {ocr.value?.available && (
+              <Btn tip="确认在本机运行 OCR" disabled={!!pending} onClick={recognize}>
+                {pending === 'ocr' ? <LoaderCircle /> : <ScanText />}
+                {pending === 'ocr' ? '正在识别…' : '确认识别'}
+              </Btn>
+            )}
+            <Btn
+              tip="取消本机文字识别"
+              onClick={() => {
+                task.current?.abort()
+                choose(undefined)
+                report('')
+              }}
+            >
+              取消
+            </Btn>
+          </div>
+        </div>
+      )}
+      {message && <p role="status">{message}</p>}
       {(failure || error) && <p role="alert">{failure || error}</p>}
       <div className="sync-file-scroll scroll" ref={table}>
         <table className="sync-table" aria-label={label} aria-busy={total === undefined && !error}>
@@ -226,7 +304,13 @@ export function SyncFiles({ row, call, run, revision }: Props) {
               const failed = run ? !!reason && change !== '跳过' : r.status === 'error'
               const title = !run && row.config.kind === 'wiki' && r.title ? r.title : path
               const origin = run && r.from && r.from !== path ? r.from : title !== path ? path : ''
-              const description = reason || (origin ? (run ? '原路径 ' : '') + origin : '')
+              const extraction = [
+                r.ocrPages && '本机识别 ' + r.ocrPages + ' 页',
+                r.emptyPages && r.emptyPages + ' 页没有文字',
+              ]
+                .filter(Boolean)
+                .join('，')
+              const description = reason || extraction || (origin ? (run ? '原路径 ' : '') + origin : '')
               const tip = origin ? origin + ' → ' + title : title
               return (
                 <tr className="sync-change" key={i}>
@@ -249,7 +333,7 @@ export function SyncFiles({ row, call, run, revision }: Props) {
                       </span>
                     )}
                   </td>
-                  <td>
+                  <td className={r.ocr ? 'sync-remedy' : ''}>
                     {description && (
                       <span
                         className={failed ? 'sync-error' : 'sync-note'}
@@ -259,6 +343,20 @@ export function SyncFiles({ row, call, run, revision }: Props) {
                         {failed && <CircleAlert aria-label="提取失败" />}
                         <span>{description}</span>
                       </span>
+                    )}
+                    {!run && r.ocr && (
+                      <Btn
+                        className="icon"
+                        tip={'在本机识别 ' + path}
+                        disabled={!!pending}
+                        onClick={() => {
+                          report('')
+                          inform('')
+                          choose(r)
+                        }}
+                      >
+                        <ScanText />
+                      </Btn>
                     )}
                   </td>
                 </tr>

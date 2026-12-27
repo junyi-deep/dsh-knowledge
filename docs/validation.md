@@ -1,5 +1,21 @@
 # 验证记录
 
+## 0.5.0 导入即用与按来源发布
+
+按[产品验收清单](knowledge-acceptance.md)运行。使用 macOS arm64 上已有 DSH Tauri 的 0.3.0-rc.4 内核，给每组测试安装打包后的插件，分别使用临时 HOME、独立 profile、合成文件和会话。Playwright 操作真实 DSH Web 面板与输入区。涉及并发和越权时，补充通过独立测试插件调用宿主远程接口。测试插件不随产品分发。
+
+| 场景 | 测试入口和核对内容 |
+| --- | --- |
+| 01、24、25 | [当前会话](../scripts/session-documents.mjs)检查未发送的问题、授权确认与取消、工具返回、页码定位、同源其他文件、按来源扩展和撤销 |
+| 01–03、05–09、22 | [资料页与检索](../scripts/test-live-owner.mjs)覆盖托管导入、重启、重复添加、编辑保护、12 万字以上 PDF 第 121 页、搜索返回、证据不足及服务中断。两库共用测试端点，故意混入另一索引的候选结果，核对标题、正文、引文和计数 |
+| 04、10–14 | [同步与恢复](../scripts/test-live-sync.mjs)涵盖 390 × 660 面板、跨页检索、失败与跳过、扫描件、身份歧义、增量失败与游标。macOS Vision 在本机执行。自动化捕获系统打开请求，对比原件路径并验证移走和替换后拒绝打开。另用合成文本实测 macOS 已接受后台打开请求 |
+| 15–21 | [整理与发布](../scripts/test-live-publish.mjs)通过另一个只读 MCP 进程核对发布前后可见性、重复同步、20 与 35 分钟的冲突、过期引文、两个窗口的版本冲突及历史恢复。额外验证手动来源、试跑、补处理与撤回 |
+| 23、26 | [会话隔离](../scripts/test-live-dsh.mjs)验证其他主会话与子会话无权，在检索响应前撤销访问并再次调用旧工具 |
+| 27–30 | [MCP 与 CLI](../scripts/test-live-mcp.mjs)验证两种角色和原文范围独立、跨库拒绝、管理新增与提议修改、进程存活及重新启动后的撤权。[实际客户端](../scripts/test-ipc.mjs)使用隔离的 Claude Code 和 Codex 配置验证工具调用 |
+| 31–33 | [升级与存储](../scripts/test-live-storage.mjs)从旧标签构建 0.3.0 和 0.4.0，核对既有权限、撤销记录、旧同步明细、历史和独立库离线恢复。磁盘断连通过移走临时目录模拟 |
+
+模型调用使用本机可控响应，以重复验证模型收到哪些内容、工具调用、引文匹配、冲突分流和失败恢复。09、22、26 使用可暂停的 XERJ 协议测试服务。本组不测外部大模型自行选工具的质量、XERJ 排序精度或任意语义冲突的识别率。真实 XERJ 的独立测试见[引擎说明](xerj.md)。复测时可在同步明细测试命令后追加 `--verify-default-app`，由 macOS 默认应用在后台打开合成的文本文件。
+
 ## 0.4.0 知识源与长期连接
 
 - [文件与运行明细](../scripts/test-sync-details.mjs)覆盖 106 份文件、6 种跳过原因、跨页搜索、未变化的失败项、显式重试、旧版记录与当前目录分离、明细轮转和跨库隔离。测试通过替身接收系统打开请求，并验证拒绝替换件、符号链接和越权路径。
@@ -38,18 +54,24 @@
 
 ## 复测
 
-先执行首页构建与常规测试。宿主测试需要已安装上述 macOS 版 DSH Tauri、其命令行依赖和 Playwright Chromium。升级回归还需要本地 Git 标签 `v0.1.0`。目录检查不通过时脚本会拒绝运行。
+先执行首页构建与常规测试。宿主测试需要已安装上述 macOS 版 DSH Tauri、其命令行依赖和 Playwright Chromium。升级回归还需要本地 Git 标签 `v0.3.0` 和 `v0.4.0`。目录检查不通过时脚本会拒绝运行。
 
 ```sh
 npm pack --ignore-scripts --pack-destination /tmp
-pkg=/tmp/dsh-knowledge-0.4.0.tgz
+pkg=/tmp/dsh-knowledge-0.5.0.tgz
+node scripts/test-live-dsh.mjs "$pkg" --documents
+node scripts/test-live-owner.mjs "$pkg"
+node scripts/test-live-publish.mjs "$pkg"
 node scripts/test-live-mcp.mjs "$pkg"
-node scripts/test-live-storage.mjs "$pkg"
+node scripts/test-live-storage.mjs "$pkg" 0.4.0
+node scripts/test-live-storage.mjs "$pkg" 0.3.0
 node scripts/test-panel.mjs "$pkg"
 node scripts/test-live-sync.mjs "$pkg"
+node scripts/test-live-sync.mjs "$pkg" --details
 node scripts/test-live-dsh.mjs "$pkg"
 DSH_TEST_GENERATOR="$PWD/scripts/dsh-generator.mjs" node scripts/test-live-dsh.mjs "$pkg"
 node scripts/test-ipc.mjs --clients
+node scripts/test-sync-ocr.mjs
 node scripts/test-sync.mjs --scale --ui
 ```
 

@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { lstat, realpath } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
-import { accepts, checkedLocal, scan, skipReasons } from './files.ts'
+import { accepts, checkedLocal, extract, formatOf, readStable, scan, skipReasons } from './files.ts'
 import { ensure, SyncFailure } from './process.ts'
 import { storage } from './storage.ts'
 import type { Row, SyncStore } from './store.ts'
@@ -29,13 +30,31 @@ export function sourceFiles(db: SyncStore, l: string, x: Row) {
   const params = [source.id, ...(status ? [status] : []), q, q, q]
   const total = db.one('SELECT count(*) n ' + from, ...params)!.n
   const rows = db.rows(
-    `SELECT id,key,title,status,error,path ${from}
+    `SELECT id,key,title,status,error,path,revision ${from}
    ORDER BY CASE status WHEN 'error' THEN 0 WHEN 'missing' THEN 1 ELSE 2 END,key LIMIT ? OFFSET ?`,
     ...params,
     limit,
     offset,
   )
-  const items = rows.map(({ path, ...row }) => ({ ...row, canOpen: canOpen({ ...row, path }) }))
+  const meta = db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_extract'")
+    ? db.db.prepare('SELECT meta FROM kb_extract WHERE libraryId=? AND id=? AND revision=?')
+    : undefined
+  const items = rows.map(({ path, ...row }) => {
+    const record = meta?.get(l, row.id, row.revision)
+    const { emptyPages, ocrPages } = record ? JSON.parse(String(record.meta)) : {}
+    const ocr =
+      formatOf(path || '') === 'pdf' &&
+      !ocrPages?.length &&
+      ((row.status === 'error' && !/加密|损坏|超[过限]|文件为空/.test(row.error)) ||
+        (row.status === 'available' && !!emptyPages?.length))
+    return {
+      ...row,
+      canOpen: canOpen({ ...row, path }),
+      ocr,
+      emptyPages: emptyPages?.length,
+      ocrPages: ocrPages?.length,
+    }
+  })
   return { items, total, page, limit }
 }
 
@@ -110,7 +129,7 @@ export async function inspectLocal(db: SyncStore, env: Environment, l: string, x
 }
 
 const exec = promisify(execFile)
-async function systemOpen(file: string, signal: AbortSignal) {
+export async function systemOpen(file: string, signal: AbortSignal) {
   const [command, ...args] =
     process.platform === 'darwin'
       ? ['/usr/bin/open', file]
@@ -129,17 +148,16 @@ async function systemOpen(file: string, signal: AbortSignal) {
 }
 // The UI sends only a library, source and stable document ID. Never launch a
 // client-provided path, a directory, a link or a source script.
-export async function openDocument(db: SyncStore, env: Environment, l: string, x: Row, signal: AbortSignal) {
+async function checkedDocument(db: SyncStore, env: Environment, l: string, x: Row, signal: AbortSignal) {
   const source = db.source(l, x.id)
-  const doc = db.one(
-    'SELECT id,key,path,status,hash,identity,revision FROM sync_docs WHERE sourceId=? AND id=?',
-    source.id,
-    x.docId,
-  )
+  const doc = db.one('SELECT * FROM sync_docs WHERE sourceId=? AND id=?', source.id, x.docId)
   if (!doc || !canOpen(doc)) throw new SyncFailure('文件已失联或移除，请重新同步')
   const paths = await storage(env, l)
   const file = doc.path
-  const stat = await lstat(file, { bigint: true })
+  const stat = await lstat(file, { bigint: true }).catch((error) => {
+    if (error.code === 'ENOENT') throw new SyncFailure('原件已移走或存储离线，请检查来源并重新同步')
+    throw error
+  })
   ensure(stat.isFile() && (await realpath(file)) === file, '文件位置已改变，请重新同步')
   const config = source.config
   if (config.kind === 'local' && !config.keep) {
@@ -174,6 +192,86 @@ export async function openDocument(db: SyncStore, env: Environment, l: string, x
       ),
     '来源已变化，请刷新列表',
   )
+  return { file, doc, source, libraryDir: paths.libraryDir }
+}
+export async function openDocument(db: SyncStore, env: Environment, l: string, x: Row, signal: AbortSignal) {
+  const { file } = await checkedDocument(db, env, l, x, signal)
   await (env.openFile || systemOpen)(file, signal)
   return { ok: true }
+}
+
+// Recognition is opt-in per revision. A source scan may replace a file or
+// update its identity while Vision is running. Revalidate before ingestion.
+export async function recognizeDocument(
+  db: SyncStore,
+  env: Environment,
+  l: string,
+  x: Row,
+  signal: AbortSignal,
+) {
+  ensure(x.confirmed === true, '请先确认在本机运行 OCR')
+  const { file, doc, source, libraryDir } = await checkedDocument(db, env, l, x, signal)
+  ensure(doc.revision === x.revision, '资料已更新，请刷新后重新选择')
+  ensure(formatOf(file) === 'pdf', '仅支持 PDF 文件')
+  ensure(
+    !db.one("SELECT 1 FROM sync_runs WHERE sourceId=? AND status IN ('running','queued')", source.id),
+    '来源同步中，请稍后重试',
+  )
+  const read = async () => {
+    const stable = await readStable(file, 100 * 1024 * 1024, signal)
+    ensure(stable.hash === doc.hash, '文件内容已变更，请先重新同步')
+    return stable
+  }
+  const { bytes } = await read()
+  const result = await extract(
+    { key: doc.key, title: doc.title, location: doc.location, hash: doc.hash, format: 'pdf' },
+    bytes,
+    libraryDir,
+    signal,
+    { ocr: true },
+  )
+  ensure(result.ocrPages?.length, '该 PDF 已有可用文字层，请刷新后重试')
+  const current = await checkedDocument(db, env, l, x, signal)
+  ensure(
+    current.file === file && current.doc.revision === doc.revision && current.libraryDir === libraryDir,
+    '资料已经变化，请刷新后重新选择',
+  )
+  await read()
+  signal.throwIfAborted()
+  return db.tx(() => {
+    const latest = db.source(l, source.id)
+    ensure(
+      latest.revision === source.revision && latest.lease === source.lease && env.hasLibrary(l),
+      '来源已变化，请刷新后重试',
+    )
+    const revision = randomUUID()
+    const updated = db.run(
+      "UPDATE sync_docs SET status='available',revision=?,error='' WHERE sourceId=? AND id=? AND revision=?",
+      revision,
+      source.id,
+      doc.id,
+      doc.revision,
+    )
+    ensure(updated.changes === 1, '文档已发生变化，请刷新后重试')
+    env.ingest({
+      id: doc.id,
+      sourceId: source.id,
+      libraryId: l,
+      title: doc.title,
+      location: doc.location,
+      revision,
+      status: 'available',
+      path: file,
+      url: doc.url,
+      ...result,
+    })
+    db.bump(l)
+    return {
+      ok: true,
+      id: doc.id,
+      revision,
+      pages: result.ocrPages?.length,
+      emptyPages: result.emptyPages?.length || 0,
+    }
+  })
 }

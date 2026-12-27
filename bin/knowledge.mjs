@@ -246,12 +246,13 @@ async function loadConnection(filename, mcp) {
   return {
     ...extra,
     search: {
-      description: '实时查询获准库内已发布的知识页，返回 ID、当前修订和摘要。用 knowledge_read 核对依据。',
+      description:
+        '检索获准的知识页和原文片段。请引用文件名、位置和原句。原文片段的 pageId 仅用于回读该次命中，不可读取整份文件。',
       inputSchema: schemas.search,
       run: (input, signal) => request('knowledge_search', input, signal),
     },
     read: {
-      description: '阅读已发布页和可见引文。stale 标记表示引文已过期，请提醒用户复核。',
+      description: '阅读已发布页及其证据，或用搜索命中的 pageId 回读原文片段。',
       inputSchema: schemas.read,
       async run(input, signal) {
         const { library, page, sources, needsReview } = await request('knowledge_read', input, signal)
@@ -337,6 +338,8 @@ function format(result) {
     lines.push(`共 ${total} 条，显示 ${results.length} 条`)
     for (const row of results) {
       if (row.page) lines.push(`${row.from} → ${row.to} · ${row.type} · ${row.page.name}`, row.evidence || '')
+      else if (row.kind === 'doc')
+        lines.push(`${row.name} [${row.pageId}] · ${row.locator || '原文片段'}`, row.quote)
       else lines.push(`${row.name} [${row.id}] · 来源 ${row.sources.join(', ') || '无'}`, row.excerpt)
     }
   }

@@ -23,7 +23,8 @@ import {
   X,
 } from 'lucide-react'
 import { Btn, Input, Menu } from '../ui'
-import { SkipReasons, SyncFiles, SyncStatus } from './SyncFiles'
+import PublishCenter from './PublishCenter'
+import { initialFiles, SkipReasons, SyncFiles, SyncStatus, type FileView } from './SyncFiles'
 
 type Row = Record<string, any>
 type Call = (op: string, input?: Row, signal?: AbortSignal) => Promise<any>
@@ -34,6 +35,7 @@ type Props = {
   pickDirectory: () => Promise<string | undefined>
   notify: (message: string) => void
   onFiles: (sourceId?: string) => void
+  onOpen?: (target: { id: string; kind: 'doc' | 'page' | 'draft' }) => void
 }
 const types = {
   local: ['本地目录', FolderOpen],
@@ -63,7 +65,7 @@ const hasErrors = (r: Row) =>
   /提取失败|上次失败未重试/.test(r.message) ||
   !!(r.diff?.counts?.['提取失败'] || r.diff?.unchangedErrors)
 const outcome = (r: Row) =>
-  r.status === 'success' && hasErrors(r) ? '有异常' : statuses[r.status] || '未执行'
+  r.status === 'success' && hasErrors(r) ? '完成，有异常' : statuses[r.status] || '未执行'
 const datetime = (v: number, zone?: string) => {
   if (!v) return '—'
   return new Date(v).toLocaleString('zh-CN', {
@@ -722,7 +724,7 @@ function PlanForm({ row, call, close, done }: EditorProps) {
   )
 }
 
-type Target = { view: Tab; row: Row; history?: Row[]; parent?: Target }
+type Target = { view: Tab; row: Row; history?: Row[]; parent?: Target; files?: FileView }
 type Filters = {
   query: string
   kind: string
@@ -733,7 +735,7 @@ type Filters = {
   focus?: string
 }
 const blank: Filters = { query: '', kind: '', status: '', outcome: '' }
-function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, onFiles }: Props) {
+function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, onFiles, onOpen }: Props) {
   const call: Call = useCallback(
     (op, input = {}, signal) => remote(op, { ...input, libraryId }, signal),
     [libraryId, remote],
@@ -752,6 +754,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
   const [error, report] = useState('')
   const [pending, updates] = useState(0)
   const [detail, inspect] = useState<Target>()
+  const [publishing, setPublishing] = useState<string>()
   const [form, edit] = useState<Target>()
   const [selected, select] = useState<string[]>([])
   const [global, all] = useState(false)
@@ -923,6 +926,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
           row: current,
           history,
           parent: updating ? detail?.parent : detail,
+          files: updating ? detail?.files : undefined,
         })
     } catch (e) {
       if (seq === request.current) {
@@ -1088,6 +1092,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
     close: () => edit(undefined),
   }
   const context = detail?.row
+  const setFiles = (files: FileView) => inspect((old) => old && { ...old, files })
   const item = detail?.view
   const special = context?.diff?.confirmation
   const heading = item === 'run' ? '运行详情 · ' + context?.name : context?.name || context?.config?.name
@@ -1097,7 +1102,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
       key={item + context.id}
       title={heading}
       close={dismiss}
-      hidden={!!(prompt || form || bulk)}
+      hidden={!!(prompt || form || bulk || publishing)}
       actions={
         <>
           <Btn
@@ -1181,6 +1186,9 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
               <Btn tip="查看该来源的原始资料" onClick={() => onFiles(context.id)}>
                 <Files /> 原始资料
               </Btn>
+              <Btn tip="设置此来源的发布策略" onClick={() => setPublishing(context.id)}>
+                <Pencil /> 发布策略
+              </Btn>
               <Btn
                 tip="为此知识源新建计划"
                 disabled={!context.enabled}
@@ -1191,7 +1199,9 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
             </div>
             {context.errors > 0 && (
               <div className="sync-retry">
-                <SyncStatus label="提取失败" count={context.errors} />
+                <Btn tip="只看提取失败的文件" onClick={() => setFiles({ ...initialFiles, filter: 'error' })}>
+                  <SyncStatus label="提取失败" count={context.errors} />
+                </Btn>
                 <span>
                   正常同步并重试上次提取失败且未变化的文件。
                   {context.config.kind === 'wiki' &&
@@ -1259,8 +1269,23 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
               {context.diff && (
                 <>
                   {context.diff.matched != null && <span>匹配 {context.diff.matched}</span>}
+                  {context.status === 'success' && context.diff.matched != null && (
+                    <span>
+                      可用 {Math.max(0, context.diff.matched - (context.diff.counts?.['提取失败'] || 0) - (context.diff.unchangedErrors || 0))}
+                    </span>
+                  )}
                   {Object.entries(context.diff.counts || {}).map(([key, count]) => (
-                    <SyncStatus key={key} label={key} count={Number(count)} />
+                    (key === '跳过' || key === '提取失败') && context.diff.detailsVersion === 1 ? (
+                      <Btn
+                        key={key}
+                        tip={'查看本次' + key + '的文件'}
+                        onClick={() => setFiles({ ...initialFiles, filter: key === '跳过' ? 'skipped' : 'error' })}
+                      >
+                        <SyncStatus label={key} count={Number(count)} />
+                      </Btn>
+                    ) : (
+                      <SyncStatus key={key} label={key} count={Number(count)} />
+                    )
                   ))}
                   {context.diff.unchanged != null && <span>未变化 {context.diff.unchanged}</span>}
                   {!!context.diff.unchangedErrors && (
@@ -1294,7 +1319,15 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
           </>
         )}
         {item !== 'schedule' && (
-          <SyncFiles call={call} row={context} run={item === 'run'} revision={version} />
+          <SyncFiles
+            call={call}
+            row={context}
+            run={item === 'run'}
+            revision={version}
+            filters={detail.files || initialFiles}
+            set={setFiles}
+            onChange={load}
+          />
         )}
         {item !== 'run' && (
           <section className="sync-recent">
@@ -1681,6 +1714,10 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
         </div>
       </div>
       {panel}
+      {publishing && (
+        <PublishCenter libraryId={libraryId} call={call} notify={notify} open={onOpen}
+          sourceId={publishing} close={() => setPublishing(undefined)} />
+      )}
       {form && editor && (form.view === 'source' ? <SourceForm {...editor} /> : <PlanForm {...editor} />)}
       {prompt && (
         <Subpage

@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
+import { Original } from './Original'
+import { DraftChanges } from './PublishCenter'
 import Markdown from 'react-markdown'
 import {
   ArrowUp,
@@ -55,6 +57,7 @@ function documentRef(d: Row) {
 export function Editor({ seed, call, done, close, refresh, notify }: EditorProps) {
   const manual = seed.manual
   const draft = seed.state
+  const { value: policy } = useData(call, manual ? 'publish.policy' : '', { sourceId: 'manual' })
   const [title, setTitle] = useState(seed.title || ''),
     [body, setBody] = useState(seed.body ?? seed.text ?? '')
   const [folder, setFolder] = useState<Row>({ id: seed.folderId || '', name: seed.folder || '未分类' })
@@ -64,6 +67,12 @@ export function Editor({ seed, call, done, close, refresh, notify }: EditorProps
     [preview, view] = useState(false),
     [rebase, confirm] = useState(false)
   const [quote, setQuote] = useState<Row>()
+  const [leaving, leave] = useState(false)
+  const dirty =
+    title !== (seed.title || '') ||
+    body !== (seed.body ?? seed.text ?? '') ||
+    folder.id !== (seed.folderId || '') ||
+    JSON.stringify([refs, links]) !== JSON.stringify([seed.refs || [], seed.links || []])
   const conflict = seed.current && seed.current.version !== seed.baseVersion
   const save = async (state: string) => {
     const values = { title, body, refs, links, folderId: folder.id, requestId: crypto.randomUUID() }
@@ -96,7 +105,7 @@ export function Editor({ seed, call, done, close, refresh, notify }: EditorProps
   return (
     <Modal
       title={manual ? '添加原始资料' : draft ? '审核知识页' : seed.pageId ? '修改知识页' : '新建知识页'}
-      close={close}
+      close={() => (dirty ? leave(true) : close())}
       className="k-editor"
     >
       <Input
@@ -132,12 +141,13 @@ export function Editor({ seed, call, done, close, refresh, notify }: EditorProps
           {preview ? '编辑' : '预览'}
         </Btn>
       </div>
-      {seed.current && (
-        <details open={!!conflict}>
-          <summary data-tip="对照现行知识页版本">对照当前内容 · v{seed.current.version}</summary>
-          <Markup text={seed.current.text} />
-        </details>
+      {policy?.enabled && (
+        <p className="k-hint">
+          手动添加的资料将由 DSH 默认模型整理，
+          {policy.config.mode === 'auto' ? '通过检查后自动发布。' : '整理后进入待审核。'}
+        </p>
       )}
+      {draft && <DraftChanges seed={seed} refs={refs} replace={ref} />}
       {conflict && (
         <label className="k-danger">
           <input type="checkbox" checked={rebase} onChange={(e) => confirm(e.target.checked)} />{' '}
@@ -221,6 +231,22 @@ export function Editor({ seed, call, done, close, refresh, notify }: EditorProps
           </Save>
         )}
       </footer>
+      {leaving && (
+        <Modal
+          title="保留未提交的内容？"
+          description="继续编辑可保留当前文字和引用。放弃后无法恢复。"
+          close={() => leave(false)}
+        >
+          <div className="k-inline">
+            <Btn tip="放弃本次修改" className="k-danger" onClick={close}>
+              放弃修改
+            </Btn>
+            <Btn className="primary" tip="继续编辑并保留输入" onClick={() => leave(false)}>
+              继续编辑
+            </Btn>
+          </div>
+        </Modal>
+      )}
       {choose && (
         <Choose
           title={choose === 'folder' ? '选择主目录' : choose === 'doc' ? '选择引用资料' : '选择关联页'}
@@ -290,6 +316,7 @@ export function Editor({ seed, call, done, close, refresh, notify }: EditorProps
 }
 
 type ReaderProps = Shared & {
+  sessionId?: string
   target: Row
   open: (row: Row) => void
   back: () => void
@@ -324,6 +351,10 @@ export function Reader(props: ReaderProps) {
           <div className="k-hint">
             {value.origin} · {date(value.updated)}
           </div>
+          {!value.refs?.length && (
+            <p className="k-hint">尚无原文引用。可添加依据，或以个人撰写的知识页发布。</p>
+          )}
+          {value.reason && <p className="k-danger">{value.reason}</p>}
           {value.state === 'pending' && (
             <Btn className="primary" tip="核对引用和修改内容" onClick={() => edit(value)}>
               审核草稿
@@ -332,18 +363,22 @@ export function Reader(props: ReaderProps) {
           <Markup text={value.body} />
         </div>
       ) : (
-        <Content key={value.id + value.selectedRevision} data={value} {...props} />
+        <Content
+          key={value.id + value.selectedRevision + String(target.segment) + target.quote}
+          data={value}
+          {...props}
+        />
       )}
     </aside>
   )
 }
-function Content({ data: d, call, open, edit, ask, epoch, refresh, lib }: ReaderProps & { data: Row }) {
+function Content(props: ReaderProps & { data: Row }) {
+  const { data: d, call, open, edit, epoch, refresh } = props
   const [meta, set] = useState(false),
     [choose, show] = useState(false)
   const [labels, type] = useState(d.userTags.join('，')),
     [summary, describe] = useState(d.summary),
     [folder, move] = useState<Row>({ id: d.folderId, name: d.folder })
-  const [part, turn] = useState(0)
   const doc = d.kind === 'doc',
     old = d.selectedRevision !== d.revision
   const { value } = useData(call, doc || old ? '' : 'neighbors', { id: d.id }, epoch)
@@ -381,10 +416,10 @@ function Content({ data: d, call, open, edit, ask, epoch, refresh, lib }: Reader
       </div>
       {d.tags.length > 0 && <p className="k-hint">{d.tags.map((t: Row) => '#' + t.label).join('　')}</p>}
       {d.review === 1 && <p className="k-danger">来源已变化，请核对引文后重新审核。</p>}
-      {doc && (
+      {d.publication && (
         <p className="k-hint">
-          {d.path || d.location}{' '}
-          {d.error || ({ deleted: '已删除', missing: '文件缺失', error: '提取失败' } as Row)[d.status]}
+          {d.publication.mode === 'auto' ? '自动发布' : '人工采纳'} · {date(d.publication.at)}{' '}
+          {d.publication.policyVersion ? ' · 策略 v' + d.publication.policyVersion : ''}
         </p>
       )}
       {old ? (
@@ -407,68 +442,21 @@ function Content({ data: d, call, open, edit, ask, epoch, refresh, lib }: Reader
             </Save>
           )}
         </div>
-      ) : doc ? (
-        d.status === 'available' &&
-        !!d.text.trim() && (
-          <div className="k-inline">
-            <Btn
-              tip="创建附有原文证据的知识页草稿"
-              className="primary"
-              onClick={() =>
-                edit({
-                  title: d.title,
-                  body: d.text.slice(0, 100000),
-                  folderId: d.folderId,
-                  folder: d.folder,
-                  refs: [documentRef(d)],
-                })
-              }
-            >
-              <BookOpen />
-              整理为知识页
-            </Btn>
-            {lib.model === 1 && (
-              <Btn tip="发送当前资料给 DSH 默认模型" onClick={() => ask(d)}>
-                <Sparkles />
-                模型整理
-              </Btn>
-            )}
-          </div>
-        )
-      ) : (
+      ) : doc ? null : (
         <Btn tip="编辑副本并提交审核" onClick={() => edit(current)}>
           <Pencil />
           提议修改
         </Btn>
       )}
       {!!d.summary && !d.text.startsWith(d.summary) && <blockquote>{d.summary}</blockquote>}
-      {d.text.length > 100000 ? (
-        <>
-          <div className="k-inline">
-            <Btn tip="上一段原文" disabled={!part} onClick={() => turn(part - 1)}>
-              上一段
-            </Btn>
-            {part + 1} / {Math.ceil(d.text.length / 50000)}
-            <Btn
-              tip="下一段原文"
-              disabled={(part + 1) * 50000 >= d.text.length}
-              onClick={() => turn(part + 1)}
-            >
-              下一段
-            </Btn>
-          </div>
-          <pre className="k-pre">{d.text.slice(part * 50000, (part + 1) * 50000)}</pre>
-        </>
-      ) : (
-        <Markup text={d.text} />
-      )}
+      {doc ? <Original {...props} /> : <Markup text={d.text} />}
       {!!d.refs.length && <h3>引用原文</h3>}
       {d.refs.map((r: Row, j: number) => (
         <div key={j}>
           <Btn
             className="nav"
             tip="打开引用当时的原文版本"
-            onClick={() => open({ id: r.doc, revision: r.sourceRev })}
+            onClick={() => open({ id: r.doc, revision: r.sourceRev, quote: r.quote, locator: r.locator })}
           >
             <FileText />
             <span className="k-truncate">{r.title}</span>
@@ -567,7 +555,8 @@ export function Ask({
   close: () => void
   seed: Row
 }) {
-  const [query, type] = useState(seed.question || '请提炼核心结论、适用条件和待核对的问题。')
+  const [query, type] = useState(seed.question || '')
+  const [local, only] = useState(false)
   const [result, set] = useState<Row>(),
     [error, err] = useState(''),
     [busy, wait] = useState(false)
@@ -580,7 +569,7 @@ export function Ask({
     wait(true)
     set(undefined)
     try {
-      const res = await call('model.ask', { question: query, docId: seed.id }, c.signal)
+      const res = await call('model.ask', { question: query, docId: seed.id, localOnly: local }, c.signal)
       if (!c.signal.aborted) set({ ...res, question: query })
     } catch (e: any) {
       if (!c.signal.aborted) err(e.message)
@@ -594,18 +583,29 @@ export function Ask({
   }, [])
   return (
     <Modal
-      title={seed.id ? '整理资料' : '询问知识库'}
+      title={seed.id ? '问本文 · ' + seed.title : '询问知识库'}
       className="reading"
       close={close}
       description={
-        lib.model
-          ? '将发送命中片段给 DSH 当前模型。请核对答案和证据。'
-          : '本地摘录模式 · 可在库设置中启用 DSH 模型。'
+        local
+          ? '仅在本机查找，不向模型或 XERJ 发送问题。'
+          : lib.model
+            ? '将发送命中片段给 DSH 当前模型。请核对答案和证据。'
+            : '本地摘录模式 · 可在库设置中启用 DSH 模型。'
       }
     >
+      {lib.searchEndpoint && !local && (
+        <span className="k-hint">
+          已启用 XERJ · {lib.searchEndpoint.url}
+          {lib.searchEndpoint.includeRaw ? ' · 含原文' : ' · 仅知识页'}
+        </span>
+      )}
       <div className="k-inline">
         <Input
           aria-label="问题"
+          placeholder="输入要查询的问题…"
+          autoFocus
+          maxLength={500}
           value={query}
           onChange={(e) => type(e.target.value)}
           onKeyDown={(e) => {
@@ -620,25 +620,54 @@ export function Ask({
           {busy ? <Square /> : <ArrowUp />}
         </Btn>
       </div>
+      {!!(lib.model || lib.searchEndpoint) && (
+        <label className="k-hint">
+          <input type="checkbox" checked={local} onChange={(e) => only(e.currentTarget.checked)} />{' '}
+          仅在本地查找，不调用模型和 XERJ
+        </label>
+      )}
       {busy && <span role="status">正在查找依据…</span>}
       {error && <span role="alert">{error}</span>}
       {result && (
         <>
-          <Markup text={result.answer} />
+          <strong>
+            {result.mode === 'model' ? '模型回答' : result.mode === 'empty' ? '依据不足' : '原文摘录'} ·{' '}
+            {result.retrieval === 'xerj' ? 'XERJ 与本地检索' : '本地检索'}
+          </strong>
+          {result.warning && <span className="k-danger">{result.warning}</span>}
+          {result.retry && (
+            <Btn tip="使用原问题重试模型回答" onClick={() => void submit()}>
+              重试回答
+            </Btn>
+          )}
+          {result.mode === 'extract' ? (
+            <pre className="k-pre">{result.answer}</pre>
+          ) : (
+            <Markup text={result.answer} />
+          )}
+          {!!result.evidence.length && (
+            <span className="k-hint">{result.mode === 'empty' ? '相关资料，仅供核对' : '查看依据'}</span>
+          )}
           {result.evidence.map((e: Row, j: number) => (
             <Btn
               className="nav"
-              key={e.id}
+              key={e.id + '-' + j}
               tip="回看证据版本"
               onClick={() => {
                 close()
-                open({ id: e.id, revision: e.revision })
+                open({
+                  id: e.id,
+                  revision: e.revision,
+                  quote: e.text,
+                  locator: e.locator,
+                  segment: e.segment,
+                })
               }}
             >
-              [{j + 1}] {e.title}
+              [{j + 1}] {e.title} · {e.kind === 'doc' ? e.locator : '知识页'}
             </Btn>
           ))}
-          {result.evidence.length > 0 && (
+          {result.mode !== 'empty' && result.evidence.length > 0 && (
             <Btn
               className="primary"
               tip="保存为待审核草稿"
@@ -649,12 +678,14 @@ export function Ask({
                   refs: result.evidence.flatMap((e: Row) => e.refs).slice(0, 64),
                   links: seed.id
                     ? []
-                    : result.evidence.map((e: Row) => ({
-                        target: e.id,
-                        title: e.title,
-                        type: '参考',
-                        evidence: result.question,
-                      })),
+                    : result.evidence
+                        .filter((e: Row) => e.kind === 'page')
+                        .map((e: Row) => ({
+                          target: e.id,
+                          title: e.title,
+                          type: '参考',
+                          evidence: result.question,
+                        })),
                 })
               }
             >

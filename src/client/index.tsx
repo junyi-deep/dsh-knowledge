@@ -8,9 +8,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId, PanelInfo, UsePanelInfo } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { useState, useId, useEffect, useRef, useSyncExternalStore, type ComponentProps } from 'react'
 import { createPortal } from 'react-dom'
-import { Library } from 'lucide-react'
+import { Library, LibraryBig } from 'lucide-react'
 import { bundleName, contribution, type KnowledgeRemote } from '../shared/remote'
 import Panel from './Panel'
+import { ConversationDock, ConversationGrant } from './Grant'
 
 export const name = 'dsh-knowledge-client'
 export const inject = ['remote', 'slots', 'layout', 'uiWorkspace']
@@ -105,46 +106,68 @@ function Mark({ size }: SidebarPanelIconOwnerProps) {
     </>
   )
 }
-function Access({ sessionId, open }: { sessionId: string; open: (id: string) => void }) {
+function Access({
+  sessionId,
+  open,
+  call,
+  composer,
+}: {
+  composer?: boolean
+  sessionId: string
+  open: (id: string) => void
+  call: Props['call']
+}) {
+  const [dialog, show] = useState(false)
+  useEffect(() => show(false), [sessionId])
   const id = useId()
   const [anchor, setAnchor] = useState<DOMRect>()
-  const label = '管理当前会话的知识库权限'
+  const label = composer ? '为当前会话添加资料' : '管理当前会话的知识库权限'
   return (
-    <button
-      type="button"
-      aria-label={label}
-      aria-describedby={anchor ? id : undefined}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        height: 28,
-        width: 28,
-        flexShrink: 0,
-        cursor: 'pointer',
-        borderRadius: 7,
-        background: anchor ? 'color-mix(in srgb,currentColor 8%,transparent)' : 'transparent',
-        color: 'inherit',
-      }}
-      onPointerEnter={(e) => {
-        if (e.pointerType === 'mouse') setAnchor(e.currentTarget.getBoundingClientRect())
-      }}
-      onPointerLeave={() => setAnchor(undefined)}
-      onFocus={(e) => {
-        if (e.currentTarget.matches(':focus-visible')) setAnchor(e.currentTarget.getBoundingClientRect())
-      }}
-      onBlur={() => setAnchor(undefined)}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') setAnchor(undefined)
-      }}
-      onClick={() => {
-        setAnchor(undefined)
-        open(sessionId)
-      }}
-    >
-      <Library size={16} aria-hidden />
-      {anchor && <Tip anchor={anchor} id={id} label={label} />}
-    </button>
+    <>
+      <button
+        type="button"
+        aria-label={label}
+        aria-describedby={anchor ? id : undefined}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          height: 28,
+          width: 28,
+          flexShrink: 0,
+          cursor: 'pointer',
+          borderRadius: 7,
+          background: anchor ? 'color-mix(in srgb,currentColor 8%,transparent)' : 'transparent',
+          color: 'inherit',
+        }}
+        onPointerEnter={(e) => {
+          if (e.pointerType === 'mouse') setAnchor(e.currentTarget.getBoundingClientRect())
+        }}
+        onPointerLeave={() => setAnchor(undefined)}
+        onFocus={(e) => {
+          if (e.currentTarget.matches(':focus-visible')) setAnchor(e.currentTarget.getBoundingClientRect())
+        }}
+        onBlur={() => setAnchor(undefined)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setAnchor(undefined)
+        }}
+        onClick={() => {
+          setAnchor(undefined)
+          show(true)
+        }}
+      >
+        {composer ? <LibraryBig size={17} aria-hidden /> : <Library size={16} aria-hidden />}
+        {anchor && <Tip anchor={anchor} id={id} label={label} />}
+      </button>
+      {dialog && (
+        <ConversationGrant
+          sessionId={sessionId}
+          call={call}
+          close={() => show(false)}
+          manage={() => open(sessionId)}
+        />
+      )}
+    </>
   )
 }
 
@@ -187,13 +210,32 @@ export async function apply(ctx: Context) {
         Mark,
       ),
     )
+    // DSH omits the session header until the first turn; the composer is
+    // present while the very first question is still only a local draft.
+    scope.slots.inject('conversation.input.left', () =>
+      scope.slots.register(
+        {
+          name: 'conversation.input.left',
+          id: bundleName,
+          order: 12,
+          inject: () => ({ open, call, composer: true }),
+        },
+        Access,
+      ),
+    )
+    scope.slots.inject('conversation.input.dock', () =>
+      scope.slots.register(
+        { name: 'conversation.input.dock', id: bundleName, order: 6, inject: () => ({ call }) },
+        ConversationDock,
+      ),
+    )
     scope.slots.inject('conversation.session.header.actions', () =>
       scope.slots.register(
         {
           name: 'conversation.session.header.actions',
           id: bundleName,
           order: 5,
-          inject: () => ({ open }),
+          inject: () => ({ open, call }),
         },
         Access,
       ),

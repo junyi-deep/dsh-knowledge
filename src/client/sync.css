@@ -207,7 +207,7 @@
   width: 13%;
 }
 .sync-table .sync-state {
-  width: 88px;
+  width: 108px;
 }
 .sync-table .sync-result {
   width: 19%;
@@ -503,12 +503,31 @@
   flex: 1 1 160px;
 }
 .sync-inspection .btn,
+.sync-summary .btn,
 .sync-retry .btn,
 .sync-legacy .btn {
   font-size: 12px;
   padding: 0 6px;
   color: var(--fg);
   height: 28px;
+}
+.sync-recognize,
+.sync-files [role='status'] {
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.sync-recognize p {
+  margin: 3px 0;
+}
+.sync-change .sync-remedy :is(.sync-error, .sync-note) {
+  max-width: calc(100% - 30px);
+}
+.sync-change .sync-remedy .btn.icon {
+  width: 24px;
+  height: 24px;
+  margin-inline-start: 5px;
+  vertical-align: middle;
 }
 .sync-files > :not(:first-child) {
   margin-top: 5px;
@@ -830,7 +849,7 @@
     font-size: 11px;
   }
   .sync-table .sync-state {
-    width: 76px;
+    width: 102px;
     font-size: 12px;
   }
   .sync-table .sync-actions {

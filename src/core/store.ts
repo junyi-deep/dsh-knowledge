@@ -80,7 +80,9 @@ CREATE TABLE IF NOT EXISTS kb_replay(id TEXT PRIMARY KEY,digest TEXT,result TEXT
 CREATE TABLE IF NOT EXISTS kb_dirty(libraryId TEXT,id TEXT,PRIMARY KEY(libraryId,id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kb_index_keys(libraryId TEXT PRIMARY KEY,token TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kb_locations(libraryId TEXT PRIMARY KEY,folder TEXT NOT NULL);
-PRAGMA user_version=4;
+CREATE TABLE IF NOT EXISTS kb_extract(libraryId TEXT,id TEXT,revision TEXT,meta TEXT,PRIMARY KEY (libraryId,id,revision));
+CREATE TABLE IF NOT EXISTS kb_imports(libraryId TEXT,id TEXT,hash TEXT,format TEXT,size INTEGER,PRIMARY KEY(libraryId,id),UNIQUE(libraryId,hash));
+PRAGMA user_version=5;
 `
 
 export class Store {
@@ -99,7 +101,7 @@ export class Store {
         'PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL',
       )
       const old = this.one('pragma user_version')!.user_version
-      if (old > 4) fail('数据库版本更高，请更新插件。', 'SCHEMA')
+      if (old > 5) fail('数据库版本更高，请更新插件。', 'SCHEMA')
       this.tx(() => {
         this.db.exec(schema)
         // Pre-v3 descriptors keep read-only access. Existing roles are unchanged.
@@ -370,7 +372,11 @@ export class Store {
     try {
       if (snapshot.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') fail('备份校验失败')
       const files = [{ file: 'catalog.sqlite', digest: hashData(target) }]
-      for (const { file } of snapshot.prepare('select distinct file from kb_versions').iterate()) {
+      for (const { file } of snapshot
+        .prepare(
+          "select distinct file from kb_versions UNION SELECT 'libraries/'||libraryId||'/raw/originals/'||hash||'.'||format FROM kb_imports",
+        )
+        .iterate()) {
         const name = String(file),
           output = safeFile(dir, name)
         mkdirSync(join(output, '..'), { recursive: true, mode: 0o700 })

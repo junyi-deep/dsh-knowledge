@@ -21,7 +21,13 @@ const css = execFileSync('node_modules/.bin/tailwindcss', ['-i', 'src/style.css'
 const sheet = postcss.parse(
   [
     css,
-    ...['src/client/knowledge.css', 'src/client/sync.css']
+    ...[
+      'src/client/knowledge.css',
+      'src/client/sync.css',
+      'src/client/grants.css',
+      'src/client/publish.css',
+      'src/client/reading.css',
+    ]
       .filter(existsSync)
       .map((p) => readFileSync(p, 'utf8')),
   ].join('\n'),

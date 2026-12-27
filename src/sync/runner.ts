@@ -359,7 +359,7 @@ export class Runner {
         if (config.kind === 'wiki') this.commitWikiVersions(source.id, snapshot.rows)
         const statement = this.db.db.prepare(upsert)
         for (const { mapping, item, body } of docs) {
-          ingest(body ? { ...item, ...JSON.parse(readFileSync(body, 'utf8')) } : item)
+          ingest(body ? { ...item, ...JSON.parse(readFileSync(body, 'utf8')), runId: row.id } : item)
           statement.run(source.id, ...storageColumns.map((c) => mapping[c]))
         }
         this.db.run('UPDATE sync_sources SET cursor=? WHERE id=?', snapshot.cursor ?? null, source.id)

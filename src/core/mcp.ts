@@ -13,7 +13,7 @@ function publish(c: Catalog, libraryId: string, origin: string, input: Addition)
   const targets = new Set<string>()
   for (const { target } of links || []) {
     const page = s.row(libraryId, target)
-    if (page.kind !== 'page' || page.status !== 'available' || targets.has(target))
+    if (page.kind !== 'page' || page.status !== 'available' || page.review || targets.has(target))
       fail('请使用不同的本库知识页', 'MCP_LINK')
     targets.add(target)
   }

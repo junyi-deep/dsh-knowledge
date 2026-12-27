@@ -53,6 +53,8 @@ export type Item = {
   path?: string
   status?: 'available' | 'missing' | 'deleted' | 'error'
   error?: string
+  emptyPages?: number[]
+  ocrPages?: number[]
   segments?: Array<{ location: string; text: string }>
 }
 export type Environment = {

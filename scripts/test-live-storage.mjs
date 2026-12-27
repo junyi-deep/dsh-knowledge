@@ -1,9 +1,18 @@
-// macOS. Run from a checkout containing v0.1.0 with a built local 0.4.0 tarball.
-// node scripts/test-live-storage.mjs /tmp/dsh-knowledge-0.4.0.tgz
+// macOS, with the original release tags and a built local candidate tarball.
+// node scripts/test-live-storage.mjs /tmp/dsh-knowledge-0.5.0.tgz 0.3.0
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer } from 'node:net'
 import { join, resolve, relative, isAbsolute, sep } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -14,7 +23,8 @@ import { isolated } from './dsh-isolated.mjs'
 import { overlay } from './dsh-probe.mjs'
 import { modelServer } from './dsh-model.mjs'
 
-assert.equal(process.argv.length, 3, 'Provide the absolute path of a local 0.4.0 tarball')
+const legacy = process.argv[3] || '0.4.0'
+assert.ok(['0.1.0', '0.3.0', '0.4.0'].includes(legacy))
 const candidate = realpathSync(process.argv[2])
 assert.ok(candidate.endsWith('.tgz'))
 // Satisfy first-run setup with a local synthetic provider. No real keys or
@@ -43,7 +53,7 @@ const childOptions = {
   timeout: 30000,
   env: { ...fixture.env, PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null' },
 }
-let browser, host, page, logs, sessionId, connection, backupId, primary, secondary
+let browser, host, page, logs, sessionId, connection, backupId, primary, secondary, old
 
 // Archive the tagged release, including its committed bundles. Never run a
 // checkout, build, lifecycle script or package-manager command in the user's profile.
@@ -51,7 +61,7 @@ function oldPackage() {
   const release = join(root, 'legacy')
   mkdirSync(release)
   const archive = join(root, 'legacy.tar')
-  execFileSync('git', ['archive', '--format=tar', '--output=' + archive, 'v0.1.0'], {
+  execFileSync('git', ['archive', '--format=tar', '--output=' + archive, 'v' + legacy], {
     ...childOptions,
     cwd: source,
   })
@@ -62,7 +72,7 @@ function oldPackage() {
   })
   rmSync(release, { recursive: true })
   rmSync(archive)
-  return join(root, 'dsh-knowledge-0.1.0.tgz')
+  return join(root, 'dsh-knowledge-' + legacy + '.tgz')
 }
 function inside(parent, child) {
   const rel = relative(parent, child)
@@ -269,10 +279,131 @@ async function seedLegacy() {
   const { libraryId } = primary
   await call('grant.set', { libraryId, sessionId, access: 'read', expectedRevision: 0 })
   const { bin, items } = await call('connection.create', { libraryId, name: '升级前连接', days: 2 })
-  connection = { bin, file: items[0].file }
+  connection = { bin, file: items[0].file, id: items[0].id }
+  if (legacy !== '0.1.0') await seedSource()
   backupId = (await call('backup.create')).id
   await verifyData(true)
-  console.log('0.1.0 data, grants, pending reviews, backup, CLI and MCP verified')
+  console.log(legacy, 'data, grants, pending reviews, backup, CLI and MCP verified')
+}
+async function syncOnce(libraryId, sourceId) {
+  const { id } = await call('run.start', { libraryId, sourceId, requestId: crypto.randomUUID() })
+  const result = await until(async () => {
+    const r = await call('run.get', { libraryId, id })
+    return ['running', 'queued'].includes(r.status) ? null : r
+  }, 'sync')
+  assert.equal(result.status, 'success', result.message)
+  return result
+}
+async function seedSource() {
+  const { libraryId } = primary
+  const { createdId: manage } = await call('connection.create', {
+    libraryId,
+    name: '旧管理',
+    access: 'manage',
+  })
+  const { createdId: revoked } = await call('connection.create', {
+    libraryId,
+    name: '旧撤销',
+    access: 'read',
+  })
+  assert.ok(manage && revoked)
+  await call('connection.revoke', { libraryId, id: revoked })
+  const { id: folderId } = await call('folder.save', { libraryId, name: '归档' })
+  const doc = await call('item.get', { libraryId, id: primary.docId })
+  await call('item.change', {
+    libraryId,
+    id: doc.id,
+    folderId,
+    tags: ['交付'],
+    expectedRevision: doc.version,
+  })
+  const { id: l } = await call('library.create', { name: 'C 原文库' })
+  const location = join(root, '旧版目录')
+  mkdirSync(location)
+  for (let n = 0; n < 123; n++)
+    writeFileSync(join(location, '手册' + n + '.md'), '合成文档 ' + n + ' 公开日志编号 CEDAR' + n)
+  for (let n = 0; n < 19; n++) writeFileSync(join(location, '空文件' + n + '.txt'), '')
+  writeFileSync(join(location, '旧图.png'), '')
+  const config = { kind: 'local', name: '旧来源', location, keep: false }
+  const { token } = await call('source.preview', { libraryId: l, config })
+  const { id } = await call('source.save', {
+    libraryId: l,
+    token,
+    confirmed: true,
+    requestId: crypto.randomUUID(),
+  })
+  const run = await syncOnce(l, id)
+  assert.equal(run.diff.counts['跳过'], 1)
+  assert.equal(run.diff.counts['提取失败'], 19)
+  const before = await call('library.info', { libraryId: l })
+  assert.equal(before.docs, 142)
+  assert.equal(before.pages, 0)
+  const sample = (await call('browse.list', { libraryId: l, sourceId: id, kind: 'doc' })).items[0]
+  const actual = (await call('source.get', { libraryId: l, id })).config
+  old = { manage, revoked, folderId, l, location, id, runId: run.id, config: actual, sample }
+}
+async function verifySource() {
+  const { libraryId } = primary
+  const { l, id, runId, location, config, sample } = old
+  const doc = await call('item.get', { libraryId, id: primary.docId })
+  assert.equal(doc.folderId, old.folderId)
+  assert.equal(doc.tags[0].label, '交付')
+  assert.equal((await call('draft.get', { libraryId, id: primary.draftId })).body, '尚未审核的记录')
+  const grant = await call('grant.get', { libraryId, sessionId })
+  assert.equal(grant.access, 'read')
+  assert.ok(!grant.raw && !grant.documents && !grant.sources)
+  const clients = (await call('connection.list', { libraryId })).items
+  assert.equal(clients.length, 2)
+  assert.equal(clients.find((r) => r.id === connection.id).access, 'read')
+  assert.equal(clients.find((r) => r.id === old.manage).access, 'manage')
+  assert.ok(clients.every((r) => r.id !== old.revoked && !r.raw && !r.documents && !r.sources))
+  const source = await call('source.get', { libraryId: l, id })
+  for (const key of ['name', 'kind', 'location', 'keep', 'include', 'exclude'])
+    assert.equal(source.config[key], config[key])
+  assert.equal(source.errors, 19)
+  assert.equal((await call('publish.policy', { libraryId: l, sourceId: id })).config.mode, 'collect')
+  assert.equal((await call('source.files', { libraryId: l, id, status: 'available' })).total, 123)
+  assert.equal((await call('item.get', { libraryId: l, id: sample.id })).revision, sample.revision)
+  const history = { libraryId: l, id: runId, kind: 'skipped' }
+  const previous = await call('run.files', history)
+  if (legacy === '0.3.0') {
+    assert.equal(previous.legacy, true)
+    assert.equal(previous.total, 0)
+    writeFileSync(join(owned(location), '新增图.png'), '')
+    const now = await call('source.inspect', { libraryId: l, id, runId })
+    assert.equal(now.skipped, 2)
+    assert.ok(now.skippedItems.some((r) => r.to === '新增图.png'))
+    assert.equal((await call('run.files', { ...history, query: '新增图' })).total, 0)
+    assert.equal((await call('run.get', { libraryId: l, id: runId })).diff.counts['跳过'], 1)
+    await button('知识库').click()
+    await button('切换知识库').first().click()
+    await button('C 原文库').click()
+    await button('查看知识源').click()
+    await button('查看知识源详情 旧来源').click()
+    await page.locator('.sync-small').first().click()
+    await page
+      .locator('.sync-legacy')
+      .getByText(/旧版运行/)
+      .waitFor()
+    await button('按当前规则重新核对本地目录').click()
+    await page.getByLabel('搜索当前跳过项').fill('新增图')
+    await page.locator('.sync-change').getByText('新增图.png').waitFor()
+    assert.equal(await page.locator('.sync-change').count(), 1)
+    await button('返回历史变更').click()
+    await page.getByLabel('搜索变更文件').fill('新增图')
+    await page.locator('.sync-files-empty').getByText('没有匹配的文件').waitFor()
+    await page.locator('.sync-summary').getByText('跳过 1', { exact: true }).waitFor()
+    await stop()
+    await start()
+    console.log('32 旧历史仅计数，当前重新核对与历史分离')
+  } else assert.equal(previous.total, 1)
+  const job = await syncOnce(l, id)
+  assert.equal(job.diff.unchanged, 142)
+  assert.equal(job.diff.unchangedErrors, 19)
+  const info = await call('library.info', { libraryId: l })
+  assert.deepEqual([info.docs, info.pages, info.drafts, info.issues], [142, 0, 0, 19])
+  assert.equal((await call('item.get', { libraryId: l, id: sample.id })).revision, sample.revision)
+  console.log('31 已验证目录、标签、来源、142 份原文与 19 份失败记录、MCP 角色、撤销及未扩大原文授权')
 }
 const status = () => call('storage.status', { libraryId: primary.libraryId })
 async function storagePage() {
@@ -329,6 +460,7 @@ async function moveAuxiliary(scope, path) {
 }
 async function verifyUpgrade() {
   await verifyData(true)
+  if (old) await verifySource()
   let current = locations(await status())
   assert.ok(!current.a.custom && !current.b.custom)
   await storagePage()
@@ -350,13 +482,30 @@ async function verifyUpgrade() {
   await moveAuxiliary('cache', destinations.cache)
   await moveAuxiliary('backup', destinations.backup)
   await verifyData(true)
-  console.log('0.4.0 upgrade, global moves, independent library, cache and backup moves verified')
+  console.log('0.5.0 upgrade, global moves, independent library, cache and backup moves verified')
   await stop()
+  const detached = join(root, '临时断开')
+  renameSync(owned(custom), detached)
   await start()
+  const disconnected = await call('library.info', { libraryId: primary.libraryId })
+  assert.ok(disconnected.offline)
+  assert.ok((await status()).libraries.find((r) => r.id === primary.libraryId).offline)
+  await button('知识库').click()
+  await button('重新检查知识库存储').waitFor()
+  await button('重新检查知识库存储').click()
+  await button('使用其他知识库').waitFor()
+  await verifyRecords(secondary)
+  assert.ok(!existsSync(custom))
+  await stop()
+  assert.ok(!existsSync(custom))
+  renameSync(owned(detached), custom)
+  await start()
+  assert.ok(!(await call('library.info', { libraryId: primary.libraryId })).offline)
   current = locations(await status())
   assert.equal(current.a.path, custom)
   assert.ok(current.a.custom && inside(destinations.second, current.b.path))
   await verifyData()
+  console.log('33 外置库离线有提示，未在空位置建库，另一库可用，接回后版本与引文恢复')
   await storagePage()
   current = await throughUI('恢复本库跟随全局目录')
   assert.ok(!current.a.custom && inside(current.root, current.a.path))
@@ -376,12 +525,12 @@ async function verifyUpgrade() {
 try {
   console.log('Isolated DSH storage upgrade fixture', root)
   for (const path of Object.values(destinations)) mkdirSync(path, { mode: 0o700 })
-  install(oldPackage(), '0.1.0')
+  install(oldPackage(), legacy)
   browser = await chromium.launch({ headless: true })
   await start()
   await seedLegacy()
   await stop()
-  install(candidate, '0.4.0')
+  install(candidate, '0.5.0')
   await start()
   await verifyUpgrade()
 } catch (error) {

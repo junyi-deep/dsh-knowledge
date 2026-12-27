@@ -1,7 +1,9 @@
 // Run against a packed local candidate, using the macOS DSH 0.3.0-rc.4 runtime.
-// node scripts/test-live-mcp.mjs /absolute/path/to/dsh-knowledge-0.4.0.tgz
+// node scripts/test-live-mcp.mjs /absolute/path/to/dsh-knowledge-0.5.0.tgz
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { source } from './scoped-fixture.mjs'
 import { once } from 'node:events'
 import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -33,7 +35,8 @@ const title = 'SyntheticTransit311'
 const body = '合成线路每班间隔 12 分钟。'
 const revision = '合成线路间隔已调整为 9 分钟。PROPOSAL842'
 const accessNames = { read: '合成只读', manage: '合成管理' }
-const version = '0.4.0'
+const version = '0.5.0'
+const serviceNames = new Set()
 let browser,
   page,
   host,
@@ -91,7 +94,12 @@ async function boot() {
     .filter({ hasText: 'Preview Notice' })
     .getByRole('button', { name: 'Continue' })
   // The preview notice can arrive after the first knowledge API call.
-  await page.addLocatorHandler(notice, async (button) => button.click())
+  await notice.waitFor({ timeout: 3000 }).catch(() => {})
+  if (await notice.isVisible()) {
+    await notice.click()
+    await notice.waitFor({ state: 'hidden' })
+  }
+  await page.addLocatorHandler(notice.and(page.locator('button:enabled')), async (button) => button.click())
   const signIn = page.getByRole('dialog').getByRole('button', { name: 'Sign in', exact: true }).first()
   await page.addLocatorHandler(signIn, async () => page.keyboard.press('Escape'))
   await until(() => existsSync(join(fixture.cwd, 'deepseek-harness/default-workspace')), 'isolated workspace')
@@ -119,7 +127,7 @@ async function stop() {
   }
 }
 async function openConnections() {
-  await click('查看Agent 接入')
+  await button('查看使用权限').or(button('查看Agent 接入')).first().click()
   await click('查看CLI 与 MCP')
 }
 async function createLibraries() {
@@ -127,7 +135,7 @@ async function createLibraries() {
   await click('新建知识库')
   await fill('新建知识库', libraryName)
   await click('创建')
-  await button('查看Agent 接入').waitFor()
+  await button('查看使用权限').or(button('查看Agent 接入')).first().waitFor()
   const entry = (await call('library.list')).items.find((r) => r.name === libraryName)
   libraryId = entry.id
   // The secondary library provides a real published page for negative checks.
@@ -143,14 +151,18 @@ async function createLibraries() {
   return { libraryId: other, id: pageId }
 }
 const connectionButton = (name) => button('查看 ' + name + ' 的接入配置')
-async function createConnection(access) {
-  const name = accessNames[access]
+async function createConnection(access, name = accessNames[access], sourceName) {
   const manage = access === 'manage'
   await click('新建连接，默认只读，可选管理知识')
   await fill('连接名称', name)
   const radio = (name) => page.getByRole('radio', { name, exact: true })
   await radio('只读').and(page.locator('[aria-checked="true"],input:checked')).waitFor()
   if (manage) await radio('管理知识').click()
+  if (sourceName) {
+    await click('选择可读取的整个知识源')
+    await click(sourceName)
+    await page.getByText('当前包含 1 份可用资料').waitFor()
+  }
   await click(manage ? '创建管理连接' : '创建')
   await connectionButton(name).click()
   await connectionButton(name).getByText('长期有效', { exact: true }).waitFor()
@@ -161,7 +173,14 @@ async function createConnection(access) {
   assert.equal(stored.status, 'active')
   assert.ok(realpathSync(stored.file).startsWith(root + sep))
   assert.ok(realpathSync(list.bin).startsWith(realpathSync(fixture.profile) + sep))
-  const serverName = manage ? 'knowledge_manage' : 'knowledge'
+  const serverName =
+    (manage ? 'knowledge_manage_' : 'knowledge_') + stored.id.replaceAll('-', '').slice(0, 12)
+  assert.ok(!serviceNames.has(serverName))
+  serviceNames.add(serverName)
+  if (!sourceName) assert.equal(stored.raw, undefined)
+  else assert.equal(stored.sources[0].name, sourceName)
+  await click('测试连接')
+  await page.getByText(/宿主可达 · 尚未收到客户端调用/).waitFor()
   const config = page.locator('.k-connection-code pre')
   await click('查看Claude Code配置')
   const server = JSON.parse(await config.innerText()).mcpServers[serverName]
@@ -182,7 +201,10 @@ async function createConnection(access) {
   const expected = ['knowledge_read', 'knowledge_search', 'knowledge_neighbors']
   if (manage) expected.push('knowledge_folders', 'knowledge_add', 'knowledge_propose')
   assert.deepEqual(tools, expected.sort())
-  return { name, file: stored.file, client }
+  await client.callTool({ name: 'knowledge_search', arguments: { query: '未命中' } })
+  await click('测试连接')
+  await page.getByText(/宿主可达 · 客户端已调用/).waitFor()
+  return { name, file: stored.file, client, server }
 }
 async function revoke(connection) {
   const item = connectionButton(connection.name)
@@ -196,7 +218,7 @@ async function revoke(connection) {
 const invoke = ({ client }, name, args) => client.callTool({ name: 'knowledge_' + name, arguments: args })
 async function tool(connection, name, args) {
   const result = await invoke(connection, name, args)
-  assert.ok(!result.isError && result.structuredContent, name + ' was rejected')
+  assert.ok(!result.isError && result.structuredContent, name + ' was rejected · ' + (result.content?.[0]?.text || '').slice(0,180))
   assert.equal(result.structuredContent.library.id, libraryId)
   assert.ok(!JSON.stringify(result).includes(foreignText))
   return result.structuredContent
@@ -219,6 +241,7 @@ async function scenario() {
   const { id: folderId } = await call('folder.save', { libraryId, name: '合成运营' })
   const outside = await call('folder.save', { libraryId: other.libraryId, name: '其他库目录' })
   const reader = await createConnection('read')
+  const codexReader = await createConnection('read', 'Codex 只读')
   const writer = await createConnection('manage')
   const { folders } = await tool(writer, 'folders', {})
   assert.deepEqual(
@@ -234,6 +257,7 @@ async function scenario() {
     source: { title: '合成时刻表', text: '合成线路时刻表，工作日适用。', quote: '合成线路时刻表' },
   }
   await denied(reader, 'add', input)
+  await denied(codexReader, 'add', input)
   await denied(writer, 'add', { ...input, requestId: randomUUID(), folderId: outside.id })
   await denied(writer, 'add', {
     ...input,
@@ -244,7 +268,7 @@ async function scenario() {
   // second write may trigger a refresh while we wait for the new row.
   await click('查看知识页')
   const list = page.locator('.dsk-root .k-list:visible')
-  await list.locator('.k-empty').waitFor()
+  await list.locator('.k-empty').first().waitFor()
   const publishedRow = button('打开「' + title + '」', list)
   assert.equal(await publishedRow.count(), 0)
   const added = await tool(writer, 'add', input)
@@ -267,12 +291,16 @@ async function scenario() {
     found.results.map((r) => r.pageId),
     [pageId],
   )
+  assert.equal((await tool(codexReader, 'read', { pageId })).page.text, body)
+  await denied(codexReader, 'read', { pageId: item.refs[0].doc })
+  await denied(reader, 'read', { pageId: item.refs[0].doc })
+  await denied(writer, 'read', { pageId: item.refs[0].doc })
   const read = async () => (await tool(reader, 'read', { pageId })).page
   assert.equal((await read()).text, body)
   assert.equal((await call('library.info', { libraryId })).pages, 1)
   console.log('UI permissions, SDK tool lists, direct publish, idempotency and existing reader passed')
   const proposal = { pageId, baseVersion: item.version, body: revision, requestId: randomUUID() }
-  for (const client of [reader, writer]) {
+  for (const client of [reader, codexReader, writer]) {
     await denied(client, 'read', { pageId: other.id })
     await denied(client, 'neighbors', { pageId: other.id })
     assert.equal((await tool(client, 'search', { query: 'FORBIDDEN719' })).results.length, 0)
@@ -290,7 +318,8 @@ async function scenario() {
   assert.equal((await read()).text, body)
   assert.equal((await tool(reader, 'search', { query: 'PROPOSAL842' })).results.length, 0)
   assert.equal((await call('library.info', { libraryId: other.libraryId })).drafts, 0)
-  await click('查看审核')
+  for (const op of ['approve', 'delete', 'grant', 'configure']) await denied(writer, op, { pageId })
+  await button('查看审核').or(button('查看待处理')).first().click()
   await click('打开「' + title + '」')
   await click('核对引用和修改内容')
   await click('采纳并发布到知识库')
@@ -309,6 +338,66 @@ async function scenario() {
   assert.equal((await call('item.get', other)).text, foreignText)
   console.log('Cross-library rejection, pending draft, owner approval and stale-base rejection passed')
   await openConnections()
+  const a = await source(call, fixture, libraryId, '团队一', { '范围甲.txt': 'ORCHID734 · 仅限来源一' })
+  const b = await source(call, fixture, libraryId, '团队二', { '范围乙.txt': 'CLOVER215 · 仅限来源二' })
+  const scopedRead = await createConnection('read', '读团队一', '团队一')
+  const scopedManage = await createConnection('manage', '管理团队二', '团队二')
+  for (const [client, allowed] of [
+    [reader, null],
+    [codexReader, null],
+    [writer, null],
+    [scopedRead, 'ORCHID734'],
+    [scopedManage, 'CLOVER215'],
+  ]) {
+    for (const query of ['ORCHID734', 'CLOVER215']) {
+      const reply = await tool(client, 'search', { query })
+      assert.equal(reply.total, allowed === query ? 1 : 0)
+      if (allowed !== query) {
+        assert.doesNotMatch(JSON.stringify(reply), /范围甲|范围乙|ORCHID734|CLOVER215/)
+        continue
+      }
+      const hit = reply.results[0]
+      assert.equal(hit.kind, 'doc')
+      assert.equal(hit.docId, query === 'ORCHID734' ? a.docs[0].id : b.docs[0].id)
+      const excerpt = (await tool(client, 'read', { pageId: hit.pageId })).page
+      assert.equal(excerpt.text, hit.quote)
+      assert.ok(excerpt.text.includes(query))
+      await denied(reader, 'read', { pageId: hit.pageId })
+      await denied(client, 'read', { pageId: hit.docId })
+      await denied(client, 'neighbors', { pageId: hit.pageId })
+      const printed = execFileSync(
+        process.execPath,
+        [client.server.args[0], 'search', query, '--connection', client.file],
+        { cwd: fixture.cwd, env: fixture.env, encoding: 'utf8' },
+      )
+      assert.ok(printed.includes(query))
+      assert(!printed.includes(root))
+    }
+  }
+  await denied(scopedRead, 'add', input)
+  const addedFromScope = await tool(scopedManage, 'add', { title: '范围内新增', body: '管理端新增内容' })
+  assert.equal((await tool(reader, 'read', { pageId: addedFromScope.pageId })).page.text, '管理端新增内容')
+  await revoke(scopedManage)
+  await denied(scopedManage, 'search', { query: 'CLOVER215' })
+  await denied(scopedManage, 'read', { pageId })
+  await denied(scopedManage, 'add', { title: '拒绝', body: '拒绝' })
+  const restarted = new Client({ name: 'restart-denied', version: '1.0.0' })
+  await assert.rejects(
+    restarted.connect(
+      new StdioClientTransport({
+        ...scopedManage.server,
+        cwd: fixture.cwd,
+        env: fixture.env,
+        stderr: 'ignore',
+      }),
+    ),
+  )
+  await restarted.close()
+  await revoke(scopedRead)
+  await revoke(codexReader)
+  console.log(
+    '27–30 · unique client configs, independent raw grants, CLI, read tickets and live revocation passed',
+  )
   await revoke(writer)
   await denied(writer, 'read', { pageId })
   await denied(writer, 'add', { ...input, requestId: randomUUID() })
@@ -316,7 +405,7 @@ async function scenario() {
   await revoke(reader)
   await denied(reader, 'read', { pageId })
   assert.equal((await call('connection.list', { libraryId })).items.length, 0)
-  assert.equal((await call('library.info', { libraryId })).pages, 1)
+  assert.equal((await call('library.info', { libraryId })).pages, 2)
   assert.deepEqual(pageErrors, [])
   console.log('Both live MCP sessions refused after UI revocation')
 }

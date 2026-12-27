@@ -9,7 +9,8 @@ import { checkedLocal, scan, skipReasons } from './files.ts'
 import { checkGit, pullGit, pullWiki, wikiProof } from './remote.ts'
 import { timing, upcoming } from './time.ts'
 import { storage } from './storage.ts'
-import { sourceFiles, runFiles, openDocument, inspectLocal } from './details.ts'
+import { sourceFiles, runFiles, openDocument, inspectLocal, recognizeDocument } from './details.ts'
+import { ocrStatus } from './ocr.ts'
 import type { Mapping } from './collect.ts'
 
 const label = z.string().trim().min(1).max(100)
@@ -437,6 +438,10 @@ export function createSync(env: Environment) {
         }
         case 'source.files':
           return sourceFiles(db, l, x)
+        case 'source.ocrStatus':
+          return await ocrStatus(abort)
+        case 'source.ocr':
+          return await recognizeDocument(db, env, l, x, abort)
         case 'source.open':
           return await openDocument(db, env, l, x, abort)
         case 'source.inspect':

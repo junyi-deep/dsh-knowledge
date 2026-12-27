@@ -1,5 +1,5 @@
 // npm pack --ignore-scripts --pack-destination /tmp
-// node scripts/test-live-dsh.mjs /tmp/dsh-knowledge-0.4.0.tgz
+// node scripts/test-live-dsh.mjs /tmp/dsh-knowledge-0.5.0.tgz
 // Optional live inference: DSH_TEST_GENERATOR="$PWD/scripts/dsh-generator.mjs"
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
@@ -11,6 +11,7 @@ import { chromium } from 'playwright'
 import { isolated } from './dsh-isolated.mjs'
 import { overlay } from './dsh-probe.mjs'
 import { modelServer } from './dsh-model.mjs'
+import { documents } from './session-documents.mjs'
 
 const title = 'SyntheticOrbit'
 const question = 'SyntheticOrbit 的演练口令是什么？'
@@ -90,7 +91,12 @@ async function boot(withProbe) {
     'Waiting for DSH composer',
   )
   if (withProbe) await notice.waitFor({ timeout: 3500 }).catch(() => {})
-  if (await notice.isVisible()) await notice.click()
+  await notice.waitFor({ timeout: 3000 }).catch(() => {})
+  if (await notice.isVisible()) {
+    await notice.click()
+    await notice.waitFor({ state: 'hidden' })
+  }
+  await page.addLocatorHandler(notice.and(page.locator('button:enabled')), async (button) => button.click())
   assert.equal(await entry.count(), 1)
   if (withProbe) await page.waitForFunction(() => typeof globalThis.testKnowledge === 'function')
   return entry
@@ -242,6 +248,7 @@ async function verify(indexURL) {
   await shortcut.hover()
   await tip.waitFor({ timeout: 2000 })
   await shortcut.click()
+  await page.getByRole('button', { name: '管理会话与外部连接', exact: true }).click()
   await page.getByText(sessionId, { exact: true }).first().waitFor()
   await page.locator('[data-tip="切换知识库"]:visible').first().click()
   await page.getByText('Synthetic private', { exact: true }).first().click()
@@ -318,7 +325,6 @@ async function verify(indexURL) {
   assert.deepEqual(events, [])
   console.log('E01 Web panel, management toggle and restart passed')
 }
-let passed = false
 try {
   const port = await listen(model)
   process.env.DSH_TEST_BASE_URL = 'http://127.0.0.1:' + port
@@ -339,8 +345,10 @@ try {
   assert.ok(installed.startsWith(realpathSync(fixture.profile) + '/node_modules/'))
   assert.ok(!existsSync(join(fixture.state, 'knowledge/web/catalog.sqlite')), 'Use a clean profile')
   browser = await chromium.launch({ headless: true })
-  await verify(indexURL)
-  passed = true
+  if (process.argv.includes('--documents')) {
+    assert(!live, 'Use the deterministic loopback model with --documents')
+    await documents({ call, boot, stop, fixture, browser, observed, until, getPage: () => page })
+  } else await verify(indexURL)
 } catch (err) {
   const safe = (text) =>
     String(text)
@@ -358,6 +366,6 @@ try {
     server.close()
     server.closeAllConnections()
   }
-  if (passed && process.argv[2] !== '--installed' && !process.env.DSH_TEST_KEEP)
+  if (fixture && process.argv[2] !== '--installed' && !process.env.DSH_TEST_KEEP)
     rmSync(fixture.root, { recursive: true, force: true })
 }
