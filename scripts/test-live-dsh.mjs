@@ -1,5 +1,5 @@
 // npm pack --ignore-scripts --pack-destination /tmp
-// node scripts/test-live-dsh.mjs /tmp/dsh-knowledge-0.1.0.tgz
+// node scripts/test-live-dsh.mjs /tmp/dsh-knowledge-0.2.0.tgz
 // Optional live inference: DSH_TEST_GENERATOR="$PWD/scripts/dsh-generator.mjs"
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync } from 'node:fs'

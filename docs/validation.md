@@ -1,4 +1,12 @@
-# 0.1.0 验证记录
+# 验证记录
+
+## 0.2.0 目录迁移与 MCP
+
+使用两个隔离知识库，从 `v0.1.0` 归档安装后写入数据、建立连接，再用同一 DSH profile 安装本地 0.2.0 包。通过真实面板切换全局目录、设置本库目录、再次更改全局并恢复跟随，另经宿主接口迁移缓存和备份。重启两次后检查版本、全文检索、引用、待审内容、授权、备份和原 CLI 与 MCP 连接。原连接只能查询原来的库。
+
+核心测试还覆盖旧路径别名、托管原件与链接原件、恢复迁移前备份、离线库隔离、重建缺失索引、拒绝覆盖同名文件和中断后的清理。换盘与迁移中断用临时目录和迁移记录模拟，未对真实设备拔盘或断电。Claude Code 和 Codex 客户端使用隔离配置和本地响应，分别实测发现及调用三个只读工具。
+
+## 0.1.0 基线
 
 在 macOS arm64 上，用 DSH Tauri 0.38.1 自带的 0.3.0-rc.4 内核启动独立 Web profile。自动化另设 HOME、DSH_HOME、端口、工作区和合成凭据，从安装包加载 Host、Worker 和 Client。临时测试插件只用于观察 DSH 调用与构造授权边界场景，未打入发布包。面板测试与生命周期最后一次启动均移除观察器。
 
@@ -17,11 +25,12 @@
 
 ## 复测
 
-先执行首页构建与常规测试。宿主测试需要已安装上述 macOS 版 DSH Tauri、其命令行依赖和 Playwright Chromium。目录检查不通过时脚本会拒绝运行。
+先执行首页构建与常规测试。宿主测试需要已安装上述 macOS 版 DSH Tauri、其命令行依赖和 Playwright Chromium。升级回归还需要本地 Git 标签 `v0.1.0`。目录检查不通过时脚本会拒绝运行。
 
 ```sh
 npm pack --ignore-scripts --pack-destination /tmp
-pkg=/tmp/dsh-knowledge-0.1.0.tgz
+pkg=/tmp/dsh-knowledge-0.2.0.tgz
+node scripts/test-live-storage.mjs "$pkg"
 node scripts/test-panel.mjs "$pkg"
 node scripts/test-live-sync.mjs "$pkg"
 node scripts/test-live-dsh.mjs "$pkg"

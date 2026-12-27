@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { mkdir, writeFile, link } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { mkdir, writeFile, link, copyFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { extract, readStable } from './files.ts'
 import { ensure, SyncFailure } from './process.ts'
@@ -170,16 +170,34 @@ export function compare(source: Source, previous: Mapping[], snapshot: Snapshot,
   return { changes, diff }
 }
 
+async function publishOriginal(entry: string, dest: string, size: number, hash: string, signal: AbortSignal) {
+  try {
+    await link(entry, dest)
+    return
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    // A library can be on another device or a filesystem without hard links.
+    // Never overwrite an existing revision or publish its path before commit.
+    if (['EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP'].includes(code || '')) {
+      await copyFile(entry, dest, constants.COPYFILE_EXCL).catch((error) => {
+        if (error.code !== 'EEXIST') throw error
+      })
+    } else if (code !== 'EEXIST') throw err
+  }
+  const existing = await readStable(dest, size, signal)
+  ensure(existing.hash === hash, '原文版本无法保存或校验')
+}
+
 export async function prepare(
   source: Source,
   changes: RecordChange[],
   diff: Diff,
-  dir: string,
+  libraryDir: string,
   stage: string,
   signal: AbortSignal,
 ) {
   const out: Array<{ mapping: Mapping; item: Item; body?: string }> = []
-  const raw = join(dir, 'libraries', source.libraryId, 'raw', 'originals')
+  const raw = join(libraryDir, 'raw', 'originals')
   await mkdir(stage, { recursive: true, mode: 0o700 })
   if (source.config.kind !== 'local' || source.config.keep) await mkdir(raw, { recursive: true, mode: 0o700 })
   for (const [i, change] of changes.entries()) {
@@ -226,17 +244,12 @@ export async function prepare(
         const dest = join(raw, file.hash + '.' + file.format)
         const entry = join(stage, id)
         await writeFile(entry, bytes, { mode: 0o600 })
-        try {
-          await link(entry, dest)
-        } catch (error: any) {
-          if (error.code !== 'EEXIST' || digest(readFileSync(dest)) !== file.hash)
-            throw new SyncFailure('原文版本无法保存或校验')
-        }
+        await publishOriginal(entry, dest, bytes.length, file.hash, signal)
         item.path = mapping.path = dest
       }
       let result
       try {
-        result = await extract(file, bytes, dir, signal)
+        result = await extract(file, bytes, stage, signal)
       } catch (error) {
         signal.throwIfAborted()
         item.status = mapping.status = 'error'

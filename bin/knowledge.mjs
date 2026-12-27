@@ -255,7 +255,10 @@ function loadConnection(filename) {
 async function serve(tools) {
   const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js')
   const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js')
-  const server = new McpServer({ name: 'dsh-knowledge', version: '0.1.0' })
+  const server = new McpServer({
+    name: 'dsh-knowledge',
+    version: JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version,
+  })
   const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
   for (const [key, { description, inputSchema, run }] of Object.entries(tools)) {
     server.registerTool(

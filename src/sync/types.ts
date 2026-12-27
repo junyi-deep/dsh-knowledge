@@ -58,6 +58,10 @@ export type Item = {
 export type Environment = {
   db: DatabaseSync
   dir: string
+  libraryDir?: (id: string) => string
+  cacheDir?: string
+  checkedCache?: () => string
+  privateDirs?: () => string[]
   hasLibrary: (id: string) => boolean
   resolveCredential: (ref: string) => Promise<string | undefined>
   ingest: (item: Item) => void
@@ -88,7 +92,8 @@ export type Snapshot = {
   batch?: string
 }
 export type FetchContext = {
-  dir: string
+  cachePath: (area: 'staging' | 'repos', id: string) => string
+  privateRoots: Set<string>
   signal: AbortSignal
   source: Source
   credential?: string

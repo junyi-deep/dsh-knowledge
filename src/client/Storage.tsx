@@ -1,0 +1,448 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  Archive,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Database,
+  FolderOpen,
+  HardDrive,
+  Library,
+  RefreshCw,
+  RotateCcw,
+} from 'lucide-react'
+import { Btn, Input, Modal } from '../ui'
+import { useData, type PanelProps, type Shared } from './common'
+
+type Props = Pick<PanelProps, 'call' | 'pickDirectory'> &
+  Pick<Shared, 'notify' | 'refresh' | 'epoch'> & { libraryId?: string }
+type Scope = 'root' | 'cache' | 'backup' | 'library'
+type Usage = { id: string; name: string; path: string; bytes: number; custom: boolean; offline: boolean }
+type Status = {
+  revision: string
+  home: string
+  root: string
+  cache: string
+  backup: string
+  custom: Partial<Record<Exclude<Scope, 'library'>, string>>
+  libraries: Usage[]
+  total: number
+  sharedBytes: number
+  cacheBytes: number
+  backupBytes: number
+  freeBytes: number
+  issue?: string
+}
+type Preview = {
+  from: string
+  to: string
+  files: number
+  bytes: number
+  affected: number
+  freeBytes: number
+  token: string
+}
+type Selection = { scope: Scope; reset: boolean; from: string; name?: string }
+
+const fields = {
+  root: { label: '全局数据目录', reset: '恢复默认数据目录', Icon: HardDrive },
+  cache: { label: '缓存目录', reset: '恢复默认缓存目录', Icon: Database },
+  backup: { label: '备份目录', reset: '恢复默认备份目录', Icon: Archive },
+  library: { label: '本库目录', reset: '恢复本库跟随全局目录', Icon: Library },
+}
+
+function size(n: number) {
+  if (!Number.isFinite(n) || n < 0) return '未知'
+  const i = n ? Math.min(4, Math.floor(Math.log(n) / Math.log(1024))) : 0
+  return Number((n / 1024 ** i).toFixed(1)) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]
+}
+
+function Migration({
+  call,
+  pickDirectory,
+  libraryId,
+  selection,
+  revision,
+  close,
+  completed,
+  reload,
+}: Pick<Props, 'call' | 'pickDirectory' | 'libraryId'> & {
+  selection: Selection
+  revision?: string
+  close: () => void
+  completed: (warning?: string) => void
+  reload: () => void
+}) {
+  const { scope, from, name } = selection
+  const field = fields[scope]
+  const [path, setPath] = useState('')
+  const [plan, setPlan] = useState<Preview>()
+  const [reset, setReset] = useState(selection.reset)
+  const [error, fail] = useState('')
+  const [stage, setStage] = useState<'pick' | 'preview' | 'move'>()
+  const busy = useRef(false)
+  const restoreStarted = useRef(false)
+  const target = scope === 'library' ? { libraryId } : {}
+
+  async function run(action: 'pick' | 'preview' | 'move') {
+    if (busy.current) return
+    busy.current = true
+    setStage(action)
+    fail('')
+    try {
+      if (action === 'pick') {
+        const chosen = await pickDirectory()
+        if (chosen) setPath(chosen)
+        return
+      }
+      if (action === 'preview') {
+        if (!revision) throw new Error('请刷新存储统计后重试。')
+        if (!reset && !/^(?:\/|[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(path))
+          throw new Error('请填写完整的绝对目录，或使用文件夹按钮选择目录。')
+        const result: Preview = await call('storage.preview', {
+          scope,
+          ...target,
+          path: reset ? '' : path,
+          revision,
+        })
+        if (!result.token) throw new Error('未能生成迁移预览。')
+        setPlan(result)
+        return
+      }
+      if (!plan) return
+      const result = await call('storage.move', { token: plan.token, confirmed: true, ...target })
+      if (!result?.ok) throw new Error('迁移未完成，请刷新后核对目录。')
+      completed(result.warning)
+    } catch (e) {
+      const message = e instanceof Error ? e.message : '操作失败，请重试。'
+      fail(action === 'pick' ? message + ' 也可以手动填写目录。' : message)
+      if (action === 'move' || action === 'preview') {
+        setPlan(undefined)
+        reload()
+      }
+    } finally {
+      busy.current = false
+      setStage(undefined)
+    }
+  }
+  useEffect(() => {
+    if (selection.reset && !restoreStarted.current) {
+      restoreStarted.current = true
+      void run('preview')
+    }
+  }, [])
+  function back() {
+    if (busy.current) return
+    setPlan(undefined)
+    setReset(false)
+    fail('')
+  }
+  const title = reset ? field.reset : '更改' + field.label
+  return (
+    <Modal
+      title={plan ? '确认迁移' : title}
+      className="k-move"
+      close={() => {
+        if (!busy.current) close()
+      }}
+      description={
+        scope === 'library'
+          ? '仅迁移「' + name + '」的库文件。共享数据库仍在全局数据目录。'
+          : scope === 'root'
+            ? '迁移共享数据库和所有跟随全局的目录，独立设置的目录保持原位。'
+            : scope === 'backup'
+              ? '迁移此配置下所有知识库的备份文件。'
+              : '迁移此配置下所有知识库的缓存文件。'
+      }
+    >
+      <div className="k-move-paths">
+        <span>当前位置</span>
+        <code>{plan?.from || from}</code>
+        {plan && (
+          <>
+            <span>目标目录</span>
+            <code>{plan.to}</code>
+          </>
+        )}
+      </div>
+      {plan ? (
+        <>
+          <div className="k-move-stats">
+            <span>
+              文件 <strong>{plan.files.toLocaleString('zh-CN')} 个</strong>
+            </span>
+            <span>
+              迁移大小 <strong>{size(plan.bytes)}</strong>
+            </span>
+            <span>
+              涉及 <strong>{plan.affected} 个库</strong>
+            </span>
+            <span>
+              目标可用 <strong>{size(plan.freeBytes)}</strong>
+            </span>
+          </div>
+          {plan.freeBytes >= 0 && plan.bytes > plan.freeBytes && (
+            <p className="k-danger" role="alert">
+              目标磁盘的可用空间可能不足。
+            </p>
+          )}
+          <p className="k-hint">迁移成功后，文件将从原位置移出。请保持 DSH 运行，等待迁移完成。</p>
+        </>
+      ) : reset ? (
+        <p className="k-hint">
+          {stage === 'preview' ? '正在核对默认目录和可用空间…' : '恢复前请先核对目标目录。'}
+        </p>
+      ) : (
+        <div>
+          <label htmlFor="k-move-path">目标目录</label>
+          <div className="k-inline">
+            <Input
+              id="k-move-path"
+              aria-label="目标目录"
+              autoFocus
+              value={path}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="输入绝对路径，或选择文件夹"
+              readOnly={!!stage}
+              onChange={(e) => {
+                setPath(e.target.value)
+                fail('')
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  void run('preview')
+                }
+              }}
+            />
+            <Btn className="icon" tip="选择目标目录" disabled={!!stage} onClick={() => void run('pick')}>
+              <FolderOpen />
+            </Btn>
+          </div>
+          <p className="k-hint">
+            请选择空目录，或在已有父目录下填写新目录。不能使用符号链接、知识源目录或与其他存储目录相互嵌套。
+          </p>
+        </div>
+      )}
+      {error && (
+        <p className="k-danger" role="alert">
+          {error}
+        </p>
+      )}
+      <footer>
+        <Btn tip={plan ? '返回修改' : '取消迁移'} onClick={plan ? back : close} disabled={!!stage}>
+          {plan ? '返回修改' : '取消'}
+        </Btn>
+        {plan ? (
+          <Btn
+            key="confirm"
+            className="primary"
+            tip="确认迁移"
+            disabled={!!stage}
+            onClick={() => void run('move')}
+          >
+            {stage === 'move' ? '迁移中…' : '确认迁移'}
+          </Btn>
+        ) : (
+          <Btn
+            key="preview"
+            className="primary"
+            tip="预览迁移"
+            disabled={!!stage || !revision}
+            onClick={() => void run('preview')}
+          >
+            {stage === 'preview' ? '正在核对…' : '预览迁移'}
+          </Btn>
+        )}
+      </footer>
+    </Modal>
+  )
+}
+
+function LibraryUsage({ libraries }: { libraries: Usage[] }) {
+  const [expanded, toggle] = useState(false)
+  const [page, setPage] = useState(0)
+  const total = Math.ceil(libraries.length / 10)
+  const current = Math.max(0, Math.min(page, total - 1))
+  if (!libraries.length) return null
+  return (
+    <div className="k-usage">
+      <Btn
+        tip={expanded ? '收起各库空间占用' : '查看各库空间占用'}
+        aria-expanded={expanded}
+        onClick={() => toggle(!expanded)}
+      >
+        <ChevronDown />
+        各库空间占用 <span className="k-hint">{libraries.length}</span>
+      </Btn>
+      {expanded && (
+        <>
+          {libraries.slice(current * 10, current * 10 + 10).map((item) => (
+            <div key={item.id} className="k-usage-line">
+              <span>{item.name}</span>
+              <span className={item.offline ? 'k-danger' : 'k-hint'}>
+                {item.offline ? '目录离线' : item.custom ? '独立目录' : '跟随全局'}
+              </span>
+              <span>{item.offline ? '—' : size(item.bytes)}</span>
+              <code>{item.path}</code>
+            </div>
+          ))}
+          {total > 1 && (
+            <div className="k-pager">
+              <Btn
+                className="icon"
+                tip="查看上一页空间占用"
+                disabled={!current}
+                onClick={() => setPage(current - 1)}
+              >
+                <ChevronLeft />
+              </Btn>
+              <span>
+                {current + 1} / {total}
+              </span>
+              <Btn
+                className="icon"
+                tip="查看下一页空间占用"
+                disabled={current + 1 >= total}
+                onClick={() => setPage(current + 1)}
+              >
+                <ChevronRight />
+              </Btn>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+export function Storage(props: Props) {
+  const { call, epoch, libraryId, notify, refresh } = props
+  const [selection, select] = useState<Selection>()
+  const [warning, warn] = useState('')
+  const [attempt, increment] = useState(0)
+  const reload = () => increment((x) => x + 1)
+  const { value, error } = useData(call, 'storage.status', libraryId ? { libraryId } : {}, epoch + attempt)
+  const status = value as Status | undefined
+  const current = status?.libraries.find((l) => l.id === libraryId)
+
+  function directory(scope: Scope, path: string, bytes: number, custom: boolean, offline = false) {
+    const field = fields[scope]
+    const open = (reset: boolean) =>
+      select({ scope, reset, from: path, name: scope === 'library' ? current?.name : undefined })
+    return (
+      <div className="k-storage-line" data-storage-scope={scope}>
+        <field.Icon aria-hidden />
+        <div>
+          <div className="k-storage-label">
+            <strong>{field.label}</strong>
+            <span className="k-hint">{custom ? '独立目录' : scope === 'root' ? '默认目录' : '跟随全局'}</span>
+            {offline ? (
+              <span className="k-danger">目录离线</span>
+            ) : (
+              <span>
+                {scope === 'root' ? '共享数据 ' : ''}
+                {size(bytes)}
+              </span>
+            )}
+          </div>
+          <code>{path}</code>
+        </div>
+        <div className="k-inline">
+          {custom && (
+            <Btn tip={field.reset} className="icon" disabled={offline} onClick={() => open(true)}>
+              <RotateCcw />
+            </Btn>
+          )}
+          <Btn tip={'更改' + field.label} disabled={offline} onClick={() => open(false)}>
+            更改
+          </Btn>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="k-storage">
+      <div className="k-storage-total">
+        <div>
+          <span>已用空间</span>
+          <strong>{status ? size(status.total) : '—'}</strong>
+          {status && <span className="k-hint">全局目录所在磁盘可用 {size(status.freeBytes)}</span>}
+        </div>
+        <Btn tip="刷新存储统计" className="icon" onClick={reload}>
+          <RefreshCw />
+        </Btn>
+      </div>
+      {error && (
+        <p className="k-danger" role="alert">
+          {error}
+        </p>
+      )}
+      {!status && !error && (
+        <p className="k-hint" role="status">
+          正在统计文件大小…
+        </p>
+      )}
+      {warning && !status?.issue?.includes(warning) && (
+        <p className="k-danger" role="alert">
+          {warning}
+        </p>
+      )}
+      {status && (
+        <>
+          {status.issue && (
+            <p role="alert" className="k-danger">
+              {status.issue}
+            </p>
+          )}
+          <section>
+            <h3>全局存储</h3>
+            {directory('root', status.root, status.sharedBytes, !!status.custom.root)}
+            {directory('cache', status.cache, status.cacheBytes, !!status.custom.cache)}
+            {directory('backup', status.backup, status.backupBytes, !!status.custom.backup)}
+            <p className="k-hint">全局数据目录存放共享 SQLite 数据库。新库、缓存和备份默认跟随它迁移。</p>
+          </section>
+          {current && (
+            <section>
+              <h3>当前库 · {current.name}</h3>
+              {directory('library', current.path, current.bytes, current.custom, current.offline)}
+              {current.offline ? (
+                <p role="alert" className="k-danger">
+                  请重新连接原磁盘。此库暂时离线，其他在线库仍可使用。
+                </p>
+              ) : (
+                <p className="k-hint">库目录存放 Markdown、提取文本、托管原件及本地全文索引。</p>
+              )}
+            </section>
+          )}
+          <LibraryUsage libraries={status.libraries} />
+          <p className="k-hint">
+            请等待运行中的任务结束后再迁移。外部 XERJ 索引由对应服务管理，不计入本地占用。
+          </p>
+          {status.home !== status.root && (
+            <p className="k-hint">
+              配置、连接文件和锁仍保留在默认目录 <code>{status.home}</code>
+            </p>
+          )}
+        </>
+      )}
+      {selection && (
+        <Migration
+          {...props}
+          selection={selection}
+          revision={status?.revision}
+          close={() => select(undefined)}
+          reload={reload}
+          completed={(message) => {
+            select(undefined)
+            warn(message || '')
+            refresh()
+            notify(message || '存储目录已更新')
+          }}
+        />
+      )}
+    </div>
+  )
+}

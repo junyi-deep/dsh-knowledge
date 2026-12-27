@@ -6,17 +6,15 @@ import { type Row, hash, uid, required, fail } from './store.ts'
 import type { Catalog } from './catalog.ts'
 import { fileURLToPath } from 'node:url'
 
-export function connections(c: Catalog) {
+export function connections(c: Catalog, home = c.s.dir) {
   const s = c.s
-  const root = join(s.dir, 'clients')
+  const root = join(home, 'clients')
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const address =
-    process.platform === 'win32'
-      ? '\\\\.\\pipe\\dsh-kb-' + hash(s.dir).slice(0, 24)
-      : join(root, 'agent.sock')
+    process.platform === 'win32' ? '\\\\.\\pipe\\dsh-kb-' + hash(home).slice(0, 24) : join(root, 'agent.sock')
   let endpoint = address
   if (process.platform !== 'win32' && Buffer.byteLength(address) > 98) {
-    const dir = join('/tmp', 'dsh-kb-' + hash(s.dir).slice(0, 32))
+    const dir = join('/tmp', 'dsh-kb-' + hash(home).slice(0, 32))
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const st = lstatSync(dir)
     if (!st.isDirectory() || st.uid !== process.getuid?.() || st.mode & 0o077)

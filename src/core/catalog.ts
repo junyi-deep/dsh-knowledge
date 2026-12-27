@@ -68,14 +68,7 @@ export class Catalog {
       )
       if (!s.one('SELECT 1 FROM kb_versions WHERE libraryId=? AND id=? AND revision=?', l, id, revision)) {
         s.putVersion(l, id, revision, 'doc', title, item.text, item)
-      } else
-        s.textIndex(
-          l,
-          id,
-          title,
-          status === 'available' ? s.version(l, id, revision).text : '',
-          status !== 'available',
-        )
+      } else s.index.enqueue(l, id)
       if (item.tags) s.setTags(l, id, item.tags, 'upstream')
       if (!same || status !== 'available') {
         s.run(
@@ -109,6 +102,7 @@ export class Catalog {
       const id = uid(),
         name = required(i.name, 64)
       s.run('INSERT INTO kb_libraries(id,name,created) VALUES(?,?,?)', id, name, Date.now())
+      s.run('INSERT INTO kb_locations VALUES(?,?)', id, s.paths.library(id))
       s.touch(id, op, id)
       return s.lib(id)
     }
@@ -387,6 +381,13 @@ export class Catalog {
     return { id }
   }
   browse(i: Row) {
+    if (typeof i.query === 'string' && i.query.trim()) {
+      this.s.lib(i.libraryId)
+      return this.s.index.read(i.libraryId, (table, fts) => this.selectRows(i, table, fts))
+    }
+    return this.selectRows(i, '', false)
+  }
+  private selectRows(i: Row, table: string, fts: boolean) {
     const s = this.s,
       l = i.libraryId,
       lib = s.lib(l)
@@ -445,12 +446,12 @@ export class Catalog {
       args.push(JSON.stringify(i.ids))
     }
     for (const term of filter.query.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12)) {
-      const full = s.fts && Array.from(term).length >= 3
+      const full = fts && Array.from(term).length >= 3
       const search = full ? 'kb_fts MATCH ?' : '(instr(lower(body),?) OR instr(lower(title),?))'
       where.push(
-        `(p.id IN(SELECT id FROM ${s.searchTable()} WHERE libraryId=? AND ${search}) OR p.id IN(SELECT item FROM kb_marks m JOIN kb_tags t ON t.id=m.tag WHERE m.libraryId=? AND (instr(lower(t.label),?) OR t.id IN(SELECT tag FROM kb_alias WHERE libraryId=? AND instr(lower(label),?)))))`,
+        `(p.id IN(SELECT id FROM ${table} WHERE ${search}) OR p.id IN(SELECT item FROM kb_marks m JOIN kb_tags t ON t.id=m.tag WHERE m.libraryId=? AND (instr(lower(t.label),?) OR t.id IN(SELECT tag FROM kb_alias WHERE libraryId=? AND instr(lower(label),?)))))`,
       )
-      args.push(l, ...(full ? ['"' + term.replaceAll('"', '""') + '"'] : [term, term]), l, term, l, term)
+      args.push(...(full ? ['"' + term.replaceAll('"', '""') + '"'] : [term, term]), l, term, l, term)
     }
     if (pg.after) {
       where.push('(p.updated,p.id)<(?,?)')
@@ -774,19 +775,17 @@ export class Catalog {
     signal?.throwIfAborted()
     return {
       mode,
-      items: items
-        .slice(0, n)
-        .map((p) => ({
-          libraryId: l,
-          id: p.id,
-          pageId: p.id,
-          name: p.title,
-          revision: p.revision,
-          needsReview: !!p.review,
-          excerpt: p.summary,
-          tags: s.marks(l, p.id).map((m) => m.label),
-          sources: s.refs(l, p.id, p.revision).map((r) => r.doc),
-        })),
+      items: items.slice(0, n).map((p) => ({
+        libraryId: l,
+        id: p.id,
+        pageId: p.id,
+        name: p.title,
+        revision: p.revision,
+        needsReview: !!p.review,
+        excerpt: p.summary,
+        tags: s.marks(l, p.id).map((m) => m.label),
+        sources: s.refs(l, p.id, p.revision).map((r) => r.doc),
+      })),
     }
   }
   async agent(op: string, i: Row, actor: Actor, signal?: AbortSignal) {

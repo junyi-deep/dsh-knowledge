@@ -1,3 +1,5 @@
+import { LocalIndex } from './local-index.ts'
+import { Paths, check } from './paths.ts'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import {
@@ -72,35 +74,88 @@ CREATE TABLE IF NOT EXISTS kb_clients(id TEXT PRIMARY KEY,libraryId TEXT,name TE
 CREATE TABLE IF NOT EXISTS kb_log(id INTEGER PRIMARY KEY,libraryId TEXT,event TEXT,subject TEXT,ts INTEGER);
 CREATE INDEX IF NOT EXISTS kb_events ON kb_log(libraryId,id DESC);
 CREATE TABLE IF NOT EXISTS kb_replay(id TEXT PRIMARY KEY,digest TEXT,result TEXT,ts INTEGER);
-PRAGMA user_version=1;
+CREATE TABLE IF NOT EXISTS kb_dirty(libraryId TEXT,id TEXT,PRIMARY KEY(libraryId,id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS kb_index_keys(libraryId TEXT PRIMARY KEY,token TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS kb_locations(libraryId TEXT PRIMARY KEY,folder TEXT NOT NULL);
+PRAGMA user_version=2;
 `
 
 export class Store {
   db: DatabaseSync
-  fts = false
-  constructor(public dir: string) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const file = join(dir, 'catalog.sqlite')
+  readonly index = new LocalIndex(this)
+  get dir() {
+    return this.paths.home
+  }
+  constructor(public paths: Paths) {
+    paths.require('root')
+    const file = paths.db
     this.db = new DatabaseSync(file)
-    chmodSync(file, 0o600)
-    this.db.exec(
-      'PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL',
-    )
-    if (this.one('pragma user_version')!.user_version > 1) fail('数据库版本更高，请更新插件。', 'SCHEMA')
-    this.tx(() => this.db.exec(schema))
     try {
+      chmodSync(file, 0o600)
       this.db.exec(
-        "CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(libraryId UNINDEXED,id UNINDEXED,title,body,tokenize='trigram')",
+        'PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL',
       )
-      this.fts = true
-    } catch {
-      this.db.exec(
-        'CREATE TABLE IF NOT EXISTS kb_terms(libraryId TEXT,id TEXT,title TEXT,body TEXT,PRIMARY KEY(libraryId,id))',
-      )
+      const old = this.one('pragma user_version')!.user_version
+      if (old > 2) fail('数据库版本更高，请更新插件。', 'SCHEMA')
+      this.tx(() => {
+        this.db.exec(schema)
+        if (old === 1) {
+          this.db.exec(
+            'INSERT OR IGNORE INTO kb_dirty SELECT libraryId,id FROM kb_items; DROP TABLE IF EXISTS kb_fts; DROP TABLE IF EXISTS kb_fts_rows; DROP TABLE IF EXISTS kb_terms;',
+          )
+        }
+        this.relocate()
+      })
+      for (const { libraryId } of this.all('SELECT DISTINCT libraryId FROM kb_dirty'))
+        this.index.schedule(libraryId)
+    } catch (e) {
+      this.db.close()
+      throw e
     }
   }
-  searchTable() {
-    return this.fts ? 'kb_fts' : 'kb_terms'
+  // Only plugin-owned copies ever move. Linked local originals keep their source paths.
+  relocate() {
+    for (const { id, folder } of this.all(
+      'SELECT id,folder FROM kb_libraries LEFT JOIN kb_locations ON id=libraryId',
+    )) {
+      const current = this.paths.library(id)
+      if (folder === current) continue
+      // v1 recorded the spelling supplied by DSH (e.g. /tmp rather than /private/tmp).
+      const candidates = folder
+        ? [folder]
+        : [this.paths.originalHome, this.paths.home].map((root) => join(root, 'libraries', id))
+      for (const previous of new Set(candidates)) {
+        if (previous === current) continue
+        const before = join(previous, 'raw', 'originals') + sep,
+          after = join(current, 'raw', 'originals') + sep
+        for (const table of ['kb_items', 'kb_versions', 'sync_docs']) {
+          const owner =
+            table === 'sync_docs'
+              ? 'sourceId IN (SELECT id FROM sync_sources WHERE libraryId=?)'
+              : 'libraryId=?'
+          this.run(
+            'UPDATE ' +
+              table +
+              ' SET path=?||substr(path,length(?)+1) WHERE ' +
+              owner +
+              ' AND substr(path,1,length(?))=?',
+            after,
+            before,
+            id,
+            before,
+            before,
+          )
+        }
+      }
+      this.run('INSERT OR REPLACE INTO kb_locations VALUES(?,?)', id, current)
+    }
+  }
+  close() {
+    this.index.stop()
+    this.db.close()
+  }
+  read(file: string) {
+    return readFileSync(this.paths.file(file), 'utf8')
   }
   one(sql: string, ...args: SQLInputValue[]): Row | undefined {
     return this.db.prepare(sql).get(...args)
@@ -141,9 +196,9 @@ export class Store {
   }
   write(l: string, id: string, revision: string, kind: string, body: string) {
     const sub = join('libraries', l, kind === 'doc' ? 'excerpts' : 'wiki', hash(id))
-    mkdirSync(safeFile(this.dir, sub), { recursive: true, mode: 0o700 })
+    mkdirSync(this.paths.file(sub), { recursive: true, mode: 0o700 })
     const file = join(sub, hash(revision + '\n' + body) + '.md')
-    const path = safeFile(this.dir, file)
+    const path = this.paths.file(file)
     if (!existsSync(path)) {
       const tmp = path + '.' + uid()
       writeFileSync(tmp, body, { mode: 0o600, flag: 'wx', flush: true })
@@ -158,7 +213,7 @@ export class Store {
     return {
       ...v,
       segments: parse(v.segments, [] as Row[]),
-      text: readFileSync(safeFile(this.dir, v.file), 'utf8'),
+      text: this.read(v.file),
     }
   }
   putVersion(
@@ -184,28 +239,7 @@ export class Store {
       title,
       info.path || '',
     )
-    this.textIndex(l, id, title, body)
-  }
-  textIndex(l: string, id: string, title: string, body: string, remove = false) {
-    const table = this.searchTable()
-    if (this.fts) {
-      this.run(
-        'CREATE TABLE IF NOT EXISTS kb_fts_rows(libraryId TEXT,id TEXT,r INTEGER,PRIMARY KEY(libraryId,id))',
-      )
-      const old = this.one('SELECT r FROM kb_fts_rows WHERE libraryId=? AND id=?', l, id)
-      if (old) this.run('DELETE FROM kb_fts WHERE rowid=?', old.r)
-      if (!remove) {
-        const { lastInsertRowid } = this.run(
-          'INSERT INTO kb_fts(libraryId,id,title,body) VALUES(?,?,?,?)',
-          l,
-          id,
-          title,
-          body,
-        )
-        this.run('INSERT OR REPLACE INTO kb_fts_rows VALUES(?,?,?)', l, id, lastInsertRowid)
-      } else this.run('DELETE FROM kb_fts_rows WHERE libraryId=? AND id=?', l, id)
-    } else if (remove) this.run('DELETE FROM ' + table + ' WHERE libraryId=? AND id=?', l, id)
-    else this.run('INSERT OR REPLACE INTO ' + table + ' VALUES(?,?,?,?)', l, id, title, body)
+    this.index.enqueue(l, id)
   }
   cursor(input: Row, scope: string, revision: number) {
     const { cursor, requestId, signal, ...query } = input
@@ -311,7 +345,7 @@ export class Store {
   }
   backup() {
     const id = uid(),
-      dir = join(this.dir, 'backups', id)
+      dir = join(this.paths.require('backup'), id)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const target = join(dir, 'catalog.sqlite')
     this.run('VACUUM INTO ?', target)
@@ -323,7 +357,9 @@ export class Store {
         const name = String(file),
           output = safeFile(dir, name)
         mkdirSync(join(output, '..'), { recursive: true, mode: 0o700 })
-        copyFileSync(safeFile(this.dir, name), output)
+        const source = this.paths.file(name)
+        copyFileSync(source, output)
+        check(hashData(source) === hashData(output), '备份副本无法通过校验')
         files.push({ file: name, digest: hashData(output) })
       }
       writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id, ts: Date.now(), files }), {

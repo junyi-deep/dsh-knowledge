@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import {
   mkdtempSync,
   rmSync,
@@ -9,6 +11,8 @@ import {
   renameSync,
   cpSync,
   symlinkSync,
+  existsSync,
+  readdirSync,
 } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
@@ -358,6 +362,187 @@ async function git() {
   console.log('Git：独立远端、子目录、重命名、删除、故障隔离和历史改写通过')
 }
 
+async function storagePaths() {
+  await sync.close()
+  const base = join(root, '同步存储测试')
+  const cacheDir = join(base, '共享缓存')
+  const primary = join(base, '个人库')
+  const secondary = join(base, '其他库')
+  const backups = join(base, '备份')
+  const control = join(base, '控制')
+  const alias = join(root, '别名')
+  const oldStage = join(dir, 'staging', 'sync')
+  const stage = join(cacheDir, 'staging', 'sync')
+  const oldFile = join(oldStage, 'legacy.txt')
+  for (const path of [cacheDir, primary, secondary, backups, control, oldStage, stage]) {
+    mkdirSync(path, { recursive: true })
+    writeFileSync(join(path, 'private.md'), '不可导入')
+  }
+  symlinkSync(base, alias)
+  writeFileSync(oldFile, '旧位置')
+  writeFileSync(join(base, '新资料.md'), '独立存储的原件')
+  if (process.platform === 'darwin') cpSync(join(folder, '文章.docx'), join(base, '文档.docx'))
+  let offline = false
+  const owner = join(cacheDir, '.dsh-knowledge-owner')
+  writeFileSync(owner, 'different disk')
+  let swapBeforeCommit = false
+  let foreignFile
+  const host = {
+    ...environment,
+    cacheDir,
+    checkedCache: () => {
+      if (swapBeforeCommit && existsSync(stage) && readdirSync(stage).length) {
+        swapBeforeCommit = false
+        const runId = readdirSync(stage)[0]
+        renameSync(cacheDir, join(root, '离线原缓存'))
+        mkdirSync(join(stage, runId), { recursive: true })
+        writeFileSync(owner, 'different disk')
+        foreignFile = join(stage, runId, '保留.txt')
+        writeFileSync(foreignFile, '其他设备')
+      }
+      if (readFileSync(owner, 'utf8') !== 'mine') throw new Error('wrong owner')
+      return cacheDir
+    },
+    libraryDir: (id) => {
+      if (offline) throw new Error('unavailable ' + primary)
+      return id === 'a' ? primary : secondary
+    },
+    privateDirs: () => [control, secondary, join(alias, '备份'), join(base, '尚未创建', '子目录')],
+  }
+  // Do not follow the path alone if a different external disk is now mounted.
+  sync = createSync(host)
+  sync.start()
+  await waitFor(() => !sync.busy())
+  assert.equal(readFileSync(join(stage, 'private.md'), 'utf8'), '不可导入')
+  await assert.rejects(
+    q('source.preview', { config: { name: '缓存离线', kind: 'local', location: base } }),
+    /缓存目录/,
+  )
+  await sync.close()
+  writeFileSync(owner, 'mine')
+  // The root is legitimate, but an intermediate symlink must not redirect cleanup.
+  const redirected = join(root, '其他暂存')
+  const staging = join(cacheDir, 'staging')
+  renameSync(staging, redirected)
+  symlinkSync(redirected, staging)
+  sync = createSync(host)
+  sync.start()
+  await waitFor(() => !sync.busy())
+  assert.equal(readFileSync(join(redirected, 'sync', 'private.md'), 'utf8'), '不可导入')
+  await sync.close()
+  rmSync(staging)
+  renameSync(redirected, staging)
+  sync = createSync(host)
+  sync.start()
+  assert(sync.busy())
+  await waitFor(() => !sync.busy())
+  assert(!existsSync(stage))
+  assert.equal(readFileSync(oldFile, 'utf8'), '旧位置')
+  for (const path of [
+    dir,
+    cacheDir,
+    primary,
+    secondary,
+    backups,
+    control,
+    join(alias, '其他库', 'private.md'),
+  ]) {
+    await assert.rejects(
+      q('source.preview', { config: { name: '私有', kind: 'local', location: path } }),
+      /不能导入/,
+    )
+  }
+  await assert.rejects(
+    q('source.preview', { config: { name: '备份仓库', kind: 'git', location: backups } }),
+    /不能导入/,
+  )
+  await assert.rejects(
+    q('source.preview', {
+      config: { name: '内部脚本', kind: 'wiki', location: join(primary, 'private.md') },
+    }),
+    /不能导入/,
+  )
+  const checking = q('source.preview', {
+    config: { name: '上层目录', kind: 'local', location: base, keep: true },
+  })
+  assert(sync.busy())
+  const preview = await checking
+  assert(!sync.busy())
+  assert.equal(preview.count, process.platform === 'darwin' ? 2 : 1)
+  assert.equal(preview.skipped, 5)
+  const { id } = await q('source.save', { token: preview.token })
+  // Force only the publication syscall to behave as if cache and library were
+  // on different volumes. The fallback still copies and verifies real files.
+  const link = fsPromises.link
+  let crossings = 0
+  try {
+    fsPromises.link = async (from, to) => {
+      assert(from.startsWith(stage + '/'))
+      assert(to.startsWith(join(primary, 'raw', 'originals') + '/'))
+      crossings++
+      throw Object.assign(new Error('different volumes'), { code: 'EXDEV' })
+    }
+    syncBuiltinESMExports()
+    const pending = await q('run.start', { sourceId: id })
+    assert(sync.busy())
+    await finished(pending.id)
+  } finally {
+    fsPromises.link = link
+    syncBuiltinESMExports()
+  }
+  assert.equal(crossings, preview.count)
+  await waitFor(() => !sync.busy())
+  assert.deepEqual(readdirSync(stage), [])
+  assert.equal(readFileSync(doc(id, '新资料.md').path, 'utf8'), '独立存储的原件')
+  if (process.platform === 'darwin') assert.match(body(doc(id, '文档.docx').id).text, /转换测试文本/)
+  assert.equal(one('SELECT count(*) AS n FROM sync_docs WHERE sourceId=?', id).n, preview.count)
+  const prior = doc(id, '新资料.md').revision
+  writeFileSync(join(base, '新资料.md'), '第二版')
+  swapBeforeCommit = true
+  assert.match((await run(id, 'failed')).message, /缓存目录/)
+  await waitFor(() => !sync.busy())
+  assert.equal(doc(id, '新资料.md').revision, prior)
+  assert.equal(readFileSync(foreignFile, 'utf8'), '其他设备')
+  assert.match((await run(id, 'failed')).message, /缓存目录/)
+  renameSync(cacheDir, join(root, '外部设备'))
+  renameSync(join(root, '离线原缓存'), cacheDir)
+  await run(id)
+  assert.notEqual(doc(id, '新资料.md').revision, prior)
+  console.log('缓存：启动时拒绝错误磁盘与符号链接，提交前换盘保留异盘文件和旧版本，重连成功')
+  const gitId = await source({
+    name: '新 Git 缓存',
+    kind: 'git',
+    location: join(root, 'origin.git'),
+    subdir: 'docs',
+  })
+  assert.deepEqual(readdirSync(join(cacheDir, 'repos')), [])
+  await run(gitId)
+  assert.deepEqual(readdirSync(join(cacheDir, 'repos')), [gitId + '.git'])
+  assert(!existsSync(join(dir, 'repos', gitId + '.git')))
+  assert(doc(gitId, 'docs/b.md').path.startsWith(primary + '/'))
+  const config = { name: '移动设备 Wiki', kind: 'wiki', location: join(root, 'fetch.mjs') }
+  const wikiId = await source(config)
+  service.once('request', () => {
+    offline = true
+  })
+  assert.match((await run(wikiId, 'failed')).message, /存储设备/)
+  assert.equal(cursor(wikiId), null)
+  assert(!doc(wikiId, 'stable'))
+  await assert.rejects(
+    q('source.preview', { config: { name: '离线', kind: 'local', location: base } }),
+    /存储设备/,
+  )
+  offline = false
+  await run(wikiId)
+  assert.equal(cursor(wikiId), '3')
+  assert(doc(wikiId, 'stable').path.startsWith(primary + '/'))
+  assert.equal(readFileSync(oldFile, 'utf8'), '旧位置')
+  await sync.close()
+  sync = createSync(environment)
+  sync.start()
+  console.log('存储：独立库和缓存、跨盘复制、保护路径及别名、迁移拦截、掉线回滚和重连通过')
+}
+
 async function plans(id) {
   const zone = 'America/New_York'
   const next = (cron, t) =>
@@ -648,6 +833,7 @@ try {
   const id = await files()
   await wiki()
   await git()
+  await storagePaths()
   await plans(id)
   await scale(id)
   if (process.argv.includes('--ui')) await interfaceCheck()

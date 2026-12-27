@@ -1,8 +1,9 @@
 import { constants } from 'node:fs'
-import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
+import { lstat, open, readdir, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, matchesGlob, relative, sep } from 'node:path'
 import { digest, type Config, type RecordData, type FetchContext, type Snapshot } from './types.ts'
 import { ensure, execute, SyncFailure } from './process.ts'
+import { externalPath, isPrivate } from './storage.ts'
 
 const supported = ['md', 'mdx', 'markdown', 'txt', 'doc', 'docx', 'pdf', 'html', 'htm', 'rst', 'csv']
 const sensitive =
@@ -27,12 +28,11 @@ export function accepts(c: Config, key: string) {
   return (!c.include || match(c.include)) && !match(c.exclude)
 }
 
-export async function checkedLocal(root: string, dir: string) {
+export async function checkedLocal(root: string, privateRoots: Set<string>) {
   ensure(isAbsolute(root), '请选择绝对路径')
+  const canonical = await externalPath(privateRoots, root)
   const info = await lstat(root)
   ensure(info.isFile() || info.isDirectory(), '请选择普通文件或真实目录')
-  const canonical = await realpath(root)
-  ensure(!inside(await realpath(dir), canonical), '不能导入插件数据目录')
   return { canonical, isFile: info.isFile() }
 }
 
@@ -57,18 +57,17 @@ export async function readStable(file: string, max: number, signal: AbortSignal)
   }
 }
 
-export async function scan({ dir, signal, source, preview }: FetchContext): Promise<Snapshot> {
+export async function scan({ privateRoots, signal, source, preview }: FetchContext): Promise<Snapshot> {
   const c = source.config
-  const { canonical, isFile } = await checkedLocal(c.location, dir)
+  const { canonical, isFile } = await checkedLocal(c.location, privateRoots)
   ensure(canonical === source.proof, '目录实际位置已变化，请重新确认来源')
   const root = await stat(canonical, { bigint: true })
-  const privateRoot = await realpath(dir)
   const rows: RecordData[] = []
   let skipped = 0
   const visit = async (file: string) => {
     signal.throwIfAborted()
     const key = isFile ? basename(file) : relativeName(canonical, file)
-    if (key && (sensitive.test(basename(file)) || inside(privateRoot, file))) {
+    if (key && (sensitive.test(basename(file)) || isPrivate(privateRoots, file))) {
       skipped++
       return
     }
@@ -90,7 +89,7 @@ export async function scan({ dir, signal, source, preview }: FetchContext): Prom
       skipped++
       return
     }
-    ensure(inside(canonical, await realpath(file)), '发现越界文件，已停止读取')
+    ensure(inside(canonical, await externalPath(privateRoots, file)), '发现越界文件，已停止读取')
     const { identity, hash } = preview
       ? { identity: '', hash: '' }
       : await readStable(file, c.maxMB * 1024 * 1024, signal)
@@ -146,7 +145,7 @@ export async function extract(file: RecordData, bytes: Buffer, dir: string, sign
     const data = await execute(
       '/usr/bin/textutil',
       ['-convert', 'txt', '-format', file.format, '-noload', '-encoding', 'UTF-8', '-stdin', '-stdout'],
-      { cwd: dir, signal, input: bytes, label: 'Word 正文提取', timeout: 30000 },
+      { cwd: dir, env: { TMPDIR: dir }, signal, input: bytes, label: 'Word 正文提取', timeout: 30000 },
     )
     text = data.toString('utf8').trim()
     segments = text

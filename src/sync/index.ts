@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
 import { rm } from 'node:fs/promises'
 import { z } from 'zod'
 import { SyncStore, type Row, type View } from './store.ts'
@@ -9,6 +8,7 @@ import { configuration, digest, type Environment, type Source, type Snapshot } f
 import { checkedLocal, scan } from './files.ts'
 import { checkGit, pullGit, pullWiki, wikiProof } from './remote.ts'
 import { timing, upcoming } from './time.ts'
+import { storage } from './storage.ts'
 import type { Mapping } from './collect.ts'
 
 const label = z.string().trim().min(1).max(100)
@@ -32,7 +32,7 @@ export function createSync(env: Environment) {
   const db = new SyncStore(env.db)
   const runner = new Runner(env, db)
   const tickets = new Map<string, { expires: number; libraryId: string; data: Row; action: string }>()
-  const requests = new Set<AbortController>()
+  const requests = new Map<AbortController, Promise<void>>()
   let closed = false
   function issue(l: string, action: string, data: Row) {
     for (const [key, value] of tickets) if (Date.now() > value.expires) tickets.delete(key)
@@ -84,15 +84,16 @@ export function createSync(env: Environment) {
       proof: '',
       lease: 0,
     }
-    const ctx = { signal, dir: env.dir, source, preview: true }
+    const ctx = { signal, ...(await storage(env, l)), source, preview: true }
+    signal.throwIfAborted()
     let snapshot: Snapshot | undefined,
       scriptHash = ''
     if (config.kind === 'local') {
       ensure(!config.credential, '本地来源不需要凭据')
-      source.proof = (await checkedLocal(config.location, env.dir)).canonical
+      source.proof = (await checkedLocal(config.location, ctx.privateRoots)).canonical
       snapshot = await scan(ctx)
     } else if (config.kind === 'wiki') {
-      const check = await wikiProof(config, signal)
+      const check = await wikiProof(config, signal, ctx.privateRoots)
       source.proof = check.proof
       scriptHash = check.hash
     } else {
@@ -104,7 +105,7 @@ export function createSync(env: Environment) {
       try {
         snapshot = await pullGit({ ...ctx, credential, source: { ...source, id: temp, cursor: null } })
       } finally {
-        await rm(join(env.dir, 'repos', temp + '.git'), { recursive: true, force: true })
+        await rm(ctx.cachePath('repos', temp), { recursive: true, force: true })
       }
     }
     signal.throwIfAborted()
@@ -360,7 +361,13 @@ export function createSync(env: Environment) {
   async function call(op: string, x: Row, signal?: AbortSignal) {
     const controller = new AbortController()
     const abort = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
-    requests.add(controller)
+    let complete!: () => void
+    requests.set(
+      controller,
+      new Promise<void>((resolve) => {
+        complete = resolve
+      }),
+    )
     try {
       abort.throwIfAborted()
       ensure(!closed, '同步服务已退出')
@@ -410,7 +417,7 @@ export function createSync(env: Environment) {
             ? await env.resolveCredential(source.config.credential)
             : undefined
           ensure(!source.config.credential || credential, '请先配置 Wiki 凭据')
-          const data = await pullWiki({ source, credential, signal: abort, dir: env.dir })
+          const data = await pullWiki({ source, credential, signal: abort, ...(await storage(env, l)) })
           return { count: data.rows.length, examples: data.rows.slice(0, 5).map((r) => r.title) }
         }
         case 'source.get': {
@@ -448,18 +455,20 @@ export function createSync(env: Environment) {
       throw new SyncFailure(describeFailure(err))
     } finally {
       requests.delete(controller)
+      complete()
     }
   }
   return {
     call,
+    busy: () => requests.size > 0 || runner.busy(),
     start: () => {
       if (!closed) runner.start()
     },
     async close() {
       closed = true
       tickets.clear()
-      for (const request of requests) request.abort()
-      await runner.close()
+      for (const request of requests.keys()) request.abort()
+      await Promise.all([runner.close(), ...requests.values()])
     },
     removeLibrary(l: string) {
       db.tx(() => {

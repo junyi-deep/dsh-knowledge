@@ -12,10 +12,10 @@ import {
 import { join, dirname } from 'node:path'
 import { safeFile, hashData, required, fail, uid, type Store } from './store.ts'
 
-const marker = (dir: string) => join(dir, 'restore.json')
+import type { Paths } from './paths.ts'
 function manifest(dir: string, id: string, check = false) {
   if (!/^[0-9a-f-]{36}$/.test(required(id))) fail('备份编号无效')
-  const root = join(dir, 'backups', id)
+  const root = join(dir, id)
   const data = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'))
   if (data.id !== id || !Array.isArray(data.files) || data.files[0]?.file !== 'catalog.sqlite')
     fail('无效的备份目录')
@@ -31,8 +31,9 @@ function manifest(dir: string, id: string, check = false) {
   return { data, root }
 }
 export function backups(s: Store, op: string, i: Record<string, any>) {
-  const dir = s.dir,
-    folder = join(dir, 'backups')
+  const paths = s.paths,
+    dir = paths.require('backup'),
+    folder = dir
   if (op === 'backup.create') return s.backup()
   if (op === 'backup.list') {
     const items = existsSync(folder)
@@ -47,22 +48,23 @@ export function backups(s: Store, op: string, i: Record<string, any>) {
           })
           .sort((a, b) => b.ts - a.ts)
       : []
-    return { items: items.slice(0, 100), folder, pending: existsSync(marker(dir)) }
+    return { items: items.slice(0, 100), folder, pending: existsSync(paths.restoreFile) }
   }
   if (op === 'backup.cancel') {
-    if (existsSync(marker(dir))) unlinkSync(marker(dir))
+    if (existsSync(paths.restoreFile)) unlinkSync(paths.restoreFile)
     return { pending: false }
   }
   if (op !== 'backup.restore' || i.confirmed !== true) fail('请确认恢复所有库')
   manifest(dir, i.id, true)
-  writeFileSync(marker(dir), JSON.stringify({ id: i.id }), { mode: 0o600, flag: 'wx', flush: true })
+  writeFileSync(paths.restoreFile, JSON.stringify({ id: i.id }), { mode: 0o600, flag: 'wx', flush: true })
   return { pending: true }
 }
 // Exclusively held profile lock. Old data remains readable until the final rename.
-export function recover(dir: string) {
-  if (!existsSync(marker(dir))) return
-  const path = join(dir, 'catalog.sqlite')
-  const id = JSON.parse(readFileSync(marker(dir), 'utf8')).id
+export function recover(paths: Paths) {
+  if (!existsSync(paths.restoreFile)) return
+  const path = paths.db,
+    dir = paths.require('backup')
+  const id = JSON.parse(readFileSync(paths.restoreFile, 'utf8')).id
   const { data, root } = manifest(dir, id, true)
   const file = path + '.' + uid()
   copyFileSync(join(root, 'catalog.sqlite'), file)
@@ -70,7 +72,7 @@ export function recover(dir: string) {
   try {
     if (
       db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok' ||
-      db.prepare('pragma user_version').get()?.user_version !== 1
+      ![1, 2].includes(Number(db.prepare('pragma user_version').get()?.user_version))
     )
       fail('备份版本或完整性不符合要求')
     db.exec(`PRAGMA journal_mode=DELETE;
@@ -82,6 +84,9 @@ export function recover(dir: string) {
    UPDATE sync_schedules SET enabled=0,nextAt=NULL;
    UPDATE sync_runs SET status='canceled' WHERE status IN ('queued','running');
    COMMIT;`)
+    if (db.prepare('pragma user_version').get()?.user_version === 2) {
+      db.exec('DELETE FROM kb_index_keys; INSERT OR IGNORE INTO kb_dirty SELECT libraryId,id FROM kb_items')
+    }
     const files = new Set(data.files.map((entry: any) => entry.file))
     for (const version of db.prepare('SELECT file FROM kb_versions').iterate())
       if (!files.has(version.file)) fail('备份缺少知识文件')
@@ -89,7 +94,7 @@ export function recover(dir: string) {
     db.close()
   }
   for (const { file, digest } of data.files.slice(1)) {
-    const target = safeFile(dir, file)
+    const target = paths.file(file)
     if (existsSync(target) && hashData(target) === digest) continue
     mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
     const tmp = target + '.' + uid()
@@ -103,8 +108,8 @@ export function recover(dir: string) {
     } finally {
       old.close()
     }
-    copyFileSync(path, join(dir, 'pre-restore-' + uid() + '.sqlite'))
+    copyFileSync(path, join(paths.root, 'pre-restore-' + uid() + '.sqlite'))
   }
   renameSync(file, path)
-  unlinkSync(marker(dir))
+  unlinkSync(paths.restoreFile)
 }

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { ChevronDown, Copy, Download, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Btn, Input, Modal, Textarea } from '../ui'
+import { Storage } from './Storage'
 import {
   Choose,
   Save,
@@ -11,6 +12,8 @@ import {
   date,
   download,
   type Shared,
+  type PanelProps,
+  type Call,
   type Row,
 } from './common'
 
@@ -97,22 +100,66 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
     </>
   )
 }
-function Connections({ call, epoch, refresh, lib }: Shared) {
+function ClientConfig({ bin, file, notify }: { bin: string; file: string } & Pick<Shared, 'notify'>) {
+  const [target, setTarget] = useState('Claude Code')
+  const windows = /^(?:[a-z]:[\\/]|\\\\)/i.test(bin)
+  const shell = (value: string) => "'" + value.replaceAll("'", windows ? "''" : "'\\''") + "'"
+  const args = [bin, 'mcp', '--connection', file]
+  const toml = JSON.stringify(args).replaceAll('\u007f', '\\u007f')
+  const code =
+    target === 'Claude Code'
+      ? JSON.stringify({ mcpServers: { knowledge: { command: 'node', args } } }, null, 2)
+      : target === 'Codex'
+        ? '[mcp_servers.knowledge]\ncommand = "node"\nargs = ' + toml
+        : 'node ' + shell(bin) + ' search ' + shell('关键词') + ' --connection ' + shell(file)
+  return (
+    <section className="k-connection-code">
+      <div className="k-tabs">
+        {['Claude Code', 'Codex', 'CLI'].map((label) => (
+          <Btn
+            key={label}
+            tip={'查看' + label + '配置'}
+            aria-pressed={target === label}
+            onClick={() => setTarget(label)}
+          >
+            {label}
+          </Btn>
+        ))}
+      </div>
+      <p className="k-hint">
+        {target === 'Claude Code'
+          ? '将 knowledge 合并到 Claude Code 的 mcpServers。'
+          : target === 'Codex'
+            ? '在 Codex 的 config.toml 中添加下方配置。已有同名配置时请替换对应段落。'
+            : '在 ' + (windows ? 'PowerShell' : '终端') + ' 中运行，将“关键词”替换为查询内容。'}
+      </p>
+      <pre className="k-pre">{code}</pre>
+      <Save
+        className=""
+        tip={
+          target === 'Claude Code'
+            ? '复制 MCP 配置'
+            : target === 'Codex'
+              ? '复制 Codex 配置'
+              : '复制 CLI 命令'
+        }
+        run={async () => {
+          await navigator.clipboard.writeText(code)
+          notify(target === 'CLI' ? 'CLI 命令已复制' : target + ' 配置已复制')
+        }}
+      >
+        <Copy />
+        {target === 'CLI' ? '复制命令' : '复制配置'}
+      </Save>
+    </section>
+  )
+}
+
+function Connections({ call, epoch, refresh, lib, notify }: Shared) {
   const { value, error } = useData(call, 'connection.list', {}, epoch)
   const [create, show] = useState(false),
     [active, select] = useState('')
   const entry = value?.items.find((r: Row) => r.id === active)
-  const snippet = entry
-    ? JSON.stringify(
-        {
-          mcpServers: {
-            knowledge: { command: 'node', args: [value.bin, 'mcp', '--connection', entry.file] },
-          },
-        },
-        null,
-        2,
-      )
-    : ''
   return (
     <>
       <p className="k-hint">
@@ -155,23 +202,7 @@ function Connections({ call, epoch, refresh, lib }: Shared) {
           </Save>
         </div>
       ))}
-      {entry && (
-        <>
-          <h3>Claude Code · MCP 配置</h3>
-          <pre className="k-pre">{snippet}</pre>
-          <Save className="" tip="复制 MCP 配置" run={async () => navigator.clipboard.writeText(snippet)}>
-            <Copy />
-            复制配置
-          </Save>
-          <h3>CLI 查询</h3>
-          <pre className="k-pre">
-            {'node ' +
-              JSON.stringify(value.bin) +
-              ' search "关键词" --connection ' +
-              JSON.stringify(entry.file)}
-          </pre>
-        </>
-      )}
+      {entry && <ClientConfig bin={value.bin} file={entry.file} notify={notify} />}
       {create && (
         <NameDialog
           title="新建只读连接"
@@ -379,14 +410,16 @@ function Log({ call, epoch }: Shared) {
     </>
   )
 }
-export function Settings(props: Shared & { removed: () => void }) {
+export function Settings(
+  props: Shared & Pick<PanelProps, 'pickDirectory'> & { removed: () => void; storageCall: Call },
+) {
   const { lib, call, notify, refresh, removed } = props
   const [tab, set] = useState('常规'),
     [config, edit] = useState(lib),
     [del, show] = useState(false)
   return (
     <div className="k-settings scroll">
-      <Tabs names={['常规', 'XERJ', '备份与恢复', '操作记录']} tab={tab} set={set} />
+      <Tabs names={['常规', '存储管理', 'XERJ', '备份与恢复', '操作记录']} tab={tab} set={set} />
       {tab === '常规' ? (
         <>
           <label>
@@ -463,6 +496,15 @@ export function Settings(props: Shared & { removed: () => void }) {
             />
           )}
         </>
+      ) : tab === '存储管理' ? (
+        <Storage
+          call={props.storageCall}
+          libraryId={lib.id}
+          pickDirectory={props.pickDirectory}
+          epoch={props.epoch}
+          refresh={refresh}
+          notify={notify}
+        />
       ) : tab === 'XERJ' ? (
         <Engine {...props} />
       ) : tab === '备份与恢复' ? (

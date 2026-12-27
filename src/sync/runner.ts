@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
 import { scan } from './files.ts'
 import { compare, prepare, type Decision, type Diff, type Mapping } from './collect.ts'
 import { SyncStore, type Row } from './store.ts'
@@ -9,6 +7,7 @@ import { pullGit, pullWiki } from './remote.ts'
 import { upcoming, type Timing } from './time.ts'
 import { ensure, SyncFailure } from './process.ts'
 import type { Environment, RecordData, Source } from './types.ts'
+import { clearStage, libraryRoot, storage } from './storage.ts'
 
 const storageColumns = [
   'id',
@@ -50,7 +49,7 @@ export class Runner {
   private running = false
   private lastLibrary = ''
   private lastCleanup = 0
-  private starting = Promise.resolve()
+  private starting?: Promise<void>
   constructor(env: Environment, store: SyncStore) {
     this.env = env
     this.db = store
@@ -78,9 +77,21 @@ export class Runner {
         this.db.bump(row.libraryId)
       }
     })
-    this.starting = rm(join(this.env.dir, 'staging', 'sync'), { recursive: true, force: true })
+    this.starting = clearStage(this.env)
       .catch(() => {})
-      .then(() => this.wake())
+      .then(() => {
+        this.starting = undefined
+        this.wake()
+      })
+  }
+  busy() {
+    return (
+      !!this.starting ||
+      !!this.active.size ||
+      // Match the partial sync_one_writer index so migration checks don't
+      // traverse a large history of finished jobs.
+      !!this.db.one("SELECT 1 FROM sync_runs WHERE status IN ('running','queued') LIMIT 1")
+    )
   }
   async close() {
     this.running = false
@@ -284,17 +295,21 @@ export class Runner {
   }
   private async perform(source: Source, row: Row, signal: AbortSignal) {
     const { libraryId: l, config } = source
-    const { dir, ingest } = this.env
-    const stage = join(dir, 'staging', 'sync', row.id)
+    const { ingest } = this.env
+    let stage: string | undefined
     let phase = '检查来源',
       diff: Diff | undefined
     try {
+      const paths = await storage(this.env, l)
+      const checkLibrary = () =>
+        ensure(libraryRoot(this.env, l) === paths.libraryDir, '知识库目录已变更，请重新同步')
+      signal.throwIfAborted()
       const previous = this.db.rows('SELECT * FROM sync_docs WHERE sourceId=?', source.id) as Mapping[]
       const credential = config.credential ? await this.env.resolveCredential(config.credential) : undefined
       ensure(!config.credential || credential, '凭据未配置，请检查凭据引用')
       signal.throwIfAborted()
       const ctx = {
-        dir,
+        ...paths,
         source,
         signal,
         credential,
@@ -314,9 +329,13 @@ export class Runner {
       ensure(!diff.confirmation, '来源变化需要确认，请查看差异')
       this.db.run("UPDATE sync_runs SET phase='提取' WHERE id=?", row.id)
       phase = '提取'
-      const docs = await prepare(source, result.changes, diff, dir, stage, signal)
+      checkLibrary()
+      stage = paths.cachePath('staging', row.id)
+      const docs = await prepare(source, result.changes, diff, paths.libraryDir, stage, signal)
       phase = '提交'
       signal.throwIfAborted()
+      checkLibrary()
+      paths.cachePath('staging', row.id)
       this.db.tx(() => {
         const actual = this.db.source(l, source.id)
         ensure(
@@ -377,7 +396,7 @@ export class Runner {
       )
       this.db.bump(l)
     } finally {
-      await rm(stage, { recursive: true, force: true }).catch(() => {})
+      if (stage) await clearStage(this.env, row.id, stage).catch(() => {})
     }
   }
 }

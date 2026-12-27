@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useRef, useMemo, type ReactNode } from 'react'
 import {
   ArrowUp,
+  ArrowLeft,
   BookOpen,
   Boxes,
   Check,
@@ -14,6 +15,7 @@ import {
   FolderOpen,
   FolderPlus,
   Hash,
+  HardDrive,
   Inbox,
   Layers,
   Library,
@@ -38,6 +40,7 @@ import Graph from '../Graph'
 import type { Page, Edge } from '../data'
 import SourceManager from './SourceManager'
 import { Access, Settings } from './Settings'
+import { Storage } from './Storage'
 import { Ask, Editor, Reader } from './Reader'
 import {
   Choose,
@@ -717,7 +720,12 @@ function Workspace(
           ) : view === 'access' ? (
             <Access {...shared} sessionId={sessionId} />
           ) : view === 'settings' ? (
-            <Settings {...shared} removed={() => change('')} />
+            <Settings
+              {...shared}
+              storageCall={remote}
+              pickDirectory={pickDirectory}
+              removed={() => change('')}
+            />
           ) : view === 'tags' ? (
             <TagManager {...shared} choose={(t) => reset('page', { tags: [t.id] })} />
           ) : (
@@ -1149,8 +1157,9 @@ export default function Panel(props: PanelProps) {
         getComputedStyle(root.parentElement!).colorScheme === 'dark' ||
         !!root.closest('.dark,[data-theme="dark"]:not(.dsk-root)') ||
         Number(getComputedStyle(root.parentElement!).color.match(/^rgb\((\d+)/)?.[1]) > 170
+      const current = dark ? 'dark' : 'light'
       for (const el of document.querySelectorAll<HTMLElement>('.dsk-root'))
-        el.dataset.theme = dark ? 'dark' : 'light'
+        if (el.dataset.theme !== current) el.dataset.theme = current
     }
     const mo = new MutationObserver(theme)
     for (let p: HTMLElement | null = root.parentElement; p; p = p.parentElement)
@@ -1181,6 +1190,24 @@ export default function Panel(props: PanelProps) {
           small={small}
           notify={notify}
         />
+      ) : dialog === 'storage' ? (
+        <main className="k-main k-storage-home">
+          <div className="k-bar">
+            <Btn className="icon" tip="返回知识库首页" onClick={close}>
+              <ArrowLeft />
+            </Btn>
+            <strong>存储管理</strong>
+          </div>
+          <div className="k-settings scroll">
+            <Storage
+              call={call}
+              epoch={epoch}
+              refresh={() => tick((x) => x + 1)}
+              notify={notify}
+              pickDirectory={props.pickDirectory}
+            />
+          </div>
+        </main>
       ) : (
         <div className="k-empty">
           <Library />
@@ -1188,10 +1215,16 @@ export default function Panel(props: PanelProps) {
           {id === '' ? (
             <>
               <p className="k-hint">每个库单独管理资料、分类、同步和会话权限。</p>
-              <Btn className="primary" tip="新建知识库" onClick={() => modal('create')}>
-                <Plus />
-                新建知识库
-              </Btn>
+              <div className="k-inline">
+                <Btn className="primary" tip="新建知识库" onClick={() => modal('create')}>
+                  <Plus />
+                  新建知识库
+                </Btn>
+                <Btn tip="管理全局存储" onClick={() => modal('storage')}>
+                  <HardDrive />
+                  存储管理
+                </Btn>
+              </div>
             </>
           ) : (
             <Btn tip="重试连接" onClick={() => tick((x) => x + 1)}>

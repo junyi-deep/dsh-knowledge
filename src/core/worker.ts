@@ -1,3 +1,5 @@
+import { Storage } from './storage.ts'
+import { loadPaths, check } from './paths.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -18,8 +20,8 @@ try {
 } catch {
   fail('此配置已有知识库在运行，请关闭重复的 DSH 实例')
 }
-recover(dir)
-const s = new Store(dir)
+const storage = new Storage(loadPaths(dir))
+recover(storage.paths)
 const pending = new Map<string, { ok: (v: any) => void; fail: (err: Error) => void }>()
 const requests = new Map<string, AbortController>()
 function request(kind: string, value: string, parent?: string): Promise<string | undefined> {
@@ -30,27 +32,58 @@ function request(kind: string, value: string, parent?: string): Promise<string |
   })
 }
 const resolveCredential = (ref: string) => request('credential', ref)
-const { db } = s
-const engine = createSearch({
-  db,
-  dir,
-  resolveCredential,
-  getItem: s.getItem.bind(s),
-  listIds: s.listIds.bind(s),
-})
-const catalog = new Catalog(s, engine)
-const sync = createSync({
-  db,
-  dir,
-  resolveCredential,
-  hasLibrary: (id) => !!s.one('SELECT 1 FROM kb_libraries WHERE id=? AND deleted=0', id),
-  ingest: (item) => catalog.ingest(item),
-})
-const clients = connections(catalog)
-const init = clients.start().then(() => {
-  sync.start()
-  engine.start()
-})
+function open() {
+  const paths = storage.paths
+  const s = new Store(paths)
+  const db = s.db
+  const engine = createSearch({
+    db,
+    dir: paths.root,
+    resolveCredential,
+    getItem: s.getItem.bind(s),
+    listIds: s.listIds.bind(s),
+  })
+  const catalog = new Catalog(s, engine)
+  const sync = createSync({
+    db,
+    dir: paths.root,
+    cacheDir: paths.cache,
+    checkedCache: () => paths.require('cache'),
+    privateDirs: () => paths.protectedDirs(),
+    libraryDir: (id) => paths.require('library', id),
+    resolveCredential,
+    hasLibrary: (id) => !!s.one('SELECT 1 FROM kb_libraries WHERE id=? AND deleted=0', id),
+    ingest: (item) => catalog.ingest(item),
+  })
+  const clients = connections(catalog, dir)
+  const init = clients.start().then(() => {
+    storage.finish()
+    sync.start()
+    engine.start()
+  })
+  return { s, db, catalog, sync, clients, engine, init }
+}
+let { s, db, catalog, sync, clients, engine, init } = open()
+async function stop() {
+  await Promise.all([sync.close(), engine.close(), clients.close()])
+  s.close()
+}
+let moving: Promise<{ ok: boolean; warning?: string }> | undefined
+async function migrate(i: Row, signal: AbortSignal) {
+  check(!sync.busy() && requests.size === 1, '有任务正在运行，请等待结束后再迁移')
+  const plan = storage.prepare(s, i)
+  signal.throwIfAborted()
+  check(s.one('PRAGMA wal_checkpoint(TRUNCATE)')?.busy === 0, '数据库仍在使用，请稍后再试')
+  await stop()
+  try {
+    signal.throwIfAborted()
+    storage.move(plan)
+  } finally {
+    ;({ s, db, catalog, sync, clients, engine, init } = open())
+    await init
+  }
+  return { ok: true, warning: storage.warning || undefined }
+}
 let closed = false
 
 async function ask(i: Row, parent: string, signal: AbortSignal) {
@@ -156,15 +189,29 @@ function change(op: string, i: Row) {
 async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string, signal: AbortSignal) {
   await init
   if (closed) fail('知识库已停止')
+  if (moving) {
+    if (!actor && op === 'system.close') await moving.catch(() => {})
+    else fail('存储目录正在迁移，请稍后再试', 'BUSY')
+  }
+  if (op !== 'system.close' || actor) storage.paths.require('root')
   if (actor) return catalog.agent(op, i, actor, signal)
   if (op === 'system.ready') return { ready: true }
   if (op === 'system.close') {
     closed = true
     for (const [key, ctrl] of requests) if (key !== id) ctrl.abort()
-    await Promise.all([sync.close(), engine.close(), clients.close()])
-    db.close()
+    await stop()
     lock.close()
     return { closed: true }
+  }
+  if (op === 'storage.status') return storage.status(s)
+  if (op === 'storage.preview') return storage.preview(s, i)
+  if (op === 'storage.move') {
+    moving = migrate(i, signal)
+    try {
+      return await moving
+    } finally {
+      moving = undefined
+    }
   }
   if (op.startsWith('backup.')) return backups(s, op, i)
   const l = i.libraryId

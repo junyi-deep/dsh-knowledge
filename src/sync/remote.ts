@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { digest, type Config, type FetchContext, type Snapshot, type RecordData } from './types.ts'
 import { ensure, execute, pathEnv, SyncFailure } from './process.ts'
 import { accepts, formatOf, readStable } from './files.ts'
+import { externalPath, isPrivate } from './storage.ts'
 
 const safeUrl = z
   .httpUrl()
@@ -46,7 +47,7 @@ const change = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('delete'), externalId: identifier, revision: identifier }),
 ])
 
-export async function wikiProof(config: Config, signal: AbortSignal) {
+export async function wikiProof(config: Config, signal: AbortSignal, privateRoots: Set<string>) {
   ensure(
     isAbsolute(config.location) && (!config.cwd || isAbsolute(config.cwd)),
     '请填写脚本和工作目录的绝对路径',
@@ -55,8 +56,9 @@ export async function wikiProof(config: Config, signal: AbortSignal) {
     !config.args.some((arg) => /(?:token|password|api[_-]?key|secret|authorization)\s*(?:$|=|:)/i.test(arg)),
     '请改用凭据引用，勿在参数中放入密钥',
   )
+  await externalPath(privateRoots, config.location)
   const { hash } = await readStable(config.location, 4 * 1024 * 1024, signal)
-  const cwd = await realpath(config.cwd || dirname(config.location))
+  const cwd = await externalPath(privateRoots, config.cwd || dirname(config.location))
   ensure((await stat(cwd)).isDirectory(), '工作目录不可用')
   const candidates =
     config.interpreter === 'node'
@@ -71,7 +73,7 @@ export async function wikiProof(config: Config, signal: AbortSignal) {
       await access(file, constants.X_OK)
       const path = await realpath(file)
       const attrs = await stat(path)
-      if (attrs.isFile())
+      if (attrs.isFile() && !isPrivate(privateRoots, path))
         return {
           command: path,
           cwd,
@@ -83,9 +85,14 @@ export async function wikiProof(config: Config, signal: AbortSignal) {
   throw new SyncFailure('请选择可执行的解释器，例如 node、python3 或绝对路径')
 }
 
-export async function pullWiki({ source, signal, credential }: FetchContext): Promise<Snapshot> {
+export async function pullWiki({
+  source,
+  signal,
+  credential,
+  privateRoots,
+}: FetchContext): Promise<Snapshot> {
   const c = source.config
-  const { proof, command, cwd } = await wikiProof(c, signal)
+  const { proof, command, cwd } = await wikiProof(c, signal, privateRoots)
   ensure(proof === source.proof, '脚本或解释器已变化，请重新检查并确认来源')
   const result = await execute(command, [c.location, ...c.args], {
     signal,
@@ -167,13 +174,15 @@ export async function pullGit({
   source,
   signal,
   credential,
-  dir,
+  cachePath,
+  privateRoots,
   preview,
   hashes,
 }: FetchContext): Promise<Snapshot> {
   const c = source.config
   checkGit(c)
-  const repo = join(dir, 'repos', source.id + '.git')
+  const origin = isAbsolute(c.location) ? await externalPath(privateRoots, c.location) : undefined
+  const repo = cachePath('repos', source.id)
   await mkdir(repo, { recursive: true, mode: 0o700 })
   const git = (args: string[], maxBytes?: number, auth = false, input?: string) => {
     const env: Record<string, string> = {
@@ -201,7 +210,7 @@ export async function pullGit({
         ...args,
       ],
       {
-        cwd: repo,
+        cwd: cachePath('repos', source.id),
         signal,
         env,
         input,
@@ -272,6 +281,7 @@ export async function pullGit({
       !/^100(644|755)$/.test(mode) ||
       kind !== 'blob' ||
       Number(size) > c.maxMB * 1024 * 1024 ||
+      (origin && isPrivate(privateRoots, join(origin, key))) ||
       !accepts(c, key.slice(prefix.length))
     ) {
       skipped++
