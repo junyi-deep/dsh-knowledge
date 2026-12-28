@@ -1,0 +1,570 @@
+/* The host scopes these selectors to the panel and its popovers. */
+.kr-shell,
+.kr-visual,
+.kr-info,
+.kr-quotes {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.kr-shell,
+.kr-visual,
+.kr-view,
+.kr-body {
+  flex: 1;
+}
+.kr-shell {
+  --kr-primary: #4c7ecb;
+  --kr-global: #198a78;
+  --kr-source: #ae722b;
+  --kr-page: #8963be;
+  --kr-warn: #b65c14;
+  --kr-link: color-mix(in srgb, var(--fg) 20%, var(--bg));
+  isolation: isolate;
+}
+:root[data-theme='dark'] .kr-shell {
+  --kr-primary: #81a8ec;
+  --kr-global: #53bda9;
+  --kr-source: #d4a464;
+  --kr-page: #bb9aec;
+  --kr-warn: #ffb46a;
+}
+.kr-shell [data-kind='concept'],
+.kr-shell [data-kind='doc'] {
+  --kr-color: var(--kr-primary);
+}
+.kr-shell [data-kind='shared'] {
+  --kr-color: var(--kr-global);
+}
+.kr-shell [data-kind='source'] {
+  --kr-color: var(--kr-source);
+}
+.kr-shell [data-kind='page'] {
+  --kr-color: var(--kr-page);
+}
+.kr-tabs.k-bar {
+  min-height: 42px;
+  padding: 4px 10px;
+  gap: 2px;
+}
+.kr-tabs .btn,
+.kr-filter .btn,
+.kr-info .btn {
+  height: 29px;
+  font-size: 12.5px;
+  gap: 5px;
+  font-weight: 500;
+}
+.kr-tabs .btn {
+  color: var(--muted);
+  flex: none;
+}
+.kr-tabs .btn[aria-pressed='true'] {
+  color: var(--fg);
+  background: var(--sel);
+}
+.kr-tabs .btn svg,
+.kr-filter .btn svg,
+.kr-info .btn svg {
+  width: 15px;
+  height: 15px;
+}
+.kr-filter,
+.kr-meta,
+.kr-controls,
+.kr-key,
+.kr-key span,
+.kr-actions,
+.kr-caption,
+.kr-file,
+.kr-endpoints,
+.kr-endpoints > span,
+.kr-meta > span {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.kr-filter {
+  padding: 9px 12px 0;
+  min-height: 40px;
+  gap: 4px;
+}
+.kr-filter .k-filter {
+  max-width: 340px;
+  margin-right: auto;
+}
+.kr-meta {
+  color: var(--muted);
+  font-size: 11.5px;
+  min-height: 33px;
+  line-height: 1.5;
+  padding: 6px 13px;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  row-gap: 3px;
+  border-bottom: 1px solid var(--line);
+}
+.kr-meta > span {
+  gap: 4px;
+  white-space: nowrap;
+}
+.kr-meta svg {
+  width: 14px;
+  height: 14px;
+  color: var(--kr-global);
+}
+.kr-meta .btn {
+  font-size: 11.5px;
+  height: 21px;
+}
+.kr-shell .kr-warning,
+.kr-caption [data-state='conflict'] {
+  color: var(--kr-warn);
+}
+.kr-caption [data-state='confirmed'] {
+  color: var(--kr-global);
+}
+.kr-body {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.kr-view {
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  isolation: isolate;
+}
+.kr-canvas {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  touch-action: none;
+  user-select: none;
+  background: radial-gradient(
+      circle at center,
+      color-mix(in srgb, var(--dots) 80%, transparent) 0.75px,
+      transparent 0.9px
+    )
+    0 0/18px 18px;
+  cursor: grab;
+}
+.kr-canvas.is-moving,
+.kr-canvas.is-moving * {
+  cursor: grabbing;
+}
+.kr-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  color: var(--kr-link);
+}
+.kr-lines g {
+  cursor: pointer;
+  outline: none;
+}
+.kr-stroke {
+  stroke: currentColor;
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+.kr-hitbox {
+  stroke: transparent;
+  stroke-width: 15;
+  pointer-events: stroke;
+}
+.kr-arrow {
+  fill: currentColor;
+}
+.kr-lines g.is-lit {
+  color: var(--kr-primary);
+}
+.kr-lines g.is-lit .kr-stroke {
+  stroke-width: 2;
+}
+.kr-lines g[data-state='conflict'] {
+  color: var(--kr-warn);
+}
+.kr-lines g[data-state='conflict'] .kr-stroke {
+  stroke-dasharray: 5 4;
+}
+.kr-lines g[data-state='dismissed'] .kr-stroke {
+  stroke-dasharray: 1.5 4;
+}
+.kr-lines g[data-state='confirmed'] {
+  color: var(--kr-global);
+}
+.kr-lines g:is(:hover, :focus-visible, [aria-pressed='true']) .kr-stroke {
+  stroke-width: 3;
+}
+.kr-lines g:focus-visible .kr-hitbox {
+  stroke: var(--fg);
+  opacity: 0.12;
+}
+.kr-lines text {
+  stroke: var(--bg);
+  stroke-width: 7;
+  stroke-linejoin: round;
+  fill: var(--muted);
+  paint-order: stroke;
+  font-size: 11px;
+}
+.kr-lines .is-lit text {
+  fill: var(--fg);
+  font-weight: 550;
+}
+.kr-point.btn {
+  position: absolute;
+  translate: -50% -50%;
+  border-radius: 50%;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: visible;
+  background: var(--kr-color);
+  color: var(--bg);
+  box-shadow: 0 0 0 2px var(--bg);
+  transition:
+    opacity 0.14s,
+    box-shadow 0.14s;
+}
+.kr-point.btn[data-kind='concept'],
+.kr-point.btn[data-kind='shared'] {
+  border: 1px solid var(--kr-color);
+  background: color-mix(in srgb, var(--kr-color) 72%, var(--bg));
+}
+.kr-point.btn span {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  translate: -50% 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg);
+  font-weight: 500;
+  max-width: 128px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--bg);
+  border-radius: 3px;
+  padding: 0 3px;
+}
+.kr-point.btn:is(:hover, :focus-visible, [aria-pressed='true']) {
+  z-index: 1;
+  background: var(--kr-color);
+  box-shadow:
+    0 0 0 2px var(--bg),
+    0 0 0 4px var(--kr-color),
+    0 0 0 8px color-mix(in srgb, var(--kr-color) 14%, transparent);
+}
+.kr-point.btn:is(:hover, :focus-visible, [aria-pressed='true']) span {
+  font-weight: 650;
+  top: calc(100% + 7px);
+}
+.kr-point.btn:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 4px;
+}
+.kr-point.btn.is-muted {
+  opacity: 0.5;
+}
+.kr-controls {
+  position: absolute;
+  bottom: 10px;
+  left: 12px;
+  z-index: 2;
+  gap: 1px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 2px;
+  box-shadow: var(--shadow);
+  background: var(--surface);
+}
+.kr-controls .btn {
+  height: 27px;
+  font-size: 11.5px;
+  padding: 0 4px;
+  min-width: 42px;
+  font-variant-numeric: tabular-nums;
+}
+.kr-controls .btn.icon {
+  width: 27px;
+  min-width: 27px;
+}
+.kr-controls .btn.icon svg {
+  width: 15px;
+  height: 15px;
+}
+.kr-key {
+  font-size: 11.5px;
+  color: var(--muted);
+  gap: 13px;
+  min-height: 30px;
+  padding: 3px 13px;
+  flex-wrap: wrap;
+}
+.kr-key i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--kr-color);
+}
+.kr-info {
+  width: clamp(235px, 30%, 310px);
+  border-left: 1px solid var(--line);
+  padding: 10px 13px 22px;
+  gap: 7px;
+  overflow: auto;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.kr-info > * {
+  flex: none;
+}
+.kr-caption,
+.kr-info p,
+.kr-info small,
+.kr-info h4 span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.kr-caption {
+  justify-content: space-between;
+}
+.kr-caption .btn.icon {
+  width: 24px;
+  height: 23px;
+  margin-right: 0;
+}
+.kr-caption .btn + span {
+  margin-right: auto;
+}
+.kr-info h3 {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.kr-info h4 {
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-top: 8px;
+}
+.kr-info h4 span {
+  margin-left: 4px;
+  font-weight: 450;
+}
+.kr-info .kr-actions {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.kr-actions:empty {
+  display: none;
+}
+.kr-actions .btn {
+  padding: 0 8px;
+  max-width: 100%;
+  height: auto;
+  min-height: 29px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.kr-info .kr-actions .btn:not(.primary) {
+  background: var(--rail);
+}
+.kr-info .kr-actions .btn:hover:not(.primary) {
+  background: var(--hover);
+}
+.kr-actions .btn.primary {
+  padding: 0 11px;
+}
+.kr-quotes {
+  gap: 7px;
+}
+.kr-quote.btn {
+  height: auto;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+  text-align: left;
+  align-items: stretch;
+  flex: none;
+  padding: 10px 11px;
+  background: var(--rail);
+  border-radius: 10px;
+}
+.kr-quote.btn:hover {
+  background: var(--hover);
+}
+.kr-quote .kr-file strong {
+  font-weight: 550;
+  flex: 1;
+}
+.kr-quote .kr-file svg {
+  color: var(--muted);
+  width: 14px;
+  height: 14px;
+}
+.kr-quote .kr-excerpt {
+  font-weight: 400;
+  font-size: 12.5px;
+  line-height: 1.6;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+}
+.kr-quote small {
+  font-weight: 400;
+  font-size: 11.5px;
+}
+.kr-info .kr-link {
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0 5px;
+}
+.kr-link svg {
+  color: var(--muted);
+}
+.kr-link small {
+  flex: none;
+}
+.kr-endpoints {
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.kr-endpoints .btn {
+  font-size: 14px;
+  font-weight: 600;
+  padding: 0 6px;
+  background: var(--rail);
+  max-width: 100%;
+}
+.kr-endpoints .btn:hover {
+  background: var(--hover);
+}
+.kr-endpoints > span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.kr-endpoints svg {
+  width: 14px;
+  height: 14px;
+}
+.kr-empty {
+  padding: 20px;
+  text-align: center;
+  overflow: auto;
+}
+.kr-empty p {
+  max-width: 310px;
+}
+@container k-column (max-width:685px) {
+  .kr-body {
+    flex-direction: column;
+  }
+  .kr-info {
+    width: 100%;
+    height: 39%;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding: 8px 13px 18px;
+    gap: 5px;
+  }
+  .kr-meta .ml-auto {
+    display: none;
+  }
+  .kr-controls {
+    bottom: 4px;
+    left: 8px;
+  }
+  .kr-key {
+    gap: 9px;
+    padding: 2px 9px;
+    min-height: 25px;
+  }
+  .kr-key,
+  .kr-meta {
+    font-size: 11px;
+  }
+  .kr-filter {
+    padding: 6px 8px 0;
+    min-height: 36px;
+  }
+  .kr-meta {
+    padding: 5px 9px;
+    column-gap: 8px;
+    min-height: 27px;
+  }
+}
+@container k-column (max-width:440px) {
+  .kr-tabs.k-bar {
+    padding: 2px 5px;
+    min-height: 39px;
+  }
+  .kr-tabs .btn {
+    font-size: 12px;
+    padding: 0 7px;
+  }
+  .kr-tabs .btn:not(:last-child) svg,
+  .kr-tabs .btn.ml-auto span {
+    display: none;
+  }
+  .kr-tabs .btn.ml-auto {
+    width: 29px;
+    padding: 0;
+    min-width: 27px;
+  }
+  .kr-filter .btn {
+    padding: 0 6px;
+  }
+  .kr-filter .btn.icon {
+    padding: 0;
+    width: 28px;
+  }
+  .kr-key {
+    gap: 8px;
+  }
+  .kr-filter .k-filter > input {
+    font-size: 12px;
+  }
+}
+@media (pointer: coarse) {
+  .kr-controls .btn.icon {
+    min-width: 35px;
+    min-height: 36px;
+  }
+  .kr-info .btn {
+    min-height: 38px;
+  }
+  .kr-canvas .kr-point.btn {
+    min-height: 0;
+  }
+  .kr-hitbox {
+    stroke-width: 20;
+  }
+}
+.kr-compare {
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+.kr-compare .kr-file,
+.kr-info .k-danger {
+  color: var(--kr-warn);
+}
+.kr-update {
+  font-weight: 550;
+  color: var(--kr-global);
+}
+.kr-canvas .kr-point.btn[data-kind='concept'],
+.kr-canvas .kr-point.btn[data-kind='shared'] {
+  border-radius: 50%;
+}
+.kr-info p {
+  margin: 0;
+}

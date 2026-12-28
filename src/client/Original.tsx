@@ -88,7 +88,7 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
   return (
     <>
       {target.preparePage && usable && (
-        <p className="k-hint">选中下方要保留的文字，再点「整理为知识页」。提交审核后，核对草稿并采纳发布。</p>
+        <p className="k-hint">选中下方要保留的文字，再点「整理为知识主题」。提交审核后，核对草稿并采纳发布。</p>
       )}
       {!old && (
         <div className="k-inline">
@@ -222,7 +222,7 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
           {usable && (
             <div className="k-inline">
               <Btn
-                tip="创建附有原文证据的知识页草稿"
+                tip="创建附有原文证据的知识主题草稿"
                 className={target.preparePage ? 'primary' : ''}
                 disabled={picked.length > 100000}
                 onClick={() =>
@@ -245,7 +245,7 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
                 }
               >
                 <BookOpen />
-                整理为知识页
+                整理为知识主题
               </Btn>
               <span className="k-hint">
                 {selection ? '选区' : picked === d.text ? '全文' : current.location} · {picked.length} 字
@@ -274,7 +274,7 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
       )}
       {!!d.citedBy?.length && (
         <>
-          <h3>引用此资料的知识页</h3>
+          <h3>引用此资料的知识主题</h3>
           {d.citedBy.map((r: Row, i: number) => (
             <Btn className="nav" key={i} tip={'打开引用页 ' + r.title} onClick={() => open({ id: r.id })}>
               <BookOpen />

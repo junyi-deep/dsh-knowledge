@@ -274,14 +274,14 @@ export function EvidenceGraph({
                 >
                   引用 · {r.locator}
                 </Btn>
-                <Btn tip={'查看知识页 ' + r.title} onClick={() => open(r)}>
+                <Btn tip={'查看知识主题 ' + r.title} onClick={() => open(r)}>
                   <BookOpen />
                   {r.title}
                 </Btn>
                 <blockquote>{r.quote}</blockquote>
               </div>
             ))}
-            {value && !value.citedBy.length && <p className="k-hint">尚无知识页引用，可直接问原文。</p>}
+            {value && !value.citedBy.length && <p className="k-hint">尚无知识主题引用，可直接问原文。</p>}
           </div>
           <h3>切换中心资料</h3>
           {items.map((r) => (

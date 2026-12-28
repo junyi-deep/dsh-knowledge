@@ -1,5 +1,5 @@
 // Run against a packed local candidate, using the macOS DSH 0.3.0-rc.4 runtime.
-// node scripts/test-live-mcp.mjs /absolute/path/to/dsh-knowledge-0.5.1.tgz
+// node scripts/test-live-mcp.mjs /absolute/path/to/dsh-knowledge-0.6.0.tgz
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -266,7 +266,7 @@ async function scenario() {
   })
   // Finish loading the empty list before writing. No navigation, reload or
   // second write may trigger a refresh while we wait for the new row.
-  await click('查看知识页')
+  await click('查看知识主题')
   const list = page.locator('.dsk-root .k-list:visible')
   await list.locator('.k-empty').first().waitFor()
   const publishedRow = button('打开「' + title + '」', list)

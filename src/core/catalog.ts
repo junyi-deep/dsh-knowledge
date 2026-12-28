@@ -1,4 +1,5 @@
 import { actorGrants, agentHit, eligible, publicLocator, publicUrl, readExcerpt } from './grants.ts'
+import type { KnowledgeMap } from './knowledge-map.ts'
 import { bestPassage, keywords } from './passages.ts'
 import { manage } from './mcp.ts'
 import { Store, type Row, type Actor, required, guard, uid, pageSize, parse, fail } from './store.ts'
@@ -28,6 +29,7 @@ type SearchEngine = {
   ): Promise<string[]>
 }
 export class Catalog {
+  map?: KnowledgeMap
   constructor(
     public s: Store,
     public engine: SearchEngine,
@@ -92,6 +94,7 @@ export class Catalog {
           JSON.stringify({ emptyPages: item.emptyPages, ocrPages: item.ocrPages }),
         )
       this.publisher?.record(item, existing)
+      if (status === 'available' && (!same || existing?.status !== 'available')) this.map?.wake()
       this.index(l, 'doc', id)
       s.touch(l, 'source.' + status, id)
     })
@@ -854,7 +857,7 @@ export class Catalog {
       if (!items.size) for (const word of words.slice(0, 5)) collect({ query: word })
     }
     if (remote.length) collect({ ids: remote.map((r) => r.id).slice(0, 200) })
-    const ranked = Array.from(items.values()).map((p) => {
+    const ranked: Row[] = Array.from(items.values()).map((p) => {
       const hit = remote.find((r) => p.id === r.id && r.revision === p.revision)
       const result = bestPassage(s.version(l, p.id, p.revision), query, hit?.excerpt)
       const score =
@@ -875,6 +878,28 @@ export class Catalog {
         sources: s.refs(l, p.id, p.revision).map((r) => r.doc),
       }
     })
+    // Only expand the raw scope. Never walk through a document outside it.
+    if (raw && this.map) {
+      for (const edge of this.map.hits(l, query, n, scope)) {
+        if (ranked.some((x) => x.id === edge.id && x.score > 0)) continue
+        const p = s.row(l, edge.id)
+        if (p.status !== 'available' || p.review || p.revision !== edge.revision) continue
+        const existing = ranked.find((x) => x.id === p.id)
+        if (existing) ranked.splice(ranked.indexOf(existing), 1)
+        ranked.push({
+          ...edge,
+          excerpt: edge.quote,
+          name: p.title,
+          libraryId: l,
+          kind,
+          pageId: p.id,
+          needsReview: false,
+          tags: [],
+          sources: [],
+          score: edge.hops === 1 ? 3 : 1,
+        })
+      }
+    }
     return { mode, warning, items: ranked.sort((a, b) => b.score - a.score).slice(0, n) }
   }
   async lookup(l: string, query: string, n: number, signal: AbortSignal, docId?: string, localOnly = false) {

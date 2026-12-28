@@ -46,7 +46,7 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
   return (
     <>
       <p className="k-hint">
-        为主会话单独设置「{lib.name}」的知识页权限和原文范围。子会话不会继承，撤销后已进入对话的内容仍保留。
+        为主会话单独设置「{lib.name}」的知识主题权限和原文范围。子会话不会继承，撤销后已进入对话的内容仍保留。
       </p>
       {id && (
         <div className="k-setting">
@@ -58,9 +58,9 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
           {value && (
             <div className="k-session-access">
               <label>
-                已发布知识页（{value.inventory?.pages ?? lib.pages} 篇可读）
+                已发布知识主题（{value.inventory?.pages ?? lib.pages} 篇可读）
                 <select
-                  data-tip="设置此会话的知识页权限"
+                  data-tip="设置此会话的知识主题权限"
                   aria-label="会话权限"
                   value={access || value.access}
                   onChange={(e) => change(e.target.value)}
@@ -74,8 +74,8 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
                 <p className="k-hint">
                   {value.inventory?.docs ? '本库有 ' + value.inventory.docs + ' 份可用原文。' : ''}
                   {value.inventory && !value.inventory.pages && (access || value.access) !== 'off'
-                    ? '当前没有可读知识页。请选择资料或知识源，让会话直接检索原文。'
-                    : '知识页权限不包含同步的原文。需要问文档时，请在下方单独选择。'}
+                    ? '当前没有可读知识主题。请选择资料或知识源，让会话直接检索原文。'
+                    : '知识主题权限不包含同步的原文。需要问文档时，请在下方单独选择。'}
                 </p>
               )}
               <ScopePicker value={raw} call={call} onChange={setRaw} />
@@ -140,11 +140,11 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
 const permissions = {
   read: {
     label: '只读',
-    hint: '可搜索、读取本库已发布的知识页，查看直接关联的页面。',
+    hint: '可搜索、读取本库已发布的知识主题，查看直接关联的页面。',
   },
   manage: {
     label: '管理知识',
-    hint: '含只读权限，可直接发布新知识页，设置标签、分类和来源。已有页只能提交修改草稿，需审核后发布。不能删除知识或修改权限。',
+    hint: '含只读权限，可直接发布新知识主题，设置标签、分类和来源。已有页只能提交修改草稿，需审核后发布。不能删除知识或修改权限。',
   },
 }
 type Permission = keyof typeof permissions
@@ -475,7 +475,7 @@ function Engine({ call, epoch, refresh, notify }: Shared) {
       <h3>语义检索与图谱索引</h3>
       <p className="k-hint">
         默认本地关键词检索。启用后向指定 XERJ
-        实例写入已发布知识页、分块和关联，原始资料需另行开启。停用后需在服务端清理已有副本。
+        实例写入已发布知识主题、分块和关联，原始资料需另行开启。停用后需在服务端清理已有副本。
       </p>
       {error && <span role="alert">{error}</span>}
       {value && (
@@ -555,7 +555,7 @@ function Backups({ call, epoch, refresh }: Shared) {
   return (
     <>
       <p className="k-hint">
-        备份包含当前 DSH 配置下所有库的数据库、知识页和提取文本。原始文件、凭据和外部索引请单独备份。
+        备份包含当前 DSH 配置下所有库的数据库、知识主题和提取文本。原始文件、凭据和外部索引请单独备份。
       </p>
       <p className="k-hint">{value?.folder || error}</p>
       <Save

@@ -66,7 +66,7 @@ export function compose(v: Row, rules: string) {
   }
 }
 
-function facts(text: string) {
+export function facts(text: string) {
   const output = new Map<string, string>()
   for (const m of text
     .normalize('NFKC')

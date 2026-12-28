@@ -1,5 +1,5 @@
 // Run against a packed local candidate, using the macOS DSH 0.3.0-rc.4 runtime.
-// node scripts/test-live-owner.mjs /absolute/path/to/dsh-knowledge-0.5.1.tgz
+// node scripts/test-live-owner.mjs /absolute/path/to/dsh-knowledge-0.6.0.tgz
 import assert from 'node:assert/strict'
 
 import { once } from 'node:events'
@@ -226,6 +226,7 @@ async function owner() {
   assert.equal((await call('item.get', { libraryId: l, id: doc.id })).versions.length, 1)
   await click('关闭详情')
   await click('查看知识图谱')
+  await click('查看文档关系')
   await button('打开资料 交付手册.pdf').waitFor()
   await click('查看全部资料')
   await stop()
@@ -240,8 +241,8 @@ async function owner() {
   await button('打开「交付手册.pdf」').waitFor()
   console.log('01 OK · local search only, one managed original, 0 pages, source graph')
   const writing = await library('写作')
-  await click('查看知识页')
-  await click('从空白新建知识页')
+  await click('查看知识主题')
+  await click('从空白新建知识主题')
   await fill('标题', '值班交接')
   await fill('正文', '第一行记录交班安排。\\n第二行通知接班人。'.replace('\\n', '\n'))
   await submit()
@@ -253,7 +254,7 @@ async function owner() {
   console.log('02 OK · original page and no fabricated citation')
   await click('关闭详情')
   await click('新建知识或添加资料')
-  await page.getByRole('menuitem', { name: '新建知识页', exact: true }).click()
+  await page.getByRole('menuitem', { name: '新建知识主题', exact: true }).click()
   const body = '一段文字\n\n二段文字\n\n三段文字'
   await fill('标题', '保留编辑')
   await fill('正文', body)
@@ -300,7 +301,7 @@ async function owner() {
     selection.addRange(range)
   })
   await page.getByText(/选区 ·/).waitFor()
-  await click('创建附有原文证据的知识页草稿')
+  await click('创建附有原文证据的知识主题草稿')
   assert.match(await page.getByRole('textbox', { name: '正文', exact: true }).inputValue(), /LQ-731/)
   await submit()
   await approve()

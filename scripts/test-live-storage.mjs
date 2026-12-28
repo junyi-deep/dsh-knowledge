@@ -1,5 +1,5 @@
 // macOS, with the original release tags and a built local candidate tarball.
-// node scripts/test-live-storage.mjs /tmp/dsh-knowledge-0.5.1.tgz 0.3.0
+// node scripts/test-live-storage.mjs /tmp/dsh-knowledge-0.6.0.tgz 0.3.0
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -24,7 +24,7 @@ import { overlay } from './dsh-probe.mjs'
 import { modelServer } from './dsh-model.mjs'
 
 const legacy = process.argv[3] || '0.5.0'
-assert.ok(['0.1.0', '0.3.0', '0.4.0', '0.5.0'].includes(legacy))
+assert.ok(['0.1.0', '0.3.0', '0.4.0', '0.5.0', '0.5.1'].includes(legacy))
 const candidate = realpathSync(process.argv[2])
 assert.ok(candidate.endsWith('.tgz'))
 // Satisfy first-run setup with a local synthetic provider. No real keys or
@@ -179,7 +179,7 @@ async function seed(name, body) {
   const { id: docId } = await call('doc.add', { libraryId, title: name + ' 原文', text: body })
   const { revision } = await call('item.get', { libraryId, id: docId })
   const refs = [{ doc: docId, sourceRev: revision, quote: body }]
-  const { id } = await call('draft.create', { libraryId, title: name + ' 合成知识页', body, refs })
+  const { id } = await call('draft.create', { libraryId, title: name + ' 合成知识主题', body, refs })
   const { pageId } = await call('draft.decide', { libraryId, id, expectedRevision: 1, state: 'approved' })
   const { id: draftId } = await call('draft.create', {
     libraryId,
@@ -361,6 +361,14 @@ async function verifySource() {
   for (const key of ['name', 'kind', 'location', 'keep', 'include', 'exclude'])
     assert.equal(source.config[key], config[key])
   assert.equal(source.errors, 19)
+  const graph = await until(async () => {
+    const g = await call('concept.graph', { libraryId: l })
+    return g.pending === 0 ? g : null
+  }, '后台为旧资料生成图谱')
+  assert.equal(graph.documents, 123)
+  assert.equal(graph.failed, 0)
+  assert.equal((await call('library.info', { libraryId: l })).pages, 0)
+  console.log('旧库 123 份原文完成本机建图，未新建主题')
   assert.equal((await call('publish.policy', { libraryId: l, sourceId: id })).config.mode, 'collect')
   assert.equal((await call('source.files', { libraryId: l, id, status: 'available' })).total, 123)
   assert.equal((await call('item.get', { libraryId: l, id: sample.id })).revision, sample.revision)

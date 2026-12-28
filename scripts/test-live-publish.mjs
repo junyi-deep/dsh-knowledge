@@ -1,4 +1,4 @@
-// node scripts/test-live-publish.mjs /absolute/path/to/dsh-knowledge-0.5.1.tgz
+// node scripts/test-live-publish.mjs /absolute/path/to/dsh-knowledge-0.6.0.tgz
 // Actual sandboxed DSH, three-page Chromium PDF, background model transport
 // and separate read-only MCP process. Inference is deterministic and loopback-only.
 import { once } from 'node:events'
@@ -23,6 +23,15 @@ const model = modelServer({
     if (!prompt.includes('用户整理规则')) return
     calls++
     const { title, segments } = JSON.parse(prompt.split('\n').at(-1))
+    if (prompt.includes('"topics":[')) {
+      const text = segments[0].text
+      block.text = JSON.stringify({
+        topics: [{ name: '航站网关', quotes: [{ segment: 0, quote: text }] }],
+        complete: true,
+        conflict: false,
+      })
+      return
+    }
     const row = segments.find((p) => p.text.includes('观察')) || segments[0]
     block.text = JSON.stringify({
       title,
@@ -190,9 +199,10 @@ async function run() {
   console.log('15 原文可查，未向模型或 MCP 发布')
   const click = (name) => page.getByRole('button', { name, exact: true }).first().click()
   await click('知识库')
+  await click('查看知识源')
   await click('查看整理与发布')
   await click('设置发布策略 手动添加')
-  await click('自动发布')
+  await click('自动整理知识')
   const panel = page.locator('.pub-root:visible').first()
   await panel.getByText('DSH 默认模型', { exact: true }).waitFor()
   assert(await panel.getByText('允许后台交给', { exact: false }).isVisible())
@@ -354,6 +364,33 @@ async function run() {
   assert.equal(undo.changed, 2)
   assert.equal((await query('人工收录')).length, 0)
   console.log('额外验收：手动来源、试跑、补处理、整批撤回，模型请求 ' + calls + ' 次')
+  await fresh('跨文档主题')
+  const x = await source('航站资料')
+  await policy(x.id, 'auto', { config: { mode: 'auto', fusion: true } })
+  const path = join(x.dir, '网关.md')
+  writeFileSync(path, '航站网关依赖数据服务。')
+  const [initial] = await batch(await sync(x))
+  assert.equal(initial.state, 'published')
+  writeFileSync(join(x.dir, '架构.md'), '航站网关使用安全连接。')
+  const [second] = await batch(await sync(x))
+  assert.equal(second.page, initial.page)
+  const merged = await item(second.page)
+  assert.equal(merged.refs.length, 2)
+  assert.match(merged.text, /数据服务/)
+  assert.match(merged.text, /安全连接/)
+  assert.equal((await pages()).length, 1)
+  assert.equal((await query('航站网关')).length, 1)
+  writeFileSync(path, '航站网关依赖新的日志模块。')
+  const [third] = await batch(await sync(x))
+  assert.equal(third.page, initial.page)
+  const updatedPage = await item(third.page)
+  assert.doesNotMatch(updatedPage.text, /数据服务/)
+  assert.match(updatedPage.text, /安全连接/)
+  assert.match(updatedPage.text, /日志模块/)
+  assert.equal(updatedPage.review, 0)
+  assert.equal(updatedPage.refs.length, 2)
+  assert(updatedPage.refs.every((r) => !r.stale))
+  console.log('跨文档归并、来源增量更新、MCP 可见性和引文版本通过')
 }
 try {
   await boot()

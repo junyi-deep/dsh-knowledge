@@ -1,3 +1,15 @@
+import {
+  aggregate,
+  contradicts,
+  relationConflict,
+  normalized,
+  readTopics,
+  subject,
+  synthesize,
+  topicParts,
+  type TopicResult,
+} from './topics.ts'
+import { indexConcepts } from './concepts.ts'
 import { z } from 'zod'
 import type { Catalog } from './catalog.ts'
 import { fail, hash, required, uid, type Row, type Store } from './store.ts'
@@ -6,6 +18,7 @@ import { compose, type Suggestion, detectConflicts } from './publication-evidenc
 
 const configuration = z.strictObject({
   mode: z.enum(['collect', 'review', 'auto']).default('collect'),
+  fusion: z.boolean().default(false),
   model: z.literal('dsh-default').default('dsh-default'),
   rules: z.string().trim().max(2000).default(''),
   folderId: z.string().max(128).default(''),
@@ -31,6 +44,8 @@ CREATE TABLE IF NOT EXISTS kb_pub_drafts(draft TEXT PRIMARY KEY,base TEXT,confli
 CREATE TABLE IF NOT EXISTS kb_pub_history(libraryId TEXT,page TEXT,revision TEXT,mode TEXT,
   batchId TEXT,policyVersion INTEGER,at INTEGER,folderId TEXT,version INTEGER,draft TEXT,
   PRIMARY KEY(libraryId,page,revision));
+CREATE TABLE IF NOT EXISTS kb_topic_keys(libraryId TEXT,key TEXT,page TEXT,PRIMARY KEY(libraryId,key),UNIQUE(libraryId,page));
+CREATE TABLE IF NOT EXISTS kb_topic_parts(task TEXT,part INTEGER,digest TEXT,result TEXT,PRIMARY KEY(task,part));
 CREATE TABLE IF NOT EXISTS kb_pub_spend(libraryId TEXT,sourceId TEXT,day TEXT,chars INTEGER,
   PRIMARY KEY(libraryId,sourceId,day));
 CREATE TRIGGER IF NOT EXISTS pub_source_change AFTER UPDATE OF enabled,deleted,config ON sync_sources
@@ -309,6 +324,10 @@ export class Publisher {
       const base = target ? s.row(l, target) : undefined
       const v = s.version(l, j.doc, j.rev)
       if (!v.text.trim()) fail('没有可整理的文字')
+      if (cfg.fusion && !cfg.target) {
+        await this.organize(j, doc, cfg, v)
+        return
+      }
       const work = compose(v, cfg.rules)
       const chars = work.prompt.length
       if (chars > cfg.limit)
@@ -368,6 +387,110 @@ export class Publisher {
       if (!this.stopped) this.wake()
     }
   }
+  private async organize(j: Row, doc: Row, cfg: Config, v: Row) {
+    const s = this.s,
+      l = j.libraryId
+    const results: TopicResult[] = []
+    for (const part of topicParts(v, cfg.rules, cfg.limit)) {
+      const n = results.length
+      this.available(j)
+      const digest = hash(part.prompt)
+      const cached = s.one(
+        'SELECT result FROM kb_topic_parts WHERE task=? AND part=? AND digest=?',
+        j.id,
+        n,
+        digest,
+      )
+      if (cached) {
+        results.push(JSON.parse(cached.result))
+        continue
+      }
+      const key = day()
+      const chars = part.prompt.length
+      s.tx(() => {
+        const used =
+          s.one(
+            'SELECT chars FROM kb_pub_spend WHERE libraryId=? AND sourceId=? AND day=?',
+            l,
+            j.sourceId,
+            key,
+          )?.chars || 0
+        if (chars > cfg.limit || used + chars > cfg.daily)
+          fail('本来源今日预算不足，已保留 ' + n + ' 段进度。请次日重试或调整预算。')
+        s.run(
+          'INSERT INTO kb_pub_spend VALUES(?,?,?,?) ON CONFLICT(libraryId,sourceId,day) DO UPDATE SET chars=excluded.chars',
+          l,
+          j.sourceId,
+          key,
+          used + chars,
+        )
+        s.run(
+          "UPDATE kb_pub_tasks SET state='running',updated=?,reason=? WHERE id=?",
+          now(),
+          '正在整理第 ' + (n + 1) + ' 段',
+          j.id,
+        )
+      })
+      const aborted = new Promise<undefined>((resolve) => {
+        this.interrupt = () => resolve(undefined)
+      })
+      const raw = await Promise.race([this.model(part.prompt), aborted])
+      if (!this.active(j.id)) return
+      this.available(j)
+      if (!raw) fail('未收到模型回答，请检查 DSH 默认模型和凭据')
+      const result = readTopics(raw, part.parts, v)
+      s.run('INSERT OR REPLACE INTO kb_topic_parts VALUES(?,?,?,?)', j.id, n, digest, JSON.stringify(result))
+      results.push(result)
+    }
+    const data = aggregate(results)
+    s.tx(() => {
+      this.available(j)
+      s.run('DELETE FROM kb_topic_parts WHERE task=?', j.id)
+      if (j.trial) {
+        const preview = {
+          title: data.topics.map((t) => t.title).join('、'),
+          body: data.topics.map((t) => t.title + '\\n' + t.body).join('\\n\\n'),
+          warning: data.topics
+            .map((t) => t.warning)
+            .filter(Boolean)
+            .join('，'),
+          refs: data.topics.flatMap((t) => t.refs),
+        }
+        s.run(
+          "UPDATE kb_pub_tasks SET state='trial',preview=?,updated=? WHERE id=?",
+          JSON.stringify(preview),
+          now(),
+          j.id,
+        )
+        return
+      }
+      indexConcepts(s, l, doc.id, j.rev, data)
+      for (const [n, topic] of data.topics.entries()) {
+        // Additional topics are independently reviewable and reversible
+        // children of the same run. They never schedule new model requests.
+        let job = j
+        if (n) {
+          job = { ...j, id: uid() }
+          s.run(
+            `INSERT INTO kb_pub_tasks(id,batchId,libraryId,sourceId,doc,rev,policyVersion,config,trial,state,created,updated)
+              VALUES(?,?,?,?,?,?,?,?,0,'running',?,?)`,
+            job.id,
+            j.batchId,
+            l,
+            j.sourceId,
+            j.doc,
+            j.rev,
+            j.policyVersion,
+            JSON.stringify({ ...cfg, topic: n, parent: j.id }),
+            j.created,
+            now(),
+          )
+        }
+        const base = subject(s, l, topic.title)
+        this.finish(job, doc, cfg, base, topic)
+      }
+    })
+  }
   private finish(j: Row, doc: Row, cfg: Config, base: Row | undefined, result: Suggestion) {
     const { catalog: c, s } = this,
       l = j.libraryId
@@ -384,12 +507,23 @@ export class Publisher {
         target.revision,
       )
     const others = target ? s.refs(l, target.id, target.revision).filter((r) => r.doc !== j.doc) : []
+    const fusion = cfg.fusion && !cfg.target
+    // Only merge into an unmodified, system-maintained topic. A manual edit
+    // or a second source with conflicting facts always requires a decision.
+    const managed =
+      fusion &&
+      target &&
+      subject(s, l, result.title)?.id === target.id &&
+      history?.mode === 'auto' &&
+      history?.version === target.version &&
+      normalized(target.title) === normalized(result.title)
     const warnings: string[] = []
     if (result.warning) warnings.push(result.warning)
     const current = s.one('SELECT warning FROM kb_pub_inputs WHERE libraryId=? AND doc=?', l, j.doc)
     if (current?.warning) warnings.push(current.warning)
     if (
       target &&
+      !managed &&
       (!own ||
         history?.mode !== 'auto' ||
         history.version !== target.version ||
@@ -397,13 +531,57 @@ export class Publisher {
         others.length)
     )
       warnings.push('目标页包含人工修改、其他来源或更新版本')
-    if (s.one("SELECT 1 FROM kb_pub_tasks WHERE libraryId=? AND doc=? AND state='pending'", l, j.doc))
+    if (fusion && others.some((r) => r.stale)) warnings.push('其他资料版本已变化，请一并核对')
+    if (fusion && contradicts(others, result.refs))
+      warnings.push('同一主题中的数值可能冲突，请比较引文后采纳')
+    if (
+      fusion &&
+      s.one(
+        "SELECT 1 FROM kb_drafts WHERE libraryId=? AND state='pending' AND lower(title)=lower(?)",
+        l,
+        result.title,
+      )
+    )
+      warnings.push('同名主题尚待审核，请核对避免重复')
+    if (
+      !fusion &&
+      s.one("SELECT 1 FROM kb_pub_tasks WHERE libraryId=? AND doc=? AND state='pending'", l, j.doc)
+    )
       warnings.push('此资料还有待审建议，请一并比较')
-    const conflicts = detectConflicts(s, l, target?.id, result)
+    const conflicts = detectConflicts(s, l, target?.id, result).filter(
+      (r) => !fusion || r.reason !== '存在相同引文',
+    )
     if (conflicts.length) warnings.push('现有知识可能重名、重复或与本次依据冲突，请核对适用范围')
-    const refs = result.refs.map((r) => ({ ...r, doc: j.doc, sourceRev: j.rev }))
+    const refs: Row[] = result.refs.map((r) => ({ ...r, doc: j.doc, sourceRev: j.rev }))
     const prior = target ? c.detail(l, target.id) : undefined
-    const links = prior?.links || []
+    const links = (prior?.links || []).filter(
+      (r: Row) =>
+        !managed ||
+        r.type !== '提及' ||
+        [...others, ...refs].some((q) => q.quote.includes(s.row(l, r.target).title)),
+    )
+    if (fusion) {
+      for (const row of s.all(
+        `SELECT p.id,p.title FROM kb_topic_keys t JOIN kb_items p ON p.id=t.page AND t.libraryId=p.libraryId
+        WHERE p.libraryId=? AND p.status='available' AND p.review=0 AND p.id<>? AND instr(lower(?),lower(p.title))>0 LIMIT 16`,
+        l,
+        target?.id || '',
+        result.body,
+      )) {
+        if (links.length < 200 && !links.some((e: Row) => e.target === row.id))
+          links.push({
+            target: row.id,
+            type: '提及',
+            evidence:
+              result.refs
+                .find((r) => normalized(r.quote).includes(normalized(row.title)))
+                ?.quote.slice(0, 500) || row.title,
+          })
+      }
+    }
+    const allRefs = [...others, ...refs]
+    if (fusion && relationConflict(s, l, allRefs)) warnings.push('引文中的关系存在冲突，请核对对应原句')
+    if (allRefs.length > 64) fail('合并后超过 64 条引文，请拆分主题或精简整理规则')
     for (const hit of conflicts)
       if (links.length < 200 && !links.some((r: Row) => r.target === hit.id))
         links.push({ target: hit.id, type: '待核对', evidence: hit.reason })
@@ -414,12 +592,14 @@ export class Publisher {
         baseVersion: target?.version,
         title: target?.title || result.title,
         body:
-          (others.length || cfg.target || (target && !own)) && prior
-            ? prior.text + '\n\n' + result.body
-            : result.body,
+          fusion && (!target || managed)
+            ? synthesize(allRefs)
+            : (others.length || cfg.target || (target && !own)) && prior
+              ? prior.text + '\n\n' + result.body
+              : result.body,
         folderId: target?.folderId ?? (cfg.folderId || doc.folderId),
         links,
-        refs: [...others, ...refs],
+        refs: allRefs,
       },
       '来源整理',
       true,
@@ -435,7 +615,20 @@ export class Publisher {
     if (cfg.mode !== 'auto' || warnings.length) return
     this.approving = draft.id
     try {
-      c.review('draft.decide', { libraryId: l, id: draft.id, state: 'approved', expectedRevision: 1 })
+      const published = c.review('draft.decide', {
+        libraryId: l,
+        id: draft.id,
+        state: 'approved',
+        expectedRevision: 1,
+      })
+      if (fusion && 'pageId' in published && published.pageId) {
+        s.run(
+          'INSERT OR REPLACE INTO kb_topic_keys VALUES(?,?,?)',
+          l,
+          normalized(result.title),
+          published.pageId,
+        )
+      }
     } finally {
       this.approving = undefined
     }
@@ -597,7 +790,7 @@ export class Publisher {
       l = i.libraryId
     const batch = required(i.batchId)
     const rows = s.all(
-      'SELECT * FROM kb_pub_tasks WHERE libraryId=? AND batchId=? AND (? IS NULL OR id=?)',
+      'SELECT * FROM kb_pub_tasks WHERE libraryId=? AND batchId=? AND (? IS NULL OR id=?) ORDER BY rowid DESC',
       l,
       batch,
       i.id || null,
@@ -673,6 +866,7 @@ export class Publisher {
       return {
         source,
         ...policy,
+        config: policy.version ? cfg : { ...cfg, fusion: true },
         counts,
         folder: s.path(l, cfg.folderId),
         target: cfg.target ? s.row(l, cfg.target).title : '',

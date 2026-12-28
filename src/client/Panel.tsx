@@ -38,7 +38,8 @@ import { Btn, Menu, Modal, Input } from '../ui'
 import Graph from '../Graph'
 import type { Page, Edge } from '../data'
 import PublishCenter from './PublishCenter'
-import { Intake, EvidenceGraph, RetryImports } from './Intake'
+import { Intake, RetryImports } from './Intake'
+import Relations, { RelationModes, type MapMode } from './Relations'
 import SourceManager from './SourceManager'
 import { Access, Settings } from './Settings'
 import { Storage } from './Storage'
@@ -58,7 +59,7 @@ import {
 } from './common'
 
 const views: Row = {
-  page: '知识页',
+  page: '知识主题',
   doc: '全部资料',
   draft: '待处理',
   publish: '整理与发布',
@@ -253,7 +254,7 @@ function TagManager({ call, epoch, refresh, choose }: Shared & { choose: (v: Row
     <div className="k-settings scroll">
       <Filter query={q} set={set} hint="搜索标签或别名" />
       <p className="k-hint">标签可以横跨目录。修改名称会保留旧名，常用标签可固定到导航。</p>
-      {!items.length && <p className="k-hint">打开知识页或原始资料，通过「整理信息」添加标签。</p>}
+      {!items.length && <p className="k-hint">打开知识主题或原始资料，通过「整理信息」添加标签。</p>}
       {items.map((t) => (
         <div className="k-inline" key={t.id}>
           <Btn className="nav" tip={'筛选 ' + t.label} onClick={() => choose(t)}>
@@ -399,12 +400,13 @@ function Workspace(
     [group, scope] = useState(-1)
   const [identity, identify] = useState(''),
     [collection, current] = useState<Row>()
-  const [mapMode, setMap] = useState<'docs' | 'pages'>()
+  const [mapMode, setMap] = useState<MapMode>('concept')
+  const [initialConcept, setConcept] = useState('')
   const [lookup, keepLookup] = useState<Row>({ query: '', kind: 'both', scroll: 0 })
   const listing = ['graph', 'page', 'draft', 'doc'].includes(view),
     graph = view === 'graph',
     draft = view === 'draft',
-    docMap = graph && (mapMode ? mapMode === 'docs' : !lib?.pages)
+    relationMap = graph && mapMode !== 'pages'
   // External MCP writes don't go through this component. Refresh only visible
   // lists, never an editor, review dialog or open detail panel.
   const watch = props.active && listing && !target && !dialog && !drawer && !full
@@ -436,7 +438,7 @@ function Workspace(
   const { items: rules, pager: rulePager } = usePages(call, 'collection.list', { limit: 10 }, epoch)
   const { items, pager, value, loading } = usePages(
     call,
-    listing && !docMap ? (graph ? 'graph' : draft ? 'draft.list' : 'browse.list') : '',
+    listing && !relationMap ? (graph ? 'graph' : draft ? 'draft.list' : 'browse.list') : '',
     draft ? { state: draftState, query: rule.query } : { ...rule, limit: graph ? 100 : 50 },
     epoch,
   )
@@ -463,7 +465,10 @@ function Workspace(
   }
   const reset = (v: string, r: Row = {}, c?: Row) => {
     setView(v)
-    if (v === 'graph') setMap(undefined)
+    if (v === 'graph') {
+      setMap('concept')
+      setConcept('')
+    }
     expand(false)
     push([])
     focus(false)
@@ -517,7 +522,11 @@ function Workspace(
       className="nav"
       tip={'查看' + views[v]}
       aria-current={
-        v === view && !collection && !rule.state && rule.folderId === undefined && !tags.length
+        (v === view || (v === 'source' && view === 'publish')) &&
+        !collection &&
+        !rule.state &&
+        rule.folderId === undefined &&
+        !tags.length
           ? 'page'
           : undefined
       }
@@ -552,7 +561,6 @@ function Workspace(
         {nav('page', <BookOpen />, lib.pages)}
         {nav('graph', <Network />)}
         {nav('draft', <Inbox />, lib.drafts + lib.stale + lib.issues + lib.failedTasks)}
-        {nav('publish', <Sparkles />)}
         <Section
           title="分类目录"
           action={
@@ -667,24 +675,23 @@ function Workspace(
   }
   const usableDocs = lib.docs - lib.issues
   const fromDoc = usableDocs > 0 && (
-    <Btn tip="选择原文，整理为知识页" className={lib.pages ? '' : 'primary'} onClick={() => modal('fromDoc')}>
+    <Btn tip="选择原文，整理为知识主题" onClick={() => modal('fromDoc')}>
       <Files />
       从资料整理
     </Btn>
   )
   const writePage = (
     <Btn
-      tip="从空白新建知识页"
-      className={usableDocs || lib.pages ? '' : 'primary'}
+      tip="从空白新建知识主题"
       onClick={() => modal('edit', { folderId: rule.folderId, folder: rule.folderName })}
     >
       <FilePenLine />
-      写知识页
+      写知识主题
     </Btn>
   )
   const drafts = lib.drafts > 0 && (
     <Btn
-      tip="审核待发布的知识页草稿"
+      tip="审核待发布的知识主题草稿"
       onClick={() => {
         review('pending')
         reset('draft')
@@ -740,22 +747,34 @@ function Workspace(
                     className="icon"
                     tip={graph ? '切换为列表' : '切换为图谱'}
                     onClick={() => {
-                      setView(graph ? 'page' : 'graph')
-                      filter({ ...rule, kind: 'page' })
-                      push([])
+                      reset(graph ? (relationMap ? 'doc' : 'page') : 'graph')
                     }}
                   >
                     {graph ? <List /> : <Network />}
                   </Btn>
-                  <Btn
-                    className="icon"
-                    tip="筛选标签与关系"
-                    aria-pressed={tags.length > 0}
-                    onClick={() => modal('filters')}
-                  >
-                    <SlidersHorizontal />
-                  </Btn>
+                  {!relationMap && (
+                    <Btn
+                      className="icon"
+                      tip="筛选标签与关系"
+                      aria-pressed={tags.length > 0}
+                      onClick={() => modal('filters')}
+                    >
+                      <SlidersHorizontal />
+                    </Btn>
+                  )}
                 </>
+              )}
+              {view === 'source' && (
+                <Btn tip="查看整理与发布" onClick={() => reset('publish')}>
+                  <Sparkles />
+                  自动整理
+                </Btn>
+              )}
+              {view === 'publish' && (
+                <Btn tip="返回知识源" onClick={() => reset('source')}>
+                  <ArrowLeft />
+                  知识源
+                </Btn>
               )}
               <Btn tip="刷新当前知识库" className="icon" onClick={refresh}>
                 <RefreshCw />
@@ -768,7 +787,7 @@ function Workspace(
                   items={[
                     { label: '添加文件', icon: <Files />, action: () => modal('upload') },
                     {
-                      label: '新建知识页',
+                      label: '新建知识主题',
                       icon: <FilePenLine />,
                       action: () => modal('edit', { folderId: rule.folderId, folder: rule.folderName }),
                     },
@@ -843,30 +862,17 @@ function Workspace(
             <>
               <div className="k-column">
                 {graph && !full && (
-                  <div className="k-bar k-tools">
-                    <Btn
-                      tip="查看来源、原文和引用"
-                      aria-pressed={docMap}
-                      onClick={() => {
-                        push([])
-                        setMap('docs')
-                      }}
-                    >
-                      <Files />
-                      资料关系
-                    </Btn>
-                    <Btn
-                      tip="查看知识页之间的关系"
-                      aria-pressed={!docMap}
-                      onClick={() => {
-                        push([])
-                        setMap('pages')
-                      }}
-                    >
-                      <Network />
-                      知识页关系
-                    </Btn>
-                  </div>
+                  <RelationModes
+                    mode={mapMode}
+                    change={(v) => {
+                      if (v === mapMode) return
+                      push([])
+                      setMap(v)
+                      setConcept('')
+                      mode(false)
+                      scope(-1)
+                    }}
+                  />
                 )}
                 {draft && (
                   <div className="k-tasks">
@@ -881,7 +887,7 @@ function Workspace(
                       </Btn>
                     )}
                     {!!lib.stale && (
-                      <Btn tip="核对资料变化的知识页" onClick={() => reset('page', { state: 'review' })}>
+                      <Btn tip="核对资料变化的知识主题" onClick={() => reset('page', { state: 'review' })}>
                         <BookOpen />
                         引用待核对 {lib.stale}
                       </Btn>
@@ -987,11 +993,28 @@ function Workspace(
                     {writePage}
                   </div>
                 )}
-                {docMap ? (
-                  <EvidenceGraph
-                    call={call}
-                    epoch={epoch}
-                    open={open}
+                {relationMap ? (
+                  <Relations
+                    {...shared}
+                    key={mapMode}
+                    mode={mapMode}
+                    initial={initialConcept}
+                    expandConcept={(name) => {
+                      setConcept(name)
+                      setMap('concept')
+                    }}
+                    full={full}
+                    focus={focus}
+                    active={props.active}
+                    reading={!!target}
+                    open={(r) => {
+                      focus(false)
+                      open(r)
+                    }}
+                    ask={(name) =>
+                      modal('ask', { question: '请根据本库原文解释「' + name + '」，并列出出处。' })
+                    }
+                    upload={() => modal('upload')}
                     source={(sourceId) => reset('doc', { sourceId })}
                   />
                 ) : graph ? (
@@ -1099,22 +1122,34 @@ function Workspace(
                       (view === 'page' ? (
                         <div className="k-empty k-page-intro">
                           <BookOpen />
-                          <h2>还没有已发布的知识页</h2>
-                          <p>
-                            知识页是整理后可以反复查阅的笔记。比如从《部署手册》提炼一份《上线检查清单》，并保留原文出处。
-                          </p>
+                          <h2>还没有知识主题</h2>
+                          <p>开启自动整理后，系统按主题合并多份资料里的事实并保留出处。问原文无需先整理。</p>
+                          <div className="k-inline">
+                            <Btn
+                              tip="按知识源设置自动整理和发布"
+                              className="primary"
+                              onClick={() => reset('publish')}
+                            >
+                              <Sparkles />
+                              设置自动整理
+                            </Btn>
+                            {usableDocs ? (
+                              <Btn tip="直接询问原始资料" onClick={() => modal('ask')}>
+                                <Search />
+                                问原文
+                              </Btn>
+                            ) : (
+                              <Btn tip="添加资料" onClick={() => modal('upload')}>
+                                <Plus />
+                                添加资料
+                              </Btn>
+                            )}
+                          </div>
                           <div className="k-inline">
                             {fromDoc}
                             {writePage}
                             {drafts}
                           </div>
-                          <p className="k-hint">
-                            写好后提交审核，采纳发布后，已获授权的会话就能检索这篇笔记。直接问原文无需发布。
-                          </p>
-                          <Btn tip="按知识源设置自动整理和发布" onClick={() => reset('publish')}>
-                            <Sparkles />
-                            设置自动整理
-                          </Btn>
                         </div>
                       ) : (
                         <div className="k-empty">
@@ -1149,7 +1184,7 @@ function Workspace(
                     )}
                   </div>
                 )}
-                {pager}
+                {!relationMap && pager}
                 {!draft && !full && (
                   <div className="k-ask">
                     <span>
@@ -1313,7 +1348,7 @@ function Workspace(
         />
       )}
       {dialog === 'deleteCollection' && (
-        <Modal title="删除智能集合？" description="保留所有知识页和原始资料。" close={close}>
+        <Modal title="删除智能集合？" description="保留所有知识主题和原始资料。" close={close}>
           <Save
             tip="确认删除集合"
             run={async () => {
@@ -1381,7 +1416,8 @@ function Lookup({
             checked={!!local}
             onChange={(e) => keep({ ...state, local: e.currentTarget.checked })}
           />{' '}
-          仅在本机查找 · XERJ {lib.searchEndpoint.url} {lib.searchEndpoint.includeRaw ? '含原文' : '仅知识页'}
+          仅在本机查找 · XERJ {lib.searchEndpoint.url}{' '}
+          {lib.searchEndpoint.includeRaw ? '含原文' : '仅知识主题'}
         </label>
       )}
       {value?.warning && (
@@ -1419,7 +1455,7 @@ function Lookup({
             {p.kind === 'doc' ? <Files /> : <BookOpen />}
             <span className="k-summary">
               <b className="k-truncate">
-                {p.name} · {p.kind === 'doc' ? p.locator : '知识页'}
+                {p.name} · {p.kind === 'doc' ? p.locator : '知识主题'}
               </b>
               <span className="k-hit-body">{p.excerpt}</span>
             </span>

@@ -104,7 +104,7 @@ export function Editor({ seed, call, done, close, refresh, notify }: EditorProps
   }
   return (
     <Modal
-      title={manual ? '添加原始资料' : draft ? '审核知识页' : seed.pageId ? '修改知识页' : '新建知识页'}
+      title={manual ? '添加原始资料' : draft ? '审核知识主题' : seed.pageId ? '修改知识主题' : '新建知识主题'}
       close={() => (dirty ? leave(true) : close())}
       className="k-editor"
     >
@@ -126,7 +126,7 @@ export function Editor({ seed, call, done, close, refresh, notify }: EditorProps
               <Quote />
               引用资料
             </Btn>
-            <Btn tip="添加同库知识页关系" onClick={() => show('page')}>
+            <Btn tip="添加同库知识主题关系" onClick={() => show('page')}>
               <Link2 />
               关联
             </Btn>
@@ -352,7 +352,7 @@ export function Reader(props: ReaderProps) {
             {value.origin} · {date(value.updated)}
           </div>
           {!value.refs?.length && (
-            <p className="k-hint">尚无原文引用。可添加依据，或以个人撰写的知识页发布。</p>
+            <p className="k-hint">尚无原文引用。可添加依据，或以个人撰写的知识主题发布。</p>
           )}
           {value.reason && <p className="k-danger">{value.reason}</p>}
           {value.state === 'pending' && (
@@ -472,7 +472,7 @@ function Content(props: ReaderProps & { data: Row }) {
       {!!value?.items.length && <h3>关联知识</h3>}
       {value?.items.map((r: Row) => (
         <div key={r.from + r.to}>
-          <Btn className="nav" tip="查看关联知识页" onClick={() => open({ id: r.id })}>
+          <Btn className="nav" tip="查看关联知识主题" onClick={() => open({ id: r.id })}>
             <Link2 />
             <span className="k-truncate">{r.title}</span>
             <small>
@@ -597,7 +597,7 @@ export function Ask({
       {lib.searchEndpoint && !local && (
         <span className="k-hint">
           已启用 XERJ · {lib.searchEndpoint.url}
-          {lib.searchEndpoint.includeRaw ? ' · 含原文' : ' · 仅知识页'}
+          {lib.searchEndpoint.includeRaw ? ' · 含原文' : ' · 仅知识主题'}
         </span>
       )}
       <div className="k-inline">
@@ -632,6 +632,7 @@ export function Ask({
         <>
           <strong>
             {result.mode === 'model' ? '模型回答' : result.mode === 'empty' ? '依据不足' : '原文摘录'} ·{' '}
+            {result.evidence.some((e: Row) => e.hops) && '图谱关联 · '}
             {result.retrieval === 'xerj' ? 'XERJ 与本地检索' : '本地检索'}
           </strong>
           {result.warning && <span className="k-danger">{result.warning}</span>}
@@ -664,7 +665,8 @@ export function Ask({
                 })
               }}
             >
-              [{j + 1}] {e.title} · {e.kind === 'doc' ? e.locator : '知识页'}
+              [{j + 1}] {e.hops ? e.hops + ' 跳关联 · ' : ''}
+              {e.title} · {e.kind === 'doc' ? e.locator : '知识主题'}
             </Btn>
           ))}
           {result.mode !== 'empty' && result.evidence.length > 0 && (

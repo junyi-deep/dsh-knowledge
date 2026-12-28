@@ -17,7 +17,10 @@ const archives = [process.argv[2], process.argv[3]].map((path) => {
   return realpathSync(path)
 })
 const cli = realpathSync(process.env.CLAUDE_BIN || '/opt/homebrew/bin/claude')
-const task = 'What is the SyntheticOrbit code in my selected file?'
+const task = 'SyntheticOrbit 的交付代号是什么？'
+const followup = '那它的编号呢？'
+const unrelated = '请直接计算 23 加上 17 的结果。'
+const skip = '不用查知识库，回复收到。'
 const answer = 'SyntheticOrbit is ORBIT-417.'
 const trace = []
 let status,
@@ -30,10 +33,29 @@ async function nextReply(body) {
   const names = body.tools?.map((t) => t.name) || []
   const messages = JSON.stringify(body.messages)
   if (!messages.includes(task) || !names.length) return { type: 'text', text: 'Synthetic reference' }
+  if (messages.includes(skip)) return { type: 'text', text: 'No lookup requested.' }
+  if (messages.includes(unrelated)) {
+    assert(JSON.stringify(body).includes('Do not search for this turn.'), 'Changed guidance missing')
+    return { type: 'text', text: 'Arithmetic result 40.' }
+  }
+  if (messages.includes(followup)) return { type: 'text', text: 'Follow-up recorded.' }
   const wire = /mcp__dshteam_[a-z0-9]+__knowledge_search/
   const search = names.find((n) => wire.test(n)) || messages.match(wire)?.[0]
   assert(search, 'Missing knowledge_search in Bridge directory')
-  assert.match(JSON.stringify(body), /use knowledge_search before answering/)
+  const before = await status()
+  assert.equal(before.preflight.state, 'matched', JSON.stringify(before.preflight))
+  assert.equal(before.preflight.hits, 1)
+  assert.equal(before.localHits.length, 1)
+  assert.equal(before.localHits[0].quote, answer)
+  assert(
+    JSON.stringify(body).includes('For the current question, use knowledge_search before answering'),
+    'Dynamic guidance did not reach the model',
+  )
+  if (!messages.includes('toolu_hit')) {
+    assert(!JSON.stringify(body).includes('ORBIT-417'), 'Preflight sent a private quote')
+    assert(!JSON.stringify(body).includes('Synthetic source'), 'Preflight sent a private title')
+    assert.deepEqual(before.hits, [])
+  }
   assert.doesNotMatch(JSON.stringify(body), /__knowledge_propose|PRIVATE-743/)
   if (!names.includes(search)) {
     assert(names.includes('ToolSearch') && !messages.includes('toolu_select'))
@@ -169,6 +191,23 @@ try {
   assert.deepEqual(before.backend, { kind: 'bridge', provider: 'acp-claude' })
   assert.deepEqual(before.tools, ['knowledge_search', 'knowledge_read', 'knowledge_neighbors'])
   assert.deepEqual(before.lastSearch, { state: 'never' })
+  assert.equal(before.mode, 'smart')
+  assert.equal(before.preflight.state, 'idle')
+  const button = (name) => page.getByRole('button', { name, exact: typeof name === 'string' }).first()
+  await button('为当前会话添加资料').click()
+  for (const [label, mode] of [
+    ['优先', 'priority'],
+    ['按需', 'manual'],
+    ['智能', 'smart'],
+  ]) {
+    const option = button(new RegExp('^' + label + '检索'))
+    await option.click()
+    await until(
+      async () => (await option.getAttribute('aria-pressed')) === 'true' && (await status()).mode === mode,
+      'Waiting for retrieval preference',
+    )
+  }
+  await button('关闭窗口').click()
   await page.locator('[data-composer-input=true]').fill(task)
   await page.getByRole('button', { name: 'Send message' }).click()
   // Loopback has no Claude server-side auto-approval service. Approve only the
@@ -191,16 +230,59 @@ try {
   assert.equal(after.hits[0].quote, answer)
   assert(Number.isSafeInteger(after.lastSearch.at))
   assert.deepEqual(after.lastSearch, { state: 'success', hits: 1, at: after.lastSearch.at })
+  await button(/将本轮问答和出处保存/).waitFor({ timeout: 10000 })
+  await button(/将本轮问答和出处保存/).click()
+  await page.getByRole('textbox', { name: '问答正文' }).waitFor({ timeout: 8000 })
+  assert.equal(await page.getByRole('textbox', { name: '问答正文' }).inputValue(), answer)
+  await button('将问答保存到待处理，不直接发布').click()
+  await page.getByText(/已存入「Bridge fixture/).waitFor({ timeout: 8000 })
+  const saved = (await call('draft.list', { libraryId })).items[0]
+  const captured = await call('draft.get', { libraryId, id: saved.id })
+  assert.equal(captured.state, 'pending')
+  assert.equal(captured.origin, '会话问答')
+  assert.equal(captured.refs[0].doc, docId)
+  assert.equal(captured.refs[0].quote, answer)
+  assert.equal((await call('library.info', { libraryId })).pages, 0)
+  await button('关闭窗口').click()
+  console.log('Verified owner-triggered answer capture, original citation and no direct publication')
+  const ask = async (text, reply) => {
+    await page.locator('[data-composer-input=true]').fill(text)
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await until(
+      async () => page.getByText(reply, { exact: true }).first().isVisible(),
+      'Missing response for ' + text,
+    )
+    const result = await status()
+    assert.deepEqual(result.hits, [])
+    assert.deepEqual(result.lastSearch, { state: 'never' })
+    return result
+  }
+  const again = await ask(followup, 'Follow-up recorded.')
+  assert.equal(again.preflight.state, 'matched')
+  assert.equal(again.localHits.length, 1)
+  await page
+    .getByRole('button', { name: /查看本机匹配「Synthetic source」/ })
+    .first()
+    .waitFor({ timeout: 10000 })
+  const other = await ask(unrelated, 'Arithmetic result 40.')
+  assert.equal(other.preflight.state, 'skipped')
+  assert.deepEqual(other.localHits, [])
+  const optedOut = await ask(skip, 'No lookup requested.')
+  assert.equal(optedOut.preflight.state, 'skipped')
+  assert.deepEqual(optedOut.localHits, [])
   await call('grant.set', { ...grant, expectedRevision: 1 })
   const revoked = await status()
   assert.deepEqual(revoked.tools, [])
   assert.deepEqual(revoked.hits, [])
+  assert.deepEqual(revoked.localHits, [])
+  assert.equal(revoked.preflight.state, 'idle')
   assert.deepEqual(revoked.lastSearch, { state: 'never' })
   console.log(
     'DSH + Agent Bridge + Claude Code (loopback)',
     before.backend,
     trace,
     after.lastSearch,
+    [after, again, other, optedOut].map((result) => result.preflight.state),
     'revoked',
   )
 } finally {

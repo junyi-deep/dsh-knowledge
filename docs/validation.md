@@ -1,5 +1,13 @@
 # 验证记录
 
+## 0.6.0 自动检索、图谱与知识主题
+
+- [真实模型检索](../scripts/test-claude-auto.mjs)在独立的本机 DSH 配置中安装知识库和 dsh-agent-bridge，以 Claude Code 作为内核。测试临时生成一个随机验收编号，只授权包含该编号的一份原文。另一份同名项目的资料包含错误编号。测试直接问「AuroraPier 项目的验收编号是多少？」，检查本机匹配、模型实际检索、命中文档 ID 和最终编号。随后用一条算术题检查工具没有被调用，最后撤权。允许本轮合成资料的知识库工具通过正常审批，不变更权限策略。测试结论只覆盖本次模型、问题和配置。
+- [可重复的 Bridge 测试](../scripts/test-live-bridge.mjs)采用相同的真实宿主、Bridge 和 Claude Code，但由本机响应服务控制每步推理。验证三种模式、按需发现工具、未命中、越权、命中、保存本轮问答到待审核、追问、明确要求跳过及撤销。[预检测试](../scripts/test-retrieval.mjs)验证单份文档授权和会话持久化，检查仅本地可见的回看凭据不能用于外部读取。
+- [原文图谱](../scripts/test-concepts.mjs)覆盖中英文、原文引句、模型补充、同义关系、反向关系拒绝、版本变化、跨库隔离、冲突、恢复和两跳检索。[图谱面板](../scripts/test-live-relations.mjs)检查零主题时的图谱、交互、冲突对照、出处、增量、文档与来源视图和窄屏布局。
+- [主题维护](../scripts/test-topics.mjs)验证同句多来源、同文多主题、冲突、人工编辑保护、分段与失败重试。[DSH 发布](../scripts/test-live-publish.mjs)另用两个文件和独立只读 MCP 客户端验证跨资料合并及更新后清除旧引文。主题生成使用固定格式的合成模型结果，测试不衡量开放文本的主题判断质量。
+- [升级](../scripts/test-live-storage.mjs)用独立的 0.5.1 资料库升级，等候 123 份成功原文在本机补建图谱，并检查失败的 19 份资料、原有会话权限及 MCP 角色。
+
 ## 0.5.1 Windows Word、会话权限与工具反馈
 
 - [Word 专项](../scripts/test-word.mjs)在清空 PATH 的工作线程读取合成 DOC 和 DOCX，验证中文、表格、段落、修订与错误诊断。用打包后的服务验证手动导入、本地知识源、旧错误提示、重试、重复上传恢复、原编号与检索结果。Windows 工作流覆盖构建和这些测试，未启动 Windows 桌面应用。
@@ -60,11 +68,14 @@
 
 ## 复测
 
-先执行首页构建与常规测试。宿主测试需要已安装上述 macOS 版 DSH Tauri、其命令行依赖和 Playwright Chromium。升级回归还需要本地 Git 标签 `v0.3.0`、`v0.4.0` 和 `v0.5.0`。目录检查不通过时脚本会拒绝运行。
+先执行首页构建与常规测试。宿主测试需要已安装上述 macOS 版 DSH Tauri、其命令行依赖和 Playwright Chromium。升级回归还需要本地 Git 标签 `v0.3.0`、`v0.4.0`、`v0.5.0` 和 `v0.5.1`。目录检查不通过时脚本会拒绝运行。
 
 ```sh
 npm pack --ignore-scripts --pack-destination /tmp
-pkg=/tmp/dsh-knowledge-0.5.1.tgz
+pkg=/tmp/dsh-knowledge-0.6.0.tgz
+node scripts/test-live-storage.mjs "$pkg" 0.5.1
+node scripts/test-live-relations.mjs "$pkg"
+node scripts/test-live-bridge.mjs "$pkg" /path/to/dsh-agent-bridge.tgz
 node scripts/test-live-dsh.mjs "$pkg" --documents
 node scripts/test-live-owner.mjs "$pkg"
 node scripts/test-live-publish.mjs "$pkg"
@@ -83,6 +94,8 @@ node scripts/test-word.mjs
 node scripts/test-sync-ocr.mjs
 node scripts/test-sync.mjs --scale --ui
 ```
+
+真实模型复测可单独执行 `node scripts/test-claude-auto.mjs "$pkg" /path/to/dsh-agent-bridge.tgz --live`。需要 macOS 本机 Claude Code 的模型环境已在 `~/.claude/settings.json` 配置。仅测试进程读取模型路由和认证配置，合成问题与命中的合成资料会发送给已配置的提供方，可能消耗额度。测试不会向真实知识库写入合成资料。
 
 `test-live-dsh` 默认使用本机定序响应。设置生成器的测试需要已登录 Codex CLI，会消耗模型额度，仅允许合成输入。XERJ 测试须先按[引擎说明](xerj.md)准备独立二进制和模型。CI 在 macOS 运行构建、类型检查、许可清单、离线 UI、本地核心测试和 Word 测试，在 Windows 独立构建并执行 Word 专项测试。
 

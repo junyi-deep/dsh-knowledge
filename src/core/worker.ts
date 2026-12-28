@@ -1,4 +1,5 @@
-import { grantCall, initGrants } from './grants.ts'
+import { KnowledgeMap } from './knowledge-map.ts'
+import { grantCall, initGrants, sessionPreflight } from './grants.ts'
 import { importCall, closeUploads, sweepUploads } from './imports.ts'
 import { unsupported } from './passages.ts'
 import { Storage } from './storage.ts'
@@ -49,6 +50,8 @@ function open() {
     listIds: s.listIds.bind(s),
   })
   const catalog = new Catalog(s, engine)
+  const map = new KnowledgeMap(s)
+  catalog.map = map
   const sync = createSync({
     db,
     dir: paths.root,
@@ -68,12 +71,14 @@ function open() {
     sync.start()
     engine.start()
     publisher.start()
+    map.wake()
   })
   return { s, db, catalog, sync, clients, engine, init }
 }
 let { s, db, catalog, sync, clients, engine, init } = open()
 async function stop() {
   catalog.publisher?.close()
+  catalog.map?.stop()
   closeUploads()
   await Promise.all([sync.close(), engine.close(), clients.close()])
   s.close()
@@ -158,6 +163,7 @@ async function ask(i: Row, parent: string, signal: AbortSignal) {
       id: p.id,
       title: p.title,
       kind: p.kind,
+      hops: hit.hops,
       text,
       revision: p.revision,
       refs,
@@ -220,6 +226,26 @@ async function ask(i: Row, parent: string, signal: AbortSignal) {
 }
 function change(op: string, i: Row) {
   const l = i.libraryId
+  if (op === 'answer.save') {
+    const current = grantCall(s, 'grant.session', { sessionId: i.sessionId }) as Row
+    const hits: Row[] = current.hits
+    if (
+      !hits.length ||
+      hits.some((h) => h.libraryId !== l) ||
+      JSON.stringify(hits.map((h) => h.ticket)) !== JSON.stringify(i.tickets)
+    )
+      fail('引用范围或本轮回答已变化，请重新打开')
+    const refs: Row[] = [],
+      links: Row[] = []
+    for (const h of hits) {
+      const p = s.row(l, h.id)
+      if (p.kind === 'doc')
+        refs.push({ doc: p.id, sourceRev: p.revision, quote: h.quote, locator: h.locator })
+      else if (!links.some((r) => r.target === p.id))
+        links.push({ target: p.id, type: '参考', evidence: h.quote.slice(0, 600) })
+    }
+    return catalog.draft({ libraryId: l, title: i.title, body: i.body, refs, links }, '会话问答')
+  }
   if (op === 'doc.add') {
     const text = required(i.text, 2000000)
     const id = uid()
@@ -255,6 +281,8 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     else fail('存储目录正在迁移，请稍后再试', 'BUSY')
   }
   if (op !== 'system.close' || actor) storage.paths.require('root')
+  if (op === 'knowledge_preflight' && actor && 'sessionId' in actor)
+    return sessionPreflight(catalog, actor, i, signal)
   if (actor) return catalog.agent(op, i, actor, signal)
   if (op === 'system.ready') return { ready: true }
   if (op === 'system.close') {
@@ -264,6 +292,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     lock.close()
     return { closed: true }
   }
+  if (op === 'grant.mode') return s.tx(() => grantCall(s, op, i))
   if (op === 'grant.session') return grantCall(s, op, i)
   if (op === 'storage.status') return storage.status(s)
   if (op === 'storage.preview') return storage.preview(s, i)
@@ -291,6 +320,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
       ? catalog.lookup(l, query, n, signal, undefined, !!i.localOnly)
       : catalog.search(l, query, n, signal, !!i.raw, undefined, !!i.localOnly)
   }
+  if (op.startsWith('concept.')) return catalog.map!.call(op, i)
   if (op === 'graph') return catalog.graph(i)
   if (op === 'neighbors') return { items: catalog.neighbors(l, i.id, pageSize(i.limit)) }
   if (op === 'snapshot') return catalog.export(l)

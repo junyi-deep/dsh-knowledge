@@ -1198,7 +1198,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
               </Btn>
             </div>
             <p className="k-hint">
-              在会话输入框旁打开知识库，选择「按知识源选择」并确认后，即可提问。生成知识页请设置「发布策略」。
+              在会话输入框旁打开知识库，选择「按知识源选择」并确认后，即可提问。生成知识主题请设置「发布策略」。
             </p>
             {context.errors > 0 && (
               <div className="sync-retry">

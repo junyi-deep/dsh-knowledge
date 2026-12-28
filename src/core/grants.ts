@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import type { Catalog } from './catalog.ts'
+import { retrievalTerms } from './retrieval.ts'
 import { type Actor, type Row, type Store, fail, guard, required, uid } from './store.ts'
 
 // Additional access is opt-in. Existing grants have no row here. Parent keys
@@ -12,6 +14,12 @@ export function initGrants(s: Store) {
     CREATE TABLE IF NOT EXISTS kb_client_scope (
       clientId TEXT PRIMARY KEY REFERENCES kb_clients(id) ON DELETE CASCADE,
       scope TEXT, lastCall INTEGER);
+    CREATE TABLE IF NOT EXISTS kb_session_retrieval (
+      session TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK (mode IN ('smart','priority','manual')));
+    DELETE FROM kb_session_retrieval WHERE NOT EXISTS (
+      SELECT 1 FROM kb_grants g JOIN kb_libraries l ON g.libraryId=l.id
+      LEFT JOIN kb_session_scope a ON g.session=a.session AND g.libraryId=a.libraryId
+      WHERE g.session=kb_session_retrieval.session AND l.deleted=0 AND (g.access<>'off' OR a.scope IS NOT NULL));
   `)
 }
 const ids = z.array(z.string().min(1).max(512)).max(100).default([])
@@ -145,10 +153,14 @@ type Ticket = {
   locator?: string
   segment?: number
   kind: string
+  local?: boolean
+  turn?: string
 }
+type Turn = { id: string; scope: string; anchor?: string }
+const turns = new WeakMap<Store, Map<string, Turn>>()
 const recent = new WeakMap<Store, Map<string, Ticket>>()
 const key = (a: Actor) => ('sessionId' in a ? 's:' + a.sessionId : 'c:' + a.clientId)
-function remember(s: Store, actor: Actor, g: Row, r: Row, kind: string, quote: string) {
+function remember(s: Store, actor: Actor, g: Row, r: Row, kind: string, quote: string, local = false) {
   if (!quote) return
   const records = recent.get(s) ?? new Map<string, Ticket>()
   recent.set(s, records)
@@ -163,6 +175,8 @@ function remember(s: Store, actor: Actor, g: Row, r: Row, kind: string, quote: s
     locator: publicLocator(r.locator),
     segment: r.segment,
     kind,
+    local,
+    turn: 'sessionId' in actor ? turns.get(s)?.get(actor.sessionId)?.id : undefined,
   })
   if (records.size > 500) records.delete(records.keys().next().value!)
   return ticket
@@ -182,6 +196,7 @@ export function agentHit(s: Store, actor: Actor, g: Row, r: Row, kind: string) {
       kind,
       id: item.id,
       docId: item.id,
+      ...(r.hops ? { hops: r.hops } : {}),
       pageId: ticket,
       revision: item.revision,
       name: item.title,
@@ -213,7 +228,7 @@ function resolveTicket(s: Store, actor: Actor, g: Row, ticket: string) {
 }
 export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string) {
   const hit = resolveTicket(s, actor, g, ticket)
-  if (!hit || hit.kind !== 'doc') return
+  if (!hit || hit.local || hit.kind !== 'doc') return
   const { id, libraryId, title, revision, quote, locator } = hit
   return {
     page: {
@@ -246,6 +261,94 @@ function inventory(s: Store, libraryId: string) {
   )
 }
 
+function retrievalMode(s: Store, session: string) {
+  return s.one('SELECT mode FROM kb_session_retrieval WHERE session=?', session)?.mode ?? 'smart'
+}
+
+// The owner can open local matches. Tool callers only get ordinary tool
+// results after approval. A preflight ticket cannot be used by knowledge_read.
+export async function sessionPreflight(
+  catalog: Catalog,
+  actor: { sessionId: string },
+  input: Row,
+  signal: AbortSignal,
+) {
+  const s = catalog.s
+  const session = required(actor.sessionId, 256)
+  const grants = actorGrants(s, actor)
+  if (!grants.length) fail('会话未获授权', 'FORBIDDEN')
+  const mode = retrievalMode(s, session)
+  const records = turns.get(s) ?? new Map<string, Turn>()
+  turns.set(s, records)
+  const previous = records.get(session)
+  const turn: Turn = { id: uid(), scope: JSON.stringify(grants) }
+  records.delete(session)
+  records.set(session, turn)
+  if (records.size > 500) records.delete(records.keys().next().value!)
+  const status = (state: string, hits = 0) => ({ mode, state, hits, at: Date.now() })
+  if (mode === 'manual') return status('manual')
+  const terms = retrievalTerms(
+    typeof input.question === 'string' ? input.question : '',
+    previous?.scope === turn.scope ? previous?.anchor : undefined,
+    mode === 'priority',
+  )
+  if (!terms) return status('skipped')
+  const candidates = new Map<string, { g: Row; row: Row; term: string }>()
+  const deadline = Date.now() + 950
+  let failed = false
+  outer: for (const term of terms) {
+    for (const g of grants) {
+      for (const raw of [true, false]) {
+        if (raw ? !g.raw || (!g.raw.docIds.length && !g.raw.sourceIds.length) : g.access === 'off') continue
+        if (Date.now() > deadline) {
+          failed = true
+          break outer
+        }
+        try {
+          const result = await catalog.search(
+            g.libraryId,
+            term,
+            2,
+            signal,
+            raw,
+            raw ? g.raw : undefined,
+            true,
+          )
+          for (const row of result.items) {
+            if (
+              !row.quote ||
+              !(row.quote.toLowerCase().includes(term) || row.name.toLowerCase().includes(term))
+            )
+              continue
+            const id = JSON.stringify([g.libraryId, row.id])
+            if (!candidates.has(id)) candidates.set(id, { g, row, term })
+            if (candidates.size >= 3) break outer
+          }
+        } catch {
+          signal.throwIfAborted()
+          failed = true
+        }
+      }
+    }
+    if (candidates.size) break
+  }
+  signal.throwIfAborted()
+  if (
+    records.get(session) !== turn ||
+    JSON.stringify(actorGrants(s, actor)) !== turn.scope ||
+    mode !== retrievalMode(s, session)
+  )
+    fail('访问权限已变更', 'REVOKED')
+  let hits = 0
+  for (const { g, row, term } of [...candidates.values()].reverse()) {
+    if (!eligible(s, g, row.id, row.revision)) continue
+    remember(s, actor, g, row, row.kind, row.quote, true)
+    turn.anchor = term
+    hits++
+  }
+  return status(hits ? 'matched' : failed ? 'failed' : 'empty', hits)
+}
+
 export function grantCall(s: Store, op: string, i: Row) {
   if (op === 'grant.preview') {
     const raw = scope.parse(i.raw)
@@ -262,6 +365,12 @@ export function grantCall(s: Store, op: string, i: Row) {
   if (op === 'grant.check') {
     const grants = actorGrants(s, actor)
     return { read: !!grants.length, propose: grants.some((r) => r.access === 'propose') }
+  }
+  if (op === 'grant.mode') {
+    if (!actorGrants(s, actor).length) fail('请先为当前会话选择知识库资料')
+    if (!['smart', 'priority', 'manual'].includes(i.mode)) fail('请选择检索方式')
+    s.run('INSERT OR REPLACE INTO kb_session_retrieval VALUES(?,?)', session, i.mode)
+    return { mode: i.mode }
   }
   if (op === 'grant.session') {
     const grants: Row[] = s
@@ -291,18 +400,22 @@ export function grantCall(s: Store, op: string, i: Row) {
         return { ...g, visibility: state, hasDocuments, stalePages }
       })
     const hits: Row[] = []
+    const localHits: Row[] = []
+    const turn = turns.get(s)?.get(session)
     for (const [ticket, t] of [...(recent.get(s) ?? [])].reverse()) {
-      if (t.actor !== key(actor)) continue
+      if (t.actor !== key(actor) || t.turn !== turn?.id) continue
+      const list = t.local ? localHits : hits
+      if (list.length >= 5) continue
       const grant = grants.find((g) => g.libraryId === t.libraryId)
       if (
         !grant ||
         grant.visibility !== 'ready' ||
-        hits.some((r) => r.libraryId === t.libraryId && r.id === t.id && r.quote === t.quote)
+        list.some((r) => r.libraryId === t.libraryId && r.id === t.id && r.quote === t.quote)
       )
         continue
       const hit = resolveTicket(s, actor, grant, ticket)
       if (hit)
-        hits.push({
+        list.push({
           id: hit.id,
           ticket,
           title: hit.title,
@@ -310,9 +423,8 @@ export function grantCall(s: Store, op: string, i: Row) {
           quote: hit.quote,
           libraryId: hit.libraryId,
         })
-      if (hits.length === 5) break
     }
-    return { grants, hits }
+    return { grants, hits, localHits, mode: retrievalMode(s, session) }
   }
   const l = required(i.libraryId)
   if (op === 'grant.citation') {
@@ -348,6 +460,8 @@ export function grantCall(s: Store, op: string, i: Row) {
   const version = (row?.version ?? 0) + 1
   s.run('INSERT OR REPLACE INTO kb_grants VALUES(?,?,?,?)', session, l, i.access, version)
   if (serialized) s.run('INSERT INTO kb_session_scope VALUES(?,?,?)', session, l, serialized)
+  turns.get(s)?.delete(session)
+  if (!actorGrants(s, actor).length) s.run('DELETE FROM kb_session_retrieval WHERE session=?', session)
   s.touch(l, 'grant.' + (serialized ? 'raw.' : '') + i.access, session)
   return { access: i.access, version, ...(serialized ? { raw: JSON.parse(serialized) } : {}) }
 }

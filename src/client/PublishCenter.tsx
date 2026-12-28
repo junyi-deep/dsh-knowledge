@@ -25,7 +25,7 @@ type Props = {
   sourceId?: string
   close?: () => void
 }
-const modes: Row = { collect: '只收录原文', review: '整理后审核', auto: '自动发布' }
+const modes: Row = { collect: '仅索引原文', auto: '自动整理知识', review: '整理后审核' }
 const labels: Row = {
   queued: '排队中',
   running: '整理中',
@@ -200,18 +200,31 @@ function Policy({ info, call, done }: PolicyProps) {
           ))}
         </div>
         {!enabled ? (
-          <p>原文可直接检索和提问。需要知识页时，从原文选取内容整理。</p>
+          <p>只在本机提取关系，不调用整理模型。授权后可直接问原文，无需发布。</p>
         ) : (
           <>
-            <h4>发布目标</h4>
+            <p className="k-hint">
+              {auto
+                ? '证据一致时自动发布，发现冲突或人工编辑会转入待处理。'
+                : '先生成草稿，采纳后才对获准读者可见。'}
+            </p>
+            <label className="pub-check">
+              <input
+                type="checkbox"
+                checked={!!cfg.fusion && !cfg.target}
+                onChange={(e) => set({ fusion: e.currentTarget.checked, target: '' })}
+              />
+              按主题合并多份资料，随原文更新
+            </label>
+            <h4>主题目录与目标</h4>
             <div className="pub-bar">
-              <Btn tip="选择知识页目录" onClick={() => show('folder')}>
+              <Btn tip="选择知识主题目录" onClick={() => show('folder')}>
                 <Folder />
                 {cfg.folderId ? folder : '沿用资料目录'}
               </Btn>
-              <Btn tip="指定已有知识页，变更前始终核对" onClick={() => show('page')}>
+              <Btn tip="指定已有知识主题，变更前始终核对" onClick={() => show('page')}>
                 <FileText />
-                {cfg.target ? target : '逐份整理成页'}
+                {cfg.target ? target : cfg.fusion ? '按主题自动归类' : '逐份摘录'}
               </Btn>
               {(cfg.folderId || cfg.target) && (
                 <Btn tip="恢复逐份整理和原目录" onClick={() => set({ folderId: '', target: '' })}>
@@ -229,12 +242,19 @@ function Policy({ info, call, done }: PolicyProps) {
               />
             </label>
             <p className="k-hint">
-              同名、证据不足、已有人工修改或可能冲突时转审核。指定已有知识页会保留原目录，并提交修改建议。
+              {cfg.target
+                ? '只向指定主题提交修改建议，保留原目录。'
+                : cfg.fusion
+                  ? '同库自动生成的同名主题会合并并注明出处。仅在本机合并，不向模型发送其他资料。'
+                  : '每份资料分别摘录原句。'}
             </p>
             <h4>DSH 默认模型</h4>
             <p className="k-hint">
-              在 DSH
-              设置选择模型。仅发送这份来源的标题、提取正文和整理规则。每份完整发送一次，超限暂停该项。只统计输入字符，费用由模型提供方决定。
+              在 DSH 设置选择模型。仅发送此次来源的标题、提取正文和整理规则。
+              {cfg.fusion && !cfg.target
+                ? '长文会分段处理，达到每日上限后可次日重试。'
+                : '每份完整发送一次，超限暂停该项。'}
+              按输入字符限制用量，实际费用由提供方决定。
             </p>
             <div className="pub-limits">
               <label>
@@ -261,12 +281,12 @@ function Policy({ info, call, done }: PolicyProps) {
             <small>本来源今日已计 {info.spent} 字符，按本地日期重置。</small>
             <label className="pub-check">
               <input type="checkbox" checked={authorized} onChange={(e) => allow(e.target.checked)} />
-              允许后台交给 DSH 当前默认模型处理，切换模型会更改接收方
+              允许后台交给 DSH 当前默认模型处理，切换模型会更改接收方。提取的关系会加入本库图谱。
             </label>
             {auto && (
               <label className="pub-check">
                 <input type="checkbox" checked={confirmed} onChange={(e) => confirm(e.target.checked)} />
-                确认在本库自动发布，已授权读取知识页的会话和连接可看到正文及引文
+                确认自动发布到本库，已授权读取知识主题的会话和连接可看到正文及引文
               </label>
             )}
             <h4>已有资料</h4>
@@ -322,7 +342,7 @@ function Policy({ info, call, done }: PolicyProps) {
       ) : (
         picker && (
           <Choose
-            title={picker === 'page' ? '选择目标知识页' : '选择目录'}
+            title={picker === 'page' ? '选择目标知识主题' : '选择目录'}
             op={picker === 'page' ? 'browse.list' : 'folder.list'}
             input={picker === 'page' ? { kind: 'page', onlyAvailable: true } : {}}
             call={call}
@@ -562,7 +582,7 @@ export default function PublishCenter({ libraryId, call, notify, open, sourceId,
                   )}
                   {open && r.draft && (
                     <Btn
-                      tip={r.state === 'published' ? '查看已发布知识页' : '查看审核详情'}
+                      tip={r.state === 'published' ? '查看已发布知识主题' : '查看审核详情'}
                       onClick={() =>
                         r.state === 'published'
                           ? open({ id: r.page, kind: 'page' })
