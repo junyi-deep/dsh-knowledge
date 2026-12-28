@@ -179,9 +179,11 @@
 }
 .k-filter {
   height: 31px;
+  min-height: 31px;
   color: var(--muted);
   background: var(--rail);
-  padding: 0 10px;
+  padding: 0 9px;
+  border: 1px solid transparent;
   border-radius: 9px;
   flex: 1;
 }
@@ -189,22 +191,27 @@
   width: 15px;
   height: 15px;
 }
-.k-filter input[data-slot='input'],
-.k-ask input {
+/* Composite controls draw one frame on the wrapper, including in dialogs. */
+:is(.k-filter, .k-ask) > input {
   min-width: 0;
   width: 100%;
   flex: 1;
+  appearance: none;
   background: none;
   box-shadow: none;
   outline: none;
   border: 0;
+  border-radius: 0;
+  margin: 0;
   color: var(--fg);
   padding: 0 1px;
   font-size: 13px;
 }
-.k-filter:focus-within,
-.k-ask:focus-within {
-  outline: 1px solid var(--yi-focus);
+.k-filter > input {
+  height: 29px;
+}
+:is(.k-filter, .k-ask):focus-within {
+  border-color: var(--yi-focus);
 }
 .k-filter .icon {
   margin-right: -8px;
@@ -416,10 +423,11 @@ blockquote {
   font-size: 13px;
   color: var(--fg);
 }
-.k-settings :is(select, input:not([type='checkbox']), textarea),
-.modal label :is(input:not([type='checkbox'], [type='radio']), textarea),
-.k-editor .k-inline input,
-.modal .k-inline input {
+.k-settings select,
+:where(.k-settings, .modal, .pub-form)
+  label:not(.k-filter, .sync-search)
+  > :is(input[data-slot='input'], textarea),
+.modal .k-inline > input {
   border: 1px solid var(--line);
   font-size: 13px;
   min-height: 31px;
@@ -430,12 +438,11 @@ blockquote {
   background: var(--surface);
   color: var(--fg);
 }
-.k-settings label :is(input:not([type='checkbox']), textarea),
+.k-settings label:where(:not(.k-filter, .sync-search)) > :is(input[data-slot='input'], textarea),
 .modal label textarea {
   margin-top: 5px;
 }
-.k-settings :is(input, textarea, select):focus,
-.modal label :is(input, textarea):focus {
+:is(.k-settings, .modal, .pub-form) :is(input[data-slot='input'], textarea, select):focus {
   border-color: var(--yi-focus);
 }
 .k-settings input[type='checkbox'],

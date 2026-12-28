@@ -1,5 +1,5 @@
 // macOS, with the original release tags and a built local candidate tarball.
-// node scripts/test-live-storage.mjs /tmp/dsh-knowledge-0.5.0.tgz 0.3.0
+// node scripts/test-live-storage.mjs /tmp/dsh-knowledge-0.5.1.tgz 0.3.0
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -23,8 +23,8 @@ import { isolated } from './dsh-isolated.mjs'
 import { overlay } from './dsh-probe.mjs'
 import { modelServer } from './dsh-model.mjs'
 
-const legacy = process.argv[3] || '0.4.0'
-assert.ok(['0.1.0', '0.3.0', '0.4.0'].includes(legacy))
+const legacy = process.argv[3] || '0.5.0'
+assert.ok(['0.1.0', '0.3.0', '0.4.0', '0.5.0'].includes(legacy))
 const candidate = realpathSync(process.argv[2])
 assert.ok(candidate.endsWith('.tgz'))
 // Satisfy first-run setup with a local synthetic provider. No real keys or
@@ -482,7 +482,7 @@ async function verifyUpgrade() {
   await moveAuxiliary('cache', destinations.cache)
   await moveAuxiliary('backup', destinations.backup)
   await verifyData(true)
-  console.log('0.5.0 upgrade, global moves, independent library, cache and backup moves verified')
+  console.log('Plugin upgrade, global moves, independent library, cache and backup moves verified')
   await stop()
   const detached = join(root, '临时断开')
   renameSync(owned(custom), detached)
@@ -530,7 +530,7 @@ try {
   await start()
   await seedLegacy()
   await stop()
-  install(candidate, '0.5.0')
+  install(candidate, JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version)
   await start()
   await verifyUpgrade()
 } catch (error) {

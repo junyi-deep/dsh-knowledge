@@ -109,3 +109,41 @@
   font-size: 13px;
   line-height: 1.6;
 }
+
+.k-scope-summary,
+.k-scope-diagnostics {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.k-scope-summary p,
+.k-scope-diagnostics p {
+  margin: 0;
+}
+.k-scope-summary p:first-child {
+  color: var(--fg);
+}
+.k-scope-diagnostics summary {
+  cursor: pointer;
+  font-size: 12px;
+}
+.k-scope-diagnostics[open] summary {
+  margin-bottom: 4px;
+}
+.k-scope-chip .k-scope-select.btn {
+  min-height: 20px;
+  height: 20px;
+  font-size: 12px;
+  padding-inline: 4px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.k-scope-history {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+}

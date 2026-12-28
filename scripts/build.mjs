@@ -1,10 +1,8 @@
 import { build } from 'esbuild'
-import { execFileSync } from 'node:child_process'
+import { compileCSS } from './compile-css.mjs'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 mkdirSync('prototype', { recursive: true })
-const css = execFileSync('node_modules/.bin/tailwindcss', ['-i', 'src/style.css', '--minify'], {
-  encoding: 'utf8',
-})
+const css = compileCSS()
 const js = (
   await build({
     entryPoints: ['src/main.tsx'],

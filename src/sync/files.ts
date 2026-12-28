@@ -2,7 +2,8 @@ import { constants } from 'node:fs'
 import { lstat, open, readdir, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, matchesGlob, relative, sep } from 'node:path'
 import { digest, type Config, type RecordData, type FetchContext, type Snapshot } from './types.ts'
-import { ensure, execute, SyncFailure } from './process.ts'
+import { ensure, SyncFailure } from './process.ts'
+import { wordText } from './word.ts'
 import { externalPath, isPrivate } from './storage.ts'
 import { recognizePages } from './ocr.ts'
 
@@ -203,13 +204,7 @@ export async function extract(
     ensure(segments.length, 'PDF 未提取到文字层。可能是空白页、图片或字体编码问题，可尝试本地 OCR')
     text = segments.map((s) => s.text).join('\n\n')
   } else if (file.format === 'doc' || file.format === 'docx') {
-    ensure(process.platform === 'darwin', '本机没有可用的 Word 提取器，请先转换成 UTF-8 文本')
-    const data = await execute(
-      '/usr/bin/textutil',
-      ['-convert', 'txt', '-format', file.format, '-noload', '-encoding', 'UTF-8', '-stdin', '-stdout'],
-      { cwd: dir, env: { TMPDIR: dir }, signal, input: bytes, label: 'Word 正文提取', timeout: 30000 },
-    )
-    text = data.toString('utf8').trim()
+    text = await wordText(bytes, dir, signal)
     segments = text
       .split(/\r?\n/)
       .map((s, i) => ({ location: '第 ' + (i + 1) + ' 段', text: s.trim() }))

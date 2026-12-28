@@ -11,6 +11,7 @@ import { timing, upcoming } from './time.ts'
 import { storage } from './storage.ts'
 import { sourceFiles, runFiles, openDocument, inspectLocal, recognizeDocument } from './details.ts'
 import { ocrStatus } from './ocr.ts'
+import { wordStatus } from './word.ts'
 import type { Mapping } from './collect.ts'
 
 const label = z.string().trim().min(1).max(100)
@@ -440,6 +441,8 @@ export function createSync(env: Environment) {
           return sourceFiles(db, l, x)
         case 'source.ocrStatus':
           return await ocrStatus(abort)
+        case 'source.wordStatus':
+          return await wordStatus(abort)
         case 'source.ocr':
           return await recognizeDocument(db, env, l, x, abort)
         case 'source.open':

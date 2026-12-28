@@ -11,6 +11,7 @@ import { createPortal } from 'react-dom'
 import { Library, LibraryBig } from 'lucide-react'
 import { bundleName, contribution, type KnowledgeRemote } from '../shared/remote'
 import Panel from './Panel'
+import { install } from '../tooltip.js'
 import { ConversationDock, ConversationGrant } from './Grant'
 
 export const name = 'dsh-knowledge-client'
@@ -26,17 +27,18 @@ function caller(remote: KnowledgeRemote) {
     return reply.data
   }
 }
+type Target = { sessionId: string; sessionLibraryId?: string }
 type Props = Pick<ComponentProps<typeof Panel>, 'call' | 'pickDirectory'> & {
   usePanelInfo: UsePanelInfo
-  target: () => string | undefined
+  target: () => Target | undefined
   subscribe: (notify: () => void) => () => void
 }
 function Seat({ usePanelInfo, target, subscribe, ...props }: Props) {
   const active = usePanelInfo((state: PanelInfo) => state.activePanelId === panelId)
-  const sessionId = useSyncExternalStore(subscribe, target)
+  const selection = useSyncExternalStore(subscribe, target)
   return (
     <div hidden={!active} style={{ height: '100%', minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
-      <Panel {...props} active={active} sessionId={sessionId} />
+      <Panel {...props} active={active} {...selection} />
     </div>
   )
 }
@@ -110,18 +112,16 @@ function Access({
   sessionId,
   open,
   call,
-  composer,
 }: {
-  composer?: boolean
   sessionId: string
-  open: (id: string) => void
+  open: (id: string, libraryId?: string) => void
   call: Props['call']
 }) {
   const [dialog, show] = useState(false)
   useEffect(() => show(false), [sessionId])
   const id = useId()
   const [anchor, setAnchor] = useState<DOMRect>()
-  const label = composer ? '为当前会话添加资料' : '管理当前会话的知识库权限'
+  const label = '为当前会话添加资料'
   return (
     <>
       <button
@@ -156,7 +156,7 @@ function Access({
           show(true)
         }}
       >
-        {composer ? <LibraryBig size={17} aria-hidden /> : <Library size={16} aria-hidden />}
+        <LibraryBig size={17} aria-hidden />
         {anchor && <Tip anchor={anchor} id={id} label={label} />}
       </button>
       {dialog && (
@@ -164,7 +164,7 @@ function Access({
           sessionId={sessionId}
           call={call}
           close={() => show(false)}
-          manage={() => open(sessionId)}
+          manage={(libraryId) => open(sessionId, libraryId)}
         />
       )}
     </>
@@ -173,11 +173,16 @@ function Access({
 
 export async function apply(ctx: Context) {
   await ctx.remote.$mount(contribution)
+  // The composer and its dialogs also need tips while the library panel is hidden.
+  ctx.effect(() => {
+    const tips = install('.dsk-root')
+    return () => tips.dispose()
+  })
   ctx.inject(['remote.knowledge'], (scope) => {
-    let session: string | undefined
+    let session: Target | undefined
     const listeners = new Set<() => void>()
-    const open = (id: string | undefined) => {
-      session = id
+    const open = (id: string | undefined, libraryId?: string) => {
+      session = id ? { sessionId: id, sessionLibraryId: libraryId } : undefined
       for (const notify of listeners) notify()
       if (id) scope.layout.selectPanel(panelId)
     }
@@ -210,15 +215,13 @@ export async function apply(ctx: Context) {
         Mark,
       ),
     )
-    // DSH omits the session header until the first turn; the composer is
-    // present while the very first question is still only a local draft.
     scope.slots.inject('conversation.input.left', () =>
       scope.slots.register(
         {
           name: 'conversation.input.left',
           id: bundleName,
           order: 12,
-          inject: () => ({ open, call, composer: true }),
+          inject: () => ({ open, call }),
         },
         Access,
       ),
@@ -227,17 +230,6 @@ export async function apply(ctx: Context) {
       scope.slots.register(
         { name: 'conversation.input.dock', id: bundleName, order: 6, inject: () => ({ call }) },
         ConversationDock,
-      ),
-    )
-    scope.slots.inject('conversation.session.header.actions', () =>
-      scope.slots.register(
-        {
-          name: 'conversation.session.header.actions',
-          id: bundleName,
-          order: 5,
-          inject: () => ({ open, call }),
-        },
-        Access,
       ),
     )
   })

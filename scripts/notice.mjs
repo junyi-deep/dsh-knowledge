@@ -27,6 +27,13 @@ function addPackage(dir, scope) {
   const files = readdirSync(dir)
     .filter((n) => /^(licen[sc]e|notice|copying)(\.(md|txt))?$/i.test(n))
     .sort()
+  // The saxes 6.0.0 tarball omits the license file. Preserve the full
+  // attribution, including sax, from its exact upstream release tag.
+  // https://github.com/lddubeau/saxes/blob/v6.0.0/LICENSE
+  if (!files.length && name === 'saxes' && version === '6.0.0') {
+    record(name + '@' + version, license, read('scripts/licenses/saxes-6.0.0.txt').trimEnd(), scope)
+    return
+  }
   assert(files.length > 0, '缺少许可文件 ' + name)
   const body = files.map((f) => read(join(dir, f)).trimEnd()).join('\n\n')
   if (name === 'lucide-react') {

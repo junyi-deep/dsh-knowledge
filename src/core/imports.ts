@@ -73,7 +73,7 @@ async function collect(
   signal: AbortSignal,
   previous?: Row,
   ocr = false,
-) {
+): Promise<Row> {
   const s = catalog.s
   const { bytes, hash } = await readStable(file, max, signal)
   const format = previous?.format || formatOf(t.name)
@@ -93,7 +93,23 @@ async function collect(
     status: 'available',
   }
   const prior = duplicate(s, l, hash)
-  if (!previous && prior && existsSync(path) && hashData(path) === hash) return { ...prior, duplicate: true }
+  if (!previous && prior && existsSync(path) && hashData(path) === hash) {
+    // Older Windows builds stored the original, but a duplicate upload used to
+    // return the same extraction error indefinitely. Reuse its identity and tags.
+    if (
+      prior.status === 'error' &&
+      /^docx?$/.test(format) &&
+      prior.error?.startsWith('本机没有可用的 Word 提取器')
+    ) {
+      const row = s.row(l, prior.id)
+      return collect(catalog, l, { ...t, name: row.title, folderId: row.folderId }, path, signal, {
+        ...row,
+        format,
+        hash,
+      })
+    }
+    return { ...prior, duplicate: true }
+  }
   try {
     Object.assign(
       item,

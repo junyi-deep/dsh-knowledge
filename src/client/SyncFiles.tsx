@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { Btn, Input } from '../ui'
 import { useData, type Call, type Row } from './common'
+import { WordHelp } from './Word'
 
 const states: Record<string, [typeof CheckCircle2, string]> = {
   成功: [CheckCircle2, 'ok'],
@@ -285,6 +286,12 @@ export function SyncFiles({ row, call, run, revision, filters: history, set: set
         </div>
       )}
       {message && <p role="status">{message}</p>}
+      {!current &&
+        items.some(
+          (r) =>
+            (run ? r.reason && r.kind !== '跳过' : r.status === 'error') &&
+            /\.docx?$/i.test(run ? r.to : r.key),
+        ) && <WordHelp call={call} format="doc" />}
       {(failure || error) && <p role="alert">{failure || error}</p>}
       <div className="sync-file-scroll scroll" ref={table}>
         <table className="sync-table" aria-label={label} aria-busy={total === undefined && !error}>

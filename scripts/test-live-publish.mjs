@@ -1,4 +1,4 @@
-// node scripts/test-live-publish.mjs /absolute/path/to/dsh-knowledge-0.5.0.tgz
+// node scripts/test-live-publish.mjs /absolute/path/to/dsh-knowledge-0.5.1.tgz
 // Actual sandboxed DSH, three-page Chromium PDF, background model transport
 // and separate read-only MCP process. Inference is deterministic and loopback-only.
 import { once } from 'node:events'

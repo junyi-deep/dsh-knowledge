@@ -1,5 +1,5 @@
 // npm pack --ignore-scripts --pack-destination /tmp
-// node scripts/test-live-dsh.mjs /tmp/dsh-knowledge-0.5.0.tgz
+// node scripts/test-live-dsh.mjs /tmp/dsh-knowledge-0.5.1.tgz
 // Optional live inference: DSH_TEST_GENERATOR="$PWD/scripts/dsh-generator.mjs"
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
@@ -239,10 +239,12 @@ async function verify(indexURL) {
   assert.deepEqual(child.visible, [])
   assert.equal(child.childDenied, true)
   assert.deepEqual(child.denied, ['knowledge_search', 'knowledge_read', 'knowledge_neighbors'])
-  const shortcut = page.getByRole('button', { name: '管理当前会话的知识库权限' })
+  assert.equal(await page.getByRole('button', { name: '管理当前会话的知识库权限' }).count(), 0)
+  const shortcut = page.getByRole('button', { name: '为当前会话添加资料', exact: true })
+  assert.equal(await shortcut.count(), 1)
   await page.keyboard.press('Tab')
   await shortcut.focus()
-  const tip = page.getByRole('tooltip').filter({ hasText: '管理当前会话' })
+  const tip = page.getByRole('tooltip').filter({ hasText: '为当前会话添加资料' })
   await tip.waitFor({ timeout: 2000 })
   await page.keyboard.press('Escape')
   await shortcut.hover()

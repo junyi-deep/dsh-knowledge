@@ -9,6 +9,7 @@ export type PanelProps = {
   pickDirectory: () => Promise<string | undefined>
   active: boolean
   sessionId?: string
+  sessionLibraryId?: string
 }
 export type Shared = {
   call: Call

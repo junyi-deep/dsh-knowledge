@@ -232,6 +232,20 @@ export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string) {
   }
 }
 
+// Only the owner's permission dialog gets library-wide counts. They never go
+// to a model, MCP client or scoped search result.
+function inventory(s: Store, libraryId: string) {
+  return s.one(
+    `SELECT
+       count(*) FILTER (WHERE kind='doc' AND status='available' AND review=0) AS docs,
+       count(*) FILTER (WHERE kind='doc' AND status IN ('missing','error')) AS issues,
+       count(*) FILTER (WHERE kind='page' AND status='available' AND review=0) AS pages,
+       count(*) FILTER (WHERE kind='page' AND status='available' AND review=1) AS stale
+     FROM kb_items WHERE libraryId=?`,
+    libraryId,
+  )
+}
+
 export function grantCall(s: Store, op: string, i: Row) {
   if (op === 'grant.preview') {
     const raw = scope.parse(i.raw)
@@ -259,7 +273,22 @@ export function grantCall(s: Store, op: string, i: Row) {
       )
       .map((r) => {
         const g = expand(s, r, true)
-        return { ...g, visibility: visibility(s, g) }
+        const state = visibility(s, g)
+        // Avoid scanning large libraries at every composer refresh.
+        const hasDocuments =
+          state === 'empty' &&
+          !!s.one(
+            "SELECT 1 FROM kb_items WHERE libraryId=? AND kind='doc' AND status='available' AND review=0 LIMIT 1",
+            g.libraryId,
+          )
+        const stalePages =
+          state === 'empty' &&
+          g.access !== 'off' &&
+          !!s.one(
+            "SELECT 1 FROM kb_items WHERE libraryId=? AND kind='page' AND status='available' AND review=1 LIMIT 1",
+            g.libraryId,
+          )
+        return { ...g, visibility: state, hasDocuments, stalePages }
       })
     const hits: Row[] = []
     for (const [ticket, t] of [...(recent.get(s) ?? [])].reverse()) {
@@ -308,7 +337,10 @@ export function grantCall(s: Store, op: string, i: Row) {
     l,
     session,
   )
-  if (op === 'grant.get') return row ? expand(s, row, true) : { access: 'off', version: 0 }
+  if (op === 'grant.get') {
+    const current = row ? expand(s, row, true) : { access: 'off', version: 0 }
+    return { ...current, inventory: inventory(s, l) }
+  }
   if (op !== 'grant.set') fail('未知授权操作')
   guard(row || { version: 0 }, i)
   if (!['off', 'read', 'propose'].includes(i.access)) fail('未知权限')

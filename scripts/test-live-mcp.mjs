@@ -1,5 +1,5 @@
 // Run against a packed local candidate, using the macOS DSH 0.3.0-rc.4 runtime.
-// node scripts/test-live-mcp.mjs /absolute/path/to/dsh-knowledge-0.5.0.tgz
+// node scripts/test-live-mcp.mjs /absolute/path/to/dsh-knowledge-0.5.1.tgz
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -35,7 +35,7 @@ const title = 'SyntheticTransit311'
 const body = '合成线路每班间隔 12 分钟。'
 const revision = '合成线路间隔已调整为 9 分钟。PROPOSAL842'
 const accessNames = { read: '合成只读', manage: '合成管理' }
-const version = '0.5.0'
+const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 const serviceNames = new Set()
 let browser,
   page,

@@ -3,6 +3,19 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  word-windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node scripts/test-word.mjs
   check:
     runs-on: macos-latest
     timeout-minutes: 20
@@ -22,4 +35,5 @@ jobs:
       - run: git diff --exit-code -- lib prototype examples
       - run: pnpm test
       - run: pnpm test:core
+      - run: node scripts/test-word.mjs
       - run: npm pack --ignore-scripts --dry-run

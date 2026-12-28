@@ -3,6 +3,7 @@ import { bestPassage, keywords } from './passages.ts'
 import { manage } from './mcp.ts'
 import { Store, type Row, type Actor, required, guard, uid, pageSize, parse, fail } from './store.ts'
 import type { Item } from '../sync/types.ts'
+import { explainOldWordError } from '../sync/word.ts'
 import { z } from 'zod'
 
 const filterSchema = z.object({
@@ -507,6 +508,7 @@ export class Catalog {
           .map((r) => [r.id, r.name]),
       )
       for (const p of items) {
+        p.error = explainOldWordError(p.error)
         p.tags = marks.get(p.id) || []
         p.folder = names.get(p.folderId) || '未分类'
       }
@@ -524,6 +526,7 @@ export class Catalog {
       v = s.version(l, id, revision || p.revision)
     return {
       ...p,
+      error: explainOldWordError(p.error),
       text: v.text,
       segments: v.segments,
       publication: this.publisher?.info(l, id, v.revision),

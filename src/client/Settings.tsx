@@ -58,7 +58,7 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
           {value && (
             <div className="k-session-access">
               <label>
-                已发布知识页
+                已发布知识页（{value.inventory?.pages ?? lib.pages} 篇可读）
                 <select
                   data-tip="设置此会话的知识页权限"
                   aria-label="会话权限"
@@ -70,6 +70,14 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
                   <option value="propose">读取并提议修改</option>
                 </select>
               </label>
+              {!(raw.documents.length + raw.sources.length) && (
+                <p className="k-hint">
+                  {value.inventory?.docs ? '本库有 ' + value.inventory.docs + ' 份可用原文。' : ''}
+                  {value.inventory && !value.inventory.pages && (access || value.access) !== 'off'
+                    ? '当前没有可读知识页。请选择资料或知识源，让会话直接检索原文。'
+                    : '知识页权限不包含同步的原文。需要问文档时，请在下方单独选择。'}
+                </p>
+              )}
               <ScopePicker value={raw} call={call} onChange={setRaw} />
               <div className="k-inline">
                 <Save

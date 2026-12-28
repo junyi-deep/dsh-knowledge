@@ -6,6 +6,7 @@ import {
   ChevronDown,
   FileText,
   FolderOpen,
+  Search,
   Library,
   Plus,
   X,
@@ -193,10 +194,18 @@ export function ConversationGrant({
   sessionId,
   close,
   manage,
-}: { close: () => void; manage: () => void } & ContextProps) {
+  initialLibrary,
+}: { close: () => void; manage?: (libraryId?: string) => void; initialLibrary?: Row } & ContextProps) {
   const { value, error } = useData(call, 'library.list', { limit: 100 })
-  const [selectedLib, setLib] = useState<Row>()
-  const lib = selectedLib || value?.items.find((l: Row) => l.id === lastLibrary) || value?.items[0]
+  const other = useData(call, 'grant.session', { sessionId })
+  const [selectedLib, setLib] = useState<Row | undefined>(initialLibrary)
+  const granted = other.value?.grants || []
+  const single = granted.length === 1 ? granted[0] : undefined
+  const lib =
+    selectedLib ||
+    (single && { id: single.libraryId, name: single.name }) ||
+    value?.items.find((l: Row) => l.id === lastLibrary) ||
+    value?.items[0]
   const [file, setFile] = useState<File>()
   const [choice, setChoice] = useState<Choice>(empty)
   const [choose, show] = useState<'library' | 'doc' | 'source'>()
@@ -217,7 +226,6 @@ export function ConversationGrant({
     { libraryId: lib?.id, sourceId: 'manual' },
     policyEpoch,
   )
-  const other = useData(call, 'grant.session', { sessionId })
   const [message, feedback] = useState('')
   const [notice, explain] = useState('')
   useEffect(() => () => control.current?.abort(), [])
@@ -278,7 +286,7 @@ export function ConversationGrant({
       description={'当前会话 · ' + sessionId.slice(-8) + '。仅在本次会话中使用，子会话不继承。'}
     >
       {error && <p role="alert">{error}</p>}
-      {value && (
+      {value && (other.value || other.error) && (
         <>
           <Btn
             className="nav"
@@ -290,6 +298,8 @@ export function ConversationGrant({
             <span className="k-truncate">{lib?.name || '个人资料 · 导入时创建'}</span>
             {lib && <ChevronDown />}
           </Btn>
+          {!active && grant.value && <GrantSummary grant={grant.value} />}
+          {!active && other.value && <SessionTools status={other.value} />}
           <input
             ref={picker}
             type="file"
@@ -382,12 +392,12 @@ export function ConversationGrant({
               </Btn>
             ) : (
               <>
-                {!active && (
+                {!active && manage && (
                   <Btn
                     tip="管理会话与外部连接"
                     onClick={() => {
                       close()
-                      manage()
+                      manage(lib?.id)
                     }}
                   >
                     管理权限
@@ -450,13 +460,81 @@ export function ConversationGrant({
     </Modal>
   )
 }
+function GrantSummary({ grant }: { grant: Row }) {
+  const inv = grant.inventory
+  if (!inv) return null
+  const pages = grant.access !== 'off'
+  return (
+    <div className="k-scope-summary">
+      <p>
+        本库有 {inv.docs} 份可用原文、{inv.pages} 篇可读知识页
+        {inv.issues ? '，' + inv.issues + ' 份原文异常' : ''}。
+      </p>
+      <p>
+        {grant.raw
+          ? '会话已选原文 · ' + scopeLabel(grant)
+          : pages
+            ? '当前会话只读已发布的知识页。要问同步的文档，请在下方选资料或知识源。'
+            : '选择资料或知识源后即可提问。同步文件不会自动授予会话读取权。'}
+      </p>
+      {!!inv.stale && pages && <p>另有 {inv.stale} 篇知识页需要核对引用，暂不参与检索。</p>}
+      {!inv.docs && !!inv.issues && <p>请到知识库的「待处理」检查提取失败或失联的原文。</p>}
+    </div>
+  )
+}
+const providers: Record<string, string> = {
+  'acp-claude': 'Claude Code',
+  'acp-codex': 'Codex',
+  'acp-opencode': 'OpenCode',
+  'acp-pi': 'Pi',
+}
+function searchLabel(search?: Row) {
+  if (!search || search.state === 'never') return '尚未调用检索'
+  if (search.state === 'failed') return '上次检索失败'
+  return search.hits ? '上次检索命中 ' + search.hits + ' 条' : '上次检索未命中'
+}
+function SessionTools({ status }: { status: Row }) {
+  if (!status.backend || !status.grants.length) return null
+  const { backend, tools, lastSearch } = status
+  const bridge = backend.kind === 'bridge'
+  const name = bridge ? providers[backend.provider] || backend.provider || '外部内核' : 'DSH'
+  const registered = tools?.includes('knowledge_search')
+  return (
+    <details className="k-scope-diagnostics">
+      <summary data-tip="查看此会话的工具、检索状态和使用方法">
+        {name} · {registered ? '宿主已注册检索工具' : '宿主尚未注册检索工具'} · {searchLabel(lastSearch)}
+      </summary>
+      {registered && <p>{tools.join(' · ')}</p>}
+      {bridge && (
+        <p>
+          {backend.provider === 'acp-claude'
+            ? 'Claude Code 可通过 ToolSearch 按需加载知识库工具，首次请求可能只显示工具搜索。'
+            : '由 dsh-agent-bridge 转交工具。是否调用由内核和模型决定。'}
+        </p>
+      )}
+      <p>
+        {!registered
+          ? '请核对主会话授权和内核是否已就绪。'
+          : '可直接问「请先调用 knowledge_search 检索发布流程，附上出处。」'}
+      </p>
+      {lastSearch?.at && <p>最近一次检索 · {new Date(lastSearch.at).toLocaleString('zh-CN')}</p>}
+    </details>
+  )
+}
+function emptyScope(g: Row) {
+  if (g.raw) return '所选原文暂不可用'
+  return g.stalePages ? '知识页待核对' : '尚无已发布知识页'
+}
 export function ConversationDock({ call, sessionId }: ContextProps) {
   const [snapshot, set] = useState<Row>()
+  const [chooseFor, choose] = useState<Row>()
   const [ticket, select] = useState<Row>()
   const [error, fail] = useState('')
   useEffect(() => {
     set(undefined)
     select(undefined)
+    choose(undefined)
+    fail('')
     let current = true,
       pending = false
     const controller = new AbortController()
@@ -492,7 +570,8 @@ export function ConversationDock({ call, sessionId }: ContextProps) {
     <div className="dsk-root dsk-scope-container">
       <div className="k-scope-dock">
         {snapshot.grants.map((g: Row) => {
-          const label = g.raw ? scopeLabel(g) : g.name + ' · 已发布页'
+          const label = g.raw ? scopeLabel(g) : g.name
+          const empty = g.visibility === 'empty'
           return (
             <div key={g.libraryId} className="k-scope-chip">
               <FileText />
@@ -500,16 +579,31 @@ export function ConversationDock({ call, sessionId }: ContextProps) {
               <small>
                 {g.visibility === 'offline'
                   ? '存储离线'
-                  : g.visibility === 'empty'
-                    ? '无可读资料'
-                    : snapshot.grants.length === 1 &&
-                        g.raw &&
-                        g.access === 'off' &&
-                        g.documents.length === 1 &&
-                        !g.sources.length
-                      ? '仅这份 · 可提问'
-                      : '可提问'}
+                  : empty
+                    ? emptyScope(g)
+                    : !g.raw
+                      ? '仅已发布知识页'
+                      : snapshot.grants.length === 1 &&
+                          g.raw &&
+                          g.access === 'off' &&
+                          g.documents.length === 1 &&
+                          !g.sources.length
+                        ? '仅这份 · 可提问'
+                        : '可提问'}
               </small>
+              {empty && (
+                <Btn
+                  className="k-scope-select"
+                  tip={
+                    g.hasDocuments
+                      ? '选择「' + g.name + '」的原文或知识源，无需发布'
+                      : '为「' + g.name + '」添加资料并在会话中使用'
+                  }
+                  onClick={() => choose({ id: g.libraryId, name: g.name })}
+                >
+                  {g.hasDocuments ? '选原文' : '添加资料'}
+                </Btn>
+              )}
               <Btn
                 className="icon"
                 tip={'撤销本会话对「' + g.name + '」的' + (g.raw ? '原文' : '知识页') + '读取权'}
@@ -534,6 +628,32 @@ export function ConversationDock({ call, sessionId }: ContextProps) {
             </div>
           )
         })}
+        {snapshot.lastSearch && snapshot.grants.some((g: Row) => g.visibility === 'ready') && (
+          <span
+            className="k-scope-history"
+            role="status"
+            tabIndex={0}
+            data-tip={
+              snapshot.tools?.includes('knowledge_search')
+                ? '可提问「请先用 knowledge_search 检索，再附上出处」。点击输入框旁的知识库图标查看工具状态。'
+                : '工具尚未注册。请在输入框旁的知识库入口检查当前会话。'
+            }
+          >
+            <Search aria-hidden="true" size={14} />
+            {snapshot.backend?.provider === 'acp-claude' ? 'Claude Code · ' : ''}
+            {snapshot.tools?.includes('knowledge_search')
+              ? searchLabel(snapshot.lastSearch)
+              : '等待检索工具就绪'}
+          </span>
+        )}
+        {chooseFor && (
+          <ConversationGrant
+            call={call}
+            sessionId={sessionId}
+            initialLibrary={chooseFor}
+            close={() => choose(undefined)}
+          />
+        )}
         {snapshot.hits.map((r: Row) => (
           <Btn
             key={r.ticket}

@@ -18,11 +18,13 @@ function browser(scope) {
     })
   })
 }
-export function overlay(fixture) {
+export function overlay(fixture, { browserOnly = false } = {}) {
   const dir = join(fixture.root, 'observer')
   mkdirSync(dir, { recursive: true })
   const entry = join(dir, 'index.mjs')
-  copyFileSync(new URL(import.meta.url), entry)
+  if (browserOnly)
+    writeFileSync(entry, `export const name = ${JSON.stringify(name)}; export function apply() {}`)
+  else copyFileSync(new URL(import.meta.url), entry)
   writeFileSync(
     join(dir, 'package.json'),
     JSON.stringify({

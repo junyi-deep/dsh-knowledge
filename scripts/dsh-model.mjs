@@ -112,7 +112,7 @@ function blockFor(output, tools) {
   }
 }
 
-function respond(res, body, block) {
+export function respond(res, body, block) {
   const tool = block.type === 'tool_use'
   const stop_reason = tool ? 'tool_use' : 'end_turn'
   const message = {

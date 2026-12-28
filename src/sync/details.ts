@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 import { z } from 'zod'
 import { accepts, checkedLocal, extract, formatOf, readStable, scan, skipReasons } from './files.ts'
 import { ensure, SyncFailure } from './process.ts'
+import { explainOldWordError } from './word.ts'
 import { storage } from './storage.ts'
 import type { Row, SyncStore } from './store.ts'
 import type { Environment } from './types.ts'
@@ -49,6 +50,7 @@ export function sourceFiles(db: SyncStore, l: string, x: Row) {
         (row.status === 'available' && !!emptyPages?.length))
     return {
       ...row,
+      error: explainOldWordError(row.error),
       canOpen: canOpen({ ...row, path }),
       ocr,
       emptyPages: emptyPages?.length,
@@ -78,7 +80,12 @@ export function runFiles(db: SyncStore, l: string, x: Row) {
         run.sourceId,
         row.to,
       )
-      return { ...row, docId: doc?.id, canOpen: !!doc && canOpen(doc) }
+      return {
+        ...row,
+        reason: explainOldWordError(row.reason, true),
+        docId: doc?.id,
+        canOpen: !!doc && canOpen(doc),
+      }
     })
     return { items, total: entries.length, page, limit, legacy }
   }
@@ -102,7 +109,11 @@ export function runFiles(db: SyncStore, l: string, x: Row) {
     offset,
   )
   return {
-    items: rows.map(({ path, status, ...row }) => ({ ...row, canOpen: canOpen({ path, status }) })),
+    items: rows.map(({ path, status, ...row }) => ({
+      ...row,
+      reason: explainOldWordError(row.reason, true),
+      canOpen: canOpen({ path, status }),
+    })),
     total,
     page,
     limit,

@@ -89,12 +89,15 @@
   width: 15px;
   color: var(--muted);
 }
-.sync-search input {
+.sync-search > input {
+  appearance: none;
   background: none;
-  color: inherit;
-  outline: 0;
+  color: var(--fg);
+  outline: none;
   box-shadow: none;
   border: 0;
+  border-radius: 0;
+  margin: 0;
   width: 100%;
   min-width: 0;
   padding: 0;
@@ -102,7 +105,7 @@
   height: 26px;
 }
 .sync-search:focus-within {
-  border-color: var(--yi-control-border);
+  border-color: var(--yi-focus);
 }
 .sync-tools select,
 .sync-footer select,
@@ -116,7 +119,7 @@
   max-width: 100%;
   min-width: 0;
   height: 30px;
-  outline-offset: 1px;
+  outline: none;
   font-size: 13px;
   box-shadow: none;
 }
@@ -135,7 +138,12 @@
   color: var(--muted);
 }
 .sync-footer select {
-  border: 0;
+  border-color: transparent;
+}
+.sync-tools select:focus,
+.sync-footer select:focus,
+.sync-form :is(input, textarea, select):focus {
+  border-color: var(--yi-focus);
 }
 .sync-back .btn {
   max-width: 100%;

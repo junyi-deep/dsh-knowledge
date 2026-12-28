@@ -35,7 +35,6 @@ import {
   X,
 } from 'lucide-react'
 import { Btn, Menu, Modal, Input } from '../ui'
-import { install } from '../tooltip.js'
 import Graph from '../Graph'
 import type { Page, Edge } from '../data'
 import PublishCenter from './PublishCenter'
@@ -666,6 +665,35 @@ function Workspace(
     modal('ask', { question: question.trim() })
     type('')
   }
+  const usableDocs = lib.docs - lib.issues
+  const fromDoc = usableDocs > 0 && (
+    <Btn tip="选择原文，整理为知识页" className={lib.pages ? '' : 'primary'} onClick={() => modal('fromDoc')}>
+      <Files />
+      从资料整理
+    </Btn>
+  )
+  const writePage = (
+    <Btn
+      tip="从空白新建知识页"
+      className={usableDocs || lib.pages ? '' : 'primary'}
+      onClick={() => modal('edit', { folderId: rule.folderId, folder: rule.folderName })}
+    >
+      <FilePenLine />
+      写知识页
+    </Btn>
+  )
+  const drafts = lib.drafts > 0 && (
+    <Btn
+      tip="审核待发布的知识页草稿"
+      onClick={() => {
+        review('pending')
+        reset('draft')
+      }}
+    >
+      <Inbox />
+      待审草稿 {lib.drafts}
+    </Btn>
+  )
   const empty = !items.length && !loading
   return (
     <div
@@ -950,6 +978,15 @@ function Workspace(
                     </Btn>
                   </div>
                 )}
+                {view === 'page' && !!lib.pages && (
+                  <div className="k-docbar">
+                    <span>{lib.pages} 篇已发布</span>
+                    {drafts}
+                    <span className="ml-auto" />
+                    {fromDoc}
+                    {writePage}
+                  </div>
+                )}
                 {docMap ? (
                   <EvidenceGraph
                     call={call}
@@ -1058,47 +1095,41 @@ function Workspace(
                         </div>
                       </div>
                     ) : (
-                      empty && (
+                      empty &&
+                      (view === 'page' ? (
+                        <div className="k-empty k-page-intro">
+                          <BookOpen />
+                          <h2>还没有已发布的知识页</h2>
+                          <p>
+                            知识页是整理后可以反复查阅的笔记。比如从《部署手册》提炼一份《上线检查清单》，并保留原文出处。
+                          </p>
+                          <div className="k-inline">
+                            {fromDoc}
+                            {writePage}
+                            {drafts}
+                          </div>
+                          <p className="k-hint">
+                            写好后提交审核，采纳发布后，已获授权的会话就能检索这篇笔记。直接问原文无需发布。
+                          </p>
+                          <Btn tip="按知识源设置自动整理和发布" onClick={() => reset('publish')}>
+                            <Sparkles />
+                            设置自动整理
+                          </Btn>
+                        </div>
+                      ) : (
                         <div className="k-empty">
                           <BookOpen />
                           <h2>
-                            {draft
-                              ? '没有符合条件的草稿'
-                              : lib.pages || lib.docs
-                                ? view === 'page'
-                                  ? '还没有已发布的知识页'
-                                  : '暂无匹配内容'
-                                : '从第一份资料开始'}
+                            {draft ? '没有符合条件的草稿' : lib.docs ? '暂无匹配内容' : '从第一份资料开始'}
                           </h2>
                           {!draft && (
                             <>
-                              <p className="k-hint">
-                                {view === 'page'
-                                  ? '原文已可独立检索。可以直接写作，或让知识源自动整理。'
-                                  : '选择文件或拖到这里。导入后即可问原文，无需先发布。'}
-                              </p>
+                              <p className="k-hint">选择文件或拖到这里。导入后即可问原文，无需先发布。</p>
                               <div className="k-inline">
-                                {view === 'page' ? (
-                                  <Btn
-                                    className="primary"
-                                    tip="从空白新建知识页"
-                                    onClick={() => modal('edit')}
-                                  >
-                                    <FilePenLine />
-                                    写知识页
-                                  </Btn>
-                                ) : (
-                                  <Btn className="primary" tip="添加资料" onClick={() => modal('upload')}>
-                                    <Plus />
-                                    添加资料
-                                  </Btn>
-                                )}
-                                {view === 'page' && (
-                                  <Btn tip="查看已经收录的原始资料" onClick={() => reset('doc')}>
-                                    <Files />
-                                    查看资料
-                                  </Btn>
-                                )}
+                                <Btn className="primary" tip="添加资料" onClick={() => modal('upload')}>
+                                  <Plus />
+                                  添加资料
+                                </Btn>
                                 <Btn tip="管理本库的知识来源" onClick={() => reset('source')}>
                                   <Database />
                                   配置知识源
@@ -1114,7 +1145,7 @@ function Workspace(
                             </>
                           )}
                         </div>
-                      )
+                      ))
                     )}
                   </div>
                 )}
@@ -1159,6 +1190,19 @@ function Workspace(
           )}
         </div>
       </main>
+      {dialog === 'fromDoc' && (
+        <Choose
+          title="选择要整理的原文"
+          call={call}
+          op="browse.list"
+          input={{ kind: 'doc', onlyAvailable: true }}
+          close={close}
+          select={(r) => {
+            close()
+            open({ id: r.id, kind: 'doc', preparePage: true })
+          }}
+        />
+      )}
       {dialog === 'repair' && <RetryImports call={call} rows={seed.items} close={close} refresh={refresh} />}
       {dialog === 'upload' && (
         <Intake
@@ -1449,7 +1493,7 @@ function FilterDialog({
   )
 }
 export default function Panel(props: PanelProps) {
-  const { call, active } = props
+  const { call, active, sessionLibraryId } = props
   const [initial, init] = useState<Row>()
   const [dropped, drop] = useState<File[]>([])
   const [id, select] = useState<string>(),
@@ -1459,7 +1503,14 @@ export default function Panel(props: PanelProps) {
   const ref = useRef<HTMLDivElement>(null)
   const [epoch, tick] = useState(0)
   useEffect(() => {
-    if (!active || id !== undefined) return
+    if (active && sessionLibraryId) {
+      select(sessionLibraryId)
+      init(undefined)
+      modal('')
+    }
+  }, [active, sessionLibraryId])
+  useEffect(() => {
+    if (!active || id !== undefined || sessionLibraryId) return
     const controller = new AbortController()
     const load = () => call('library.list', { limit: 1 }, controller.signal)
     load()
@@ -1477,18 +1528,17 @@ export default function Panel(props: PanelProps) {
         },
       )
     return () => controller.abort()
-  }, [active, id, call, epoch])
+  }, [active, id, call, epoch, sessionLibraryId])
   useEffect(() => {
     if (!alert) return
     const timer = setTimeout(() => notify(''), 4400)
     return () => clearTimeout(timer)
   }, [alert])
   useEffect(() => {
-    if (!ref.current || !active) return
+    if (!ref.current) return
     const root = ref.current
     const obs = new ResizeObserver(() => resize(root.clientWidth <= 740))
     obs.observe(root)
-    const tips = install('.dsk-root')
     const theme = () => {
       const dark =
         getComputedStyle(root.parentElement!).colorScheme === 'dark' ||
@@ -1506,7 +1556,6 @@ export default function Panel(props: PanelProps) {
     return () => {
       obs.disconnect()
       mo.disconnect()
-      tips.dispose()
     }
   }, [active])
   const close = () => modal('')

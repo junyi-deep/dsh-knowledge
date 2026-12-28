@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { Btn, Input, Modal } from '../ui'
 import { Grant } from './Grant'
+import { WordHelp } from './Word'
 import { type Row, type Shared, Save, useData } from './common'
 
 type Props = Shared & {
@@ -86,6 +87,9 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
   }
   return (
     <>
+      {target.preparePage && usable && (
+        <p className="k-hint">选中下方要保留的文字，再点「整理为知识页」。提交审核后，核对草稿并采纳发布。</p>
+      )}
       {!old && (
         <div className="k-inline">
           {usable && (
@@ -128,6 +132,7 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
           {d.error}
         </p>
       )}
+      {d.error && !old && <WordHelp call={call} format={d.managed?.format || d.path || d.title} />}
       {d.status === 'missing' && !old && <p className="k-danger">文件失联，请接回原件后重新同步。</p>}
       {!!partial.length && (
         <p className="k-danger">
@@ -218,6 +223,7 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
             <div className="k-inline">
               <Btn
                 tip="创建附有原文证据的知识页草稿"
+                className={target.preparePage ? 'primary' : ''}
                 disabled={picked.length > 100000}
                 onClick={() =>
                   edit({

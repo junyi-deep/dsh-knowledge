@@ -1,11 +1,15 @@
 import { build } from 'esbuild'
-import { execFileSync } from 'node:child_process'
+import { compileCSS } from './compile-css.mjs'
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import postcss from 'postcss'
 
 mkdirSync('.cache', { recursive: true })
 await build({
-  entryPoints: ['src/core/worker.ts', 'src/core/service.ts'],
+  entryPoints: {
+    worker: 'src/core/worker.ts',
+    service: 'src/core/service.ts',
+    'word-worker': 'src/sync/word-worker.mjs',
+  },
   outdir: 'lib/host',
   bundle: true,
   outExtension: { '.js': '.mjs' },
@@ -15,9 +19,7 @@ await build({
   packages: 'external',
   legalComments: 'inline',
 })
-const css = execFileSync('node_modules/.bin/tailwindcss', ['-i', 'src/style.css', '--minify'], {
-  encoding: 'utf8',
-})
+const css = compileCSS()
 const sheet = postcss.parse(
   [
     css,

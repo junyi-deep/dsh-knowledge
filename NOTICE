@@ -15,76 +15,79 @@ https://github.com/mozilla/pdf.js/blob/master/LICENSE
 [02] @deepseek-ai/cordis@4.2.1 · MIT · 宿主提供
 [03] @deepseek-ai/dsh-tools@0.3.0-rc.4 · MIT · 宿主提供
 [03] @deepseek-ai/dsh-typert-protocol@0.3.0-rc.4 · MIT · 宿主提供
-[04] @floating-ui/core@1.8.1 · MIT · 插件、原型
-[04] @floating-ui/dom@1.8.1 · MIT · 插件、原型
-[04] @floating-ui/react-dom@2.1.10 · MIT · 插件、原型
-[04] @floating-ui/utils@0.2.13 · MIT · 插件、原型
-[05] @modelcontextprotocol/sdk@1.32.3 · MIT · 运行依赖
-[06] @ungap/structured-clone@1.4.1 · ISC · 插件
-[07] bail@2.0.2 · MIT · 插件
-[08] class-variance-authority@0.7.1 · Apache-2.0 · 插件、原型
-[09] clsx@2.1.1 · MIT · 插件、原型
-[10] cn@0.5.2 · MIT · 插件、原型
-[11] comma-separated-tokens@2.0.3 · MIT · 插件
-[12] decode-named-character-reference@1.3.0 · MIT · 插件
-[13] estree-util-is-identifier-name@3.0.0 · MIT · 插件
-[14] extend@3.0.2 · MIT · 插件
-[15] framer-motion@15.0.3 · MIT · 插件、原型
-[12] hast-util-to-jsx-runtime@2.3.7 · MIT · 插件
-[11] hast-util-whitespace@3.0.0 · MIT · 插件
-[16] html-url-attributes@3.0.1 · MIT · 插件
-[17] inline-style-parser@0.2.10 · MIT · 插件
-[18] is-plain-obj@4.1.0 · MIT · 插件
-[19] lucide-react@1.96.0 · ISC · 插件、原型
-[12] mdast-util-from-markdown@2.1.0 · MIT · 插件
-[12] mdast-util-to-hast@13.2.2 · MIT · 插件
-[07] mdast-util-to-string@4.0.0 · MIT · 插件
-[12] micromark-core-commonmark@2.0.4 · MIT · 插件
-[12] micromark-factory-destination@2.0.1 · MIT · 插件
-[12] micromark-factory-label@2.0.1 · MIT · 插件
-[12] micromark-factory-space@2.1.0 · MIT · 插件
-[12] micromark-factory-title@2.0.1 · MIT · 插件
-[12] micromark-factory-whitespace@2.0.1 · MIT · 插件
-[12] micromark-util-character@2.1.1 · MIT · 插件
-[12] micromark-util-chunked@2.0.1 · MIT · 插件
-[12] micromark-util-classify-character@2.0.1 · MIT · 插件
-[12] micromark-util-combine-extensions@2.0.1 · MIT · 插件
-[12] micromark-util-decode-numeric-character-reference@2.0.2 · MIT · 插件
-[12] micromark-util-decode-string@2.0.1 · MIT · 插件
-[12] micromark-util-edit-map@1.0.0 · MIT · 插件
-[12] micromark-util-html-tag-name@2.0.1 · MIT · 插件
-[12] micromark-util-normalize-identifier@2.0.1 · MIT · 插件
-[12] micromark-util-resolve-all@2.0.1 · MIT · 插件
-[12] micromark-util-sanitize-uri@2.0.1 · MIT · 插件
-[12] micromark-util-subtokenize@2.1.0 · MIT · 插件
-[12] micromark@4.0.3 · MIT · 插件
-[20] motion-dom@15.0.3 · MIT · 插件、原型
-[20] motion-utils@15.0.0 · MIT · 插件、原型
-[21] property-information@7.2.0 · MIT · 插件
-[22] react-dom@19.3.1 · MIT · 原型
-[23] react-markdown@10.1.0 · MIT · 插件
-[22] react@19.3.1 · MIT · 原型
-[24] remark-parse@11.0.0 · MIT · 插件
-[12] remark-rehype@11.1.2 · MIT · 插件
-[22] scheduler@0.28.0 · MIT · 原型
-[25] shadcn/ui · MIT · 插件、原型
-[11] space-separated-tokens@2.0.2 · MIT · 插件
-[26] style-to-object@2.0.3 · MIT · 插件
-[27] tailwindcss@4.3.5 · MIT · 插件、原型
-[28] trim-lines@3.0.1 · MIT · 插件
-[29] trough@2.2.0 · MIT · 插件
-[30] unified@11.0.5 · MIT · 插件
-[31] unist-util-is@6.0.1 · MIT · 插件
-[07] unist-util-position@5.0.0 · MIT · 插件
-[11] unist-util-stringify-position@4.0.0 · MIT · 插件
-[12] unist-util-visit-parents@6.1.0 · MIT · 插件
-[12] unist-util-visit@5.2.0 · MIT · 插件
-[32] unpdf@1.9.1 · MIT · 运行依赖
-[22] use-sync-external-store@1.7.0 · MIT · 插件、原型
-[12] vfile-message@4.0.4 · MIT · 插件
-[30] vfile@6.0.3 · MIT · 插件
-[33] yi-ui · MIT · 插件、原型
-[34] zod@4.6.7 · MIT · 插件、运行依赖
+[04] @file-viewer/doc@3.4.3 · MIT · 运行依赖
+[05] @floating-ui/core@1.8.1 · MIT · 插件、原型
+[05] @floating-ui/dom@1.8.1 · MIT · 插件、原型
+[05] @floating-ui/react-dom@2.1.10 · MIT · 插件、原型
+[05] @floating-ui/utils@0.2.13 · MIT · 插件、原型
+[06] @modelcontextprotocol/sdk@1.32.3 · MIT · 运行依赖
+[07] @ungap/structured-clone@1.4.1 · ISC · 插件
+[08] bail@2.0.2 · MIT · 插件
+[09] class-variance-authority@0.7.1 · Apache-2.0 · 插件、原型
+[10] clsx@2.1.1 · MIT · 插件、原型
+[11] cn@0.5.2 · MIT · 插件、原型
+[12] comma-separated-tokens@2.0.3 · MIT · 插件
+[13] decode-named-character-reference@1.3.0 · MIT · 插件
+[14] estree-util-is-identifier-name@3.0.0 · MIT · 插件
+[15] extend@3.0.2 · MIT · 插件
+[16] framer-motion@15.0.3 · MIT · 插件、原型
+[13] hast-util-to-jsx-runtime@2.3.7 · MIT · 插件
+[12] hast-util-whitespace@3.0.0 · MIT · 插件
+[17] html-url-attributes@3.0.1 · MIT · 插件
+[18] inline-style-parser@0.2.10 · MIT · 插件
+[19] is-plain-obj@4.1.0 · MIT · 插件
+[20] lucide-react@1.96.0 · ISC · 插件、原型
+[13] mdast-util-from-markdown@2.1.0 · MIT · 插件
+[13] mdast-util-to-hast@13.2.2 · MIT · 插件
+[08] mdast-util-to-string@4.0.0 · MIT · 插件
+[13] micromark-core-commonmark@2.0.4 · MIT · 插件
+[13] micromark-factory-destination@2.0.1 · MIT · 插件
+[13] micromark-factory-label@2.0.1 · MIT · 插件
+[13] micromark-factory-space@2.1.0 · MIT · 插件
+[13] micromark-factory-title@2.0.1 · MIT · 插件
+[13] micromark-factory-whitespace@2.0.1 · MIT · 插件
+[13] micromark-util-character@2.1.1 · MIT · 插件
+[13] micromark-util-chunked@2.0.1 · MIT · 插件
+[13] micromark-util-classify-character@2.0.1 · MIT · 插件
+[13] micromark-util-combine-extensions@2.0.1 · MIT · 插件
+[13] micromark-util-decode-numeric-character-reference@2.0.2 · MIT · 插件
+[13] micromark-util-decode-string@2.0.1 · MIT · 插件
+[13] micromark-util-edit-map@1.0.0 · MIT · 插件
+[13] micromark-util-html-tag-name@2.0.1 · MIT · 插件
+[13] micromark-util-normalize-identifier@2.0.1 · MIT · 插件
+[13] micromark-util-resolve-all@2.0.1 · MIT · 插件
+[13] micromark-util-sanitize-uri@2.0.1 · MIT · 插件
+[13] micromark-util-subtokenize@2.1.0 · MIT · 插件
+[13] micromark@4.0.3 · MIT · 插件
+[21] motion-dom@15.0.3 · MIT · 插件、原型
+[21] motion-utils@15.0.0 · MIT · 插件、原型
+[22] property-information@7.2.0 · MIT · 插件
+[23] react-dom@19.3.1 · MIT · 原型
+[24] react-markdown@10.1.0 · MIT · 插件
+[23] react@19.3.1 · MIT · 原型
+[25] remark-parse@11.0.0 · MIT · 插件
+[13] remark-rehype@11.1.2 · MIT · 插件
+[26] saxes@6.0.0 · ISC · 运行依赖
+[23] scheduler@0.28.0 · MIT · 原型
+[27] shadcn/ui · MIT · 插件、原型
+[12] space-separated-tokens@2.0.2 · MIT · 插件
+[28] style-to-object@2.0.3 · MIT · 插件
+[29] tailwindcss@4.3.5 · MIT · 插件、原型
+[30] trim-lines@3.0.1 · MIT · 插件
+[31] trough@2.2.0 · MIT · 插件
+[32] unified@11.0.5 · MIT · 插件
+[33] unist-util-is@6.0.1 · MIT · 插件
+[08] unist-util-position@5.0.0 · MIT · 插件
+[12] unist-util-stringify-position@4.0.0 · MIT · 插件
+[13] unist-util-visit-parents@6.1.0 · MIT · 插件
+[13] unist-util-visit@5.2.0 · MIT · 插件
+[34] unpdf@1.9.1 · MIT · 运行依赖
+[23] use-sync-external-store@1.7.0 · MIT · 插件、原型
+[13] vfile-message@4.0.4 · MIT · 插件
+[32] vfile@6.0.3 · MIT · 插件
+[35] yauzl@3.4.0 · MIT · 运行依赖
+[36] yi-ui · MIT · 插件、原型
+[37] zod@4.6.7 · MIT · 插件、运行依赖
 
 --------------------------------------------------------------------------
 [01] @base-ui/react@1.10.0, @base-ui/utils@0.6.0
@@ -162,7 +165,32 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[04] @floating-ui/core@1.8.1, @floating-ui/dom@1.8.1, @floating-ui/react-dom@2.1.10, @floating-ui/utils@0.2.13
+[04] @file-viewer/doc@3.4.3
+
+MIT License
+
+Copyright (c) 2026 msdoc-viewer contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------
+[05] @floating-ui/core@1.8.1, @floating-ui/dom@1.8.1, @floating-ui/react-dom@2.1.10, @floating-ui/utils@0.2.13
 
 MIT License
 
@@ -186,7 +214,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[05] @modelcontextprotocol/sdk@1.32.3
+[06] @modelcontextprotocol/sdk@1.32.3
 
 MIT License
 
@@ -211,7 +239,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[06] @ungap/structured-clone@1.4.1
+[07] @ungap/structured-clone@1.4.1
 
 ISC License
 
@@ -230,7 +258,7 @@ OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 --------------------------------------------------------------------------
-[07] bail@2.0.2, mdast-util-to-string@4.0.0, unist-util-position@5.0.0
+[08] bail@2.0.2, mdast-util-to-string@4.0.0, unist-util-position@5.0.0
 
 (The MIT License)
 
@@ -256,7 +284,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[08] class-variance-authority@0.7.1
+[09] class-variance-authority@0.7.1
 
                                  Apache License
                            Version 2.0, January 2004
@@ -450,7 +478,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
    limitations under the License.
 
 --------------------------------------------------------------------------
-[09] clsx@2.1.1
+[10] clsx@2.1.1
 
 MIT License
 
@@ -463,7 +491,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[10] cn@0.5.2
+[11] cn@0.5.2
 
 MIT License
 
@@ -488,7 +516,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[11] comma-separated-tokens@2.0.3, hast-util-whitespace@3.0.0, space-separated-tokens@2.0.2, unist-util-stringify-position@4.0.0
+[12] comma-separated-tokens@2.0.3, hast-util-whitespace@3.0.0, space-separated-tokens@2.0.2, unist-util-stringify-position@4.0.0
 
 (The MIT License)
 
@@ -514,7 +542,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[12] decode-named-character-reference@1.3.0, hast-util-to-jsx-runtime@2.3.7, mdast-util-from-markdown@2.1.0, mdast-util-to-hast@13.2.2, micromark-core-commonmark@2.0.4, micromark-factory-destination@2.0.1, micromark-factory-label@2.0.1, micromark-factory-space@2.1.0, micromark-factory-title@2.0.1, micromark-factory-whitespace@2.0.1, micromark-util-character@2.1.1, micromark-util-chunked@2.0.1, micromark-util-classify-character@2.0.1, micromark-util-combine-extensions@2.0.1, micromark-util-decode-numeric-character-reference@2.0.2, micromark-util-decode-string@2.0.1, micromark-util-edit-map@1.0.0, micromark-util-html-tag-name@2.0.1, micromark-util-normalize-identifier@2.0.1, micromark-util-resolve-all@2.0.1, micromark-util-sanitize-uri@2.0.1, micromark-util-subtokenize@2.1.0, micromark@4.0.3, remark-rehype@11.1.2, unist-util-visit-parents@6.1.0, unist-util-visit@5.2.0, vfile-message@4.0.4
+[13] decode-named-character-reference@1.3.0, hast-util-to-jsx-runtime@2.3.7, mdast-util-from-markdown@2.1.0, mdast-util-to-hast@13.2.2, micromark-core-commonmark@2.0.4, micromark-factory-destination@2.0.1, micromark-factory-label@2.0.1, micromark-factory-space@2.1.0, micromark-factory-title@2.0.1, micromark-factory-whitespace@2.0.1, micromark-util-character@2.1.1, micromark-util-chunked@2.0.1, micromark-util-classify-character@2.0.1, micromark-util-combine-extensions@2.0.1, micromark-util-decode-numeric-character-reference@2.0.2, micromark-util-decode-string@2.0.1, micromark-util-edit-map@1.0.0, micromark-util-html-tag-name@2.0.1, micromark-util-normalize-identifier@2.0.1, micromark-util-resolve-all@2.0.1, micromark-util-sanitize-uri@2.0.1, micromark-util-subtokenize@2.1.0, micromark@4.0.3, remark-rehype@11.1.2, unist-util-visit-parents@6.1.0, unist-util-visit@5.2.0, vfile-message@4.0.4
 
 (The MIT License)
 
@@ -540,7 +568,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[13] estree-util-is-identifier-name@3.0.0
+[14] estree-util-is-identifier-name@3.0.0
 
 (The MIT License)
 
@@ -566,7 +594,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[14] extend@3.0.2
+[15] extend@3.0.2
 
 The MIT License (MIT)
 
@@ -592,7 +620,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[15] framer-motion@15.0.3
+[16] framer-motion@15.0.3
 
 The MIT License (MIT)
 
@@ -617,7 +645,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[16] html-url-attributes@3.0.1
+[17] html-url-attributes@3.0.1
 
 (The MIT License)
 
@@ -642,7 +670,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[17] inline-style-parser@0.2.10
+[18] inline-style-parser@0.2.10
 
 (The MIT License)
 
@@ -655,7 +683,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[18] is-plain-obj@4.1.0
+[19] is-plain-obj@4.1.0
 
 MIT License
 
@@ -668,7 +696,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[19] lucide-react@1.96.0
+[20] lucide-react@1.96.0
 
 ISC License
 
@@ -715,7 +743,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[20] motion-dom@15.0.3, motion-utils@15.0.0
+[21] motion-dom@15.0.3, motion-utils@15.0.0
 
 The MIT License (MIT)
 
@@ -740,7 +768,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[21] property-information@7.2.0
+[22] property-information@7.2.0
 
 (The MIT License)
 
@@ -766,7 +794,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[22] react-dom@19.3.1, react@19.3.1, scheduler@0.28.0, use-sync-external-store@1.7.0
+[23] react-dom@19.3.1, react@19.3.1, scheduler@0.28.0, use-sync-external-store@1.7.0
 
 MIT License
 
@@ -791,7 +819,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[23] react-markdown@10.1.0
+[24] react-markdown@10.1.0
 
 The MIT License (MIT)
 
@@ -816,7 +844,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[24] remark-parse@11.0.0
+[25] remark-parse@11.0.0
 
 (The MIT License)
 
@@ -841,7 +869,75 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[25] shadcn/ui
+[26] saxes@6.0.0
+
+The ISC License
+
+Copyright (c) Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
+IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+====
+
+The following license is the one that governed sax, from which saxes
+was forked. Isaac Schlueter is not *directly* involved with saxes so
+don't go bugging him for saxes issues.
+
+The ISC License
+
+Copyright (c) Isaac Z. Schlueter and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
+IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+====
+
+`String.fromCodePoint` by Mathias Bynens is no longer used, but it can
+still be found in old commits. It was once used according to terms of
+MIT License, as follows:
+
+    Copyright Mathias Bynens <https://mathiasbynens.be/>
+
+    Permission is hereby granted, free of charge, to any person obtaining
+    a copy of this software and associated documentation files (the
+    "Software"), to deal in the Software without restriction, including
+    without limitation the rights to use, copy, modify, merge, publish,
+    distribute, sublicense, and/or sell copies of the Software, and to
+    permit persons to whom the Software is furnished to do so, subject to
+    the following conditions:
+
+    The above copyright notice and this permission notice shall be
+    included in all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+    EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+    MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+    NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+    LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+    OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+    WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------
+[27] shadcn/ui
 
 MIT License
 
@@ -866,7 +962,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[26] style-to-object@2.0.3
+[28] style-to-object@2.0.3
 
 The MIT License (MIT)
 
@@ -892,7 +988,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[27] tailwindcss@4.3.5
+[29] tailwindcss@4.3.5
 
 MIT License
 
@@ -917,7 +1013,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[28] trim-lines@3.0.1
+[30] trim-lines@3.0.1
 
 (The MIT License)
 
@@ -943,7 +1039,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[29] trough@2.2.0
+[31] trough@2.2.0
 
 (The MIT License)
 
@@ -968,7 +1064,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[30] unified@11.0.5, vfile@6.0.3
+[32] unified@11.0.5, vfile@6.0.3
 
 (The MIT License)
 
@@ -993,7 +1089,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[31] unist-util-is@6.0.1
+[33] unist-util-is@6.0.1
 
 (The MIT license)
 
@@ -1019,7 +1115,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[32] unpdf@1.9.1
+[34] unpdf@1.9.1
 
 MIT License
 
@@ -1044,7 +1140,32 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[33] yi-ui
+[35] yauzl@3.4.0
+
+The MIT License (MIT)
+
+Copyright (c) 2014 Josh Wolfe
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------
+[36] yi-ui
 
 MIT License
 
@@ -1069,7 +1190,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[34] zod@4.6.7
+[37] zod@4.6.7
 
 MIT License
 

@@ -1,5 +1,5 @@
 // Run against a packed local candidate, using the macOS DSH 0.3.0-rc.4 runtime.
-// node scripts/test-live-owner.mjs /absolute/path/to/dsh-knowledge-0.5.0.tgz
+// node scripts/test-live-owner.mjs /absolute/path/to/dsh-knowledge-0.5.1.tgz
 import assert from 'node:assert/strict'
 
 import { once } from 'node:events'
@@ -23,7 +23,7 @@ process.env.DSH_TEST_BASE_URL = 'http://127.0.0.1:' + provider.address().port
 const fixture = isolated()
 const root = realpathSync(fixture.root)
 const pageErrors = [],
-  version = '0.5.0'
+  version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 let browser,
   page,
   host,

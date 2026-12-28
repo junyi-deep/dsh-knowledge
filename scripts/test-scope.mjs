@@ -31,6 +31,17 @@ try {
   const { id: doc } = await owner('doc.add', { title: '手册', text: body })
   const { id: different } = await owner('doc.add', { title: '未授权手册', text: secret })
   const { id: foreign } = await owner('doc.add', { title: '他库资料', text: secret, libraryId: other })
+  const onlyPages = { sessionId: 'project-only-pages' }
+  await owner('grant.set', { ...onlyPages, expectedRevision: 0, access: 'read' })
+  const { inventory } = await owner('grant.get', onlyPages)
+  assert.deepEqual(inventory, { docs: 2, pages: 0, issues: 0, stale: 0 })
+  const {
+    grants: [restricted],
+  } = await owner('grant.session', onlyPages)
+  assert.equal(restricted.visibility, 'empty')
+  assert.equal(restricted.hasDocuments, true)
+  assert.equal((await query('RED-723', onlyPages)).total, 0)
+  await owner('grant.set', { ...onlyPages, expectedRevision: 1, access: 'off' })
   const { id: pending } = await owner('draft.create', { title: '已发布', body: 'GREEN-333' })
   const { pageId } = await owner('draft.decide', { id: pending, expectedRevision: 1, state: 'approved' })
   await assert.rejects(grant(0, 'off', { docIds: [foreign] }))

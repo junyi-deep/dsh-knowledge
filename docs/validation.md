@@ -1,5 +1,11 @@
 # 验证记录
 
+## 0.5.1 Windows Word、会话权限与工具反馈
+
+- [Word 专项](../scripts/test-word.mjs)在清空 PATH 的工作线程读取合成 DOC 和 DOCX，验证中文、表格、段落、修订与错误诊断。用打包后的服务验证手动导入、本地知识源、旧错误提示、重试、重复上传恢复、原编号与检索结果。Windows 工作流覆盖构建和这些测试，未启动 Windows 桌面应用。
+- [当前会话](../scripts/session-documents.mjs)验证导入 DOCX 后按段落查表格、只授权知识页时提示选原文、撤销和切换知识库。[输入框](../scripts/test-live-inputs.mjs)检查真实 DSH 面板、会话和弹窗的边框与焦点。
+- [Claude Code 联调](../scripts/test-live-bridge.mjs)使用 DSH 0.3.0-rc.4、dsh-agent-bridge 0.1.0 和 Claude Code。隔离会话通过 ToolSearch 加载工具，依次检查未命中、越权拒绝、命中和撤权。模型回复由本地测试服务提供，未测试外部模型自主选择工具的概率。复测需要 Claude Code 和本地 Bridge 安装包，可执行 `node scripts/test-live-bridge.mjs "$pkg" /path/to/dsh-agent-bridge.tgz`。
+
 ## 0.5.0 导入即用与按来源发布
 
 按[产品验收清单](knowledge-acceptance.md)运行。使用 macOS arm64 上已有 DSH Tauri 的 0.3.0-rc.4 内核，给每组测试安装打包后的插件，分别使用临时 HOME、独立 profile、合成文件和会话。Playwright 操作真实 DSH Web 面板与输入区。涉及并发和越权时，补充通过独立测试插件调用宿主远程接口。测试插件不随产品分发。
@@ -54,15 +60,16 @@
 
 ## 复测
 
-先执行首页构建与常规测试。宿主测试需要已安装上述 macOS 版 DSH Tauri、其命令行依赖和 Playwright Chromium。升级回归还需要本地 Git 标签 `v0.3.0` 和 `v0.4.0`。目录检查不通过时脚本会拒绝运行。
+先执行首页构建与常规测试。宿主测试需要已安装上述 macOS 版 DSH Tauri、其命令行依赖和 Playwright Chromium。升级回归还需要本地 Git 标签 `v0.3.0`、`v0.4.0` 和 `v0.5.0`。目录检查不通过时脚本会拒绝运行。
 
 ```sh
 npm pack --ignore-scripts --pack-destination /tmp
-pkg=/tmp/dsh-knowledge-0.5.0.tgz
+pkg=/tmp/dsh-knowledge-0.5.1.tgz
 node scripts/test-live-dsh.mjs "$pkg" --documents
 node scripts/test-live-owner.mjs "$pkg"
 node scripts/test-live-publish.mjs "$pkg"
 node scripts/test-live-mcp.mjs "$pkg"
+node scripts/test-live-storage.mjs "$pkg" 0.5.0
 node scripts/test-live-storage.mjs "$pkg" 0.4.0
 node scripts/test-live-storage.mjs "$pkg" 0.3.0
 node scripts/test-panel.mjs "$pkg"
@@ -71,11 +78,13 @@ node scripts/test-live-sync.mjs "$pkg" --details
 node scripts/test-live-dsh.mjs "$pkg"
 DSH_TEST_GENERATOR="$PWD/scripts/dsh-generator.mjs" node scripts/test-live-dsh.mjs "$pkg"
 node scripts/test-ipc.mjs --clients
+node scripts/test-live-inputs.mjs "$pkg"
+node scripts/test-word.mjs
 node scripts/test-sync-ocr.mjs
 node scripts/test-sync.mjs --scale --ui
 ```
 
-`test-live-dsh` 默认使用本机定序响应。设置生成器的测试需要已登录 Codex CLI，会消耗模型额度，仅允许合成输入。XERJ 测试须先按[引擎说明](xerj.md)准备独立二进制和模型。CI 只运行普通构建、类型检查、许可清单、离线 UI 与本地核心测试。
+`test-live-dsh` 默认使用本机定序响应。设置生成器的测试需要已登录 Codex CLI，会消耗模型额度，仅允许合成输入。XERJ 测试须先按[引擎说明](xerj.md)准备独立二进制和模型。CI 在 macOS 运行构建、类型检查、许可清单、离线 UI、本地核心测试和 Word 测试，在 Windows 独立构建并执行 Word 专项测试。
 
 ## 公开安装复核
 

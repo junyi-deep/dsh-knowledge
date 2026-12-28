@@ -1,5 +1,5 @@
 // macOS DSH Tauri 0.3.0-rc.4. Run after building and packing the local plugin:
-// node scripts/test-live-sync.mjs /absolute/path/to/dsh-knowledge-0.5.0.tgz
+// node scripts/test-live-sync.mjs /absolute/path/to/dsh-knowledge-0.5.1.tgz
 // The isolated host owns the timer. The panel opens only after the cron test.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'

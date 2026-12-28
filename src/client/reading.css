@@ -98,7 +98,13 @@
   width: 55px;
   min-width: 0;
   height: 25px;
+  border: 1px solid var(--line);
+  outline: none;
+  box-shadow: none;
   text-align: center;
+}
+.k-parts input:focus {
+  border-color: var(--yi-focus);
 }
 .k-evidence-map {
   padding: 12px 18px;
@@ -192,4 +198,20 @@
 .k-copy-path .k-hint {
   user-select: text;
   -webkit-user-select: text;
+}
+
+.k-page-intro {
+  min-height: min-content;
+  height: auto;
+  padding-block: clamp(18px, 8vh, 80px);
+}
+.k-page-intro p {
+  max-width: 32em;
+  line-height: 1.7;
+  margin: 0;
+  text-wrap: pretty;
+}
+.k-empty .k-inline {
+  flex-wrap: wrap;
+  justify-content: center;
 }

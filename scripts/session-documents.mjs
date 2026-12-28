@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { pdfData, source } from './scoped-fixture.mjs'
@@ -62,6 +62,21 @@ export async function documents({ call, boot, stop, fixture, browser, observed, 
   assert.equal(await composer.evaluate((e) => e.value ?? e.innerText), prompt)
   const answer = await send()
   assert.match(answer, /20分钟/)
+  // The isolation probe deliberately performs a forbidden cross-library
+  // search right after the first successful one. Both outcomes must be visible.
+  await until(
+    async () => (await call('grant.session', { sessionId })).lastSearch?.state === 'failed',
+    'Waiting for the deliberate cross-library denial',
+  )
+  await page.locator('.k-scope-history').filter({ hasText: '上次检索失败' }).waitFor()
+  assert.match(await send(prompt), /20分钟/)
+  const status = await call('grant.session', { sessionId })
+  assert(status.tools.includes('knowledge_search'))
+  assert.equal(status.lastSearch.state, 'success')
+  assert(status.lastSearch.hits > 0)
+  await page.locator('.k-scope-history').filter({ hasText: '上次检索命中' }).waitFor()
+  assert.equal(await page.getByRole('button', { name: '管理当前会话的知识库权限' }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: shortcut }).count(), 1)
   assert.match(answer, /第2页/)
   await click('查看出处「交付手册.pdf」第 2 页')
   await page.locator('.k-scope-quote mark').waitFor()
@@ -117,6 +132,38 @@ export async function documents({ call, boot, stop, fixture, browser, observed, 
   assert.doesNotMatch(await send('雪松复核码', false), /LQ-731|长文档/)
   assert.equal((await current()).raw, undefined)
   console.log('25 · Granted source only, 121-page PDF, forbidden source and immediate revocation passed')
+  // Reproduce the misleading "no readable material" label on a library with
+  // synced originals but no pages. Never opt into originals just to clear it.
+  await call('grant.set', {
+    libraryId: second,
+    sessionId,
+    access: 'read',
+    expectedRevision: (await current()).version,
+  })
+  await tip.getByText('尚无已发布知识页').waitFor()
+  const selectRaw = button('选择「甲库」的原文或知识源，无需发布')
+  await selectRaw.hover()
+  await page.getByRole('tooltip').filter({ hasText: '选择「甲库」的原文或知识源' }).waitFor()
+  await selectRaw.click()
+  await page.getByText(/本库有 3 份可用原文、0 篇可读知识页/).waitFor()
+  await page.getByText(/当前会话只读已发布的知识页/).waitFor()
+  await page.locator('.k-scope-diagnostics summary').click()
+  await page.getByText(/knowledge_search · knowledge_read/).waitFor()
+  assert.equal((await current()).raw, undefined)
+  await click('按知识源授权原文')
+  await click('团队资料')
+  await click('用这份提问')
+  await tip.getByText('团队资料（含后续新增）').waitFor()
+  assert.equal((await current()).access, 'read')
+  assert.match(await send('雪松复核码'), /LQ-731/)
+  await click('撤销本会话对「甲库」的原文读取权')
+  await tip.getByText('尚无已发布知识页').waitFor()
+  await click('撤销本会话对「甲库」的知识页读取权')
+  await tip.waitFor({ state: 'detached' })
+  assert.equal((await current()).raw, undefined)
+  console.log(
+    'Pages-only grant explains missing documents, scoped source selection and search feedback passed',
+  )
   // An owner policy can send imported content to a model independently
   // of session permissions. Verify disclosure before either save action.
   for (const mode of ['review', 'auto']) {
@@ -143,13 +190,39 @@ export async function documents({ call, boot, stop, fixture, browser, observed, 
   assert.equal((await call('library.info', { libraryId: second })).docs, 3)
   assert.equal((await current()).raw, undefined)
   console.log('Manual source policy disclosed before submitting, cancel did not import or grant access')
-  // Enter the owner panel through the current conversation so the
-  // confirmation is bound to that session, including after switching libraries.
+  // Import a DOCX via the actual composer, then verify the selected
+  // library follows the user into the permission panel.
+  const sample = JSON.parse(readFileSync(new URL('./fixtures/word.json', import.meta.url), 'utf8'))
   await click(shortcut)
+  await click('切换目标知识库')
+  await click('个人资料')
+  await page.locator('input[aria-label="选择会话资料文件"]').setInputFiles({
+    name: 'Word 表格.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: Buffer.from(sample.docx, 'base64'),
+  })
+  await click('加入本库并在此会话使用')
+  await tip.getByText('仅这份 · 可提问').waitFor()
+  assert.match(await send('CELL210'), /CELL210/)
+  await click('查看出处「Word 表格.docx」第 2 段')
+  assert.match(await page.locator('.k-scope-quote mark').innerText(), /CELL210/)
+  await click('关闭窗口')
+  await click('撤销本会话对「个人资料」的原文读取权')
+  await tip.waitFor({ state: 'detached' })
+  console.log('Word DOCX imported in the composer, search and table paragraph citation verified')
+  await click(shortcut)
+  await click('切换目标知识库')
+  await click('甲库')
   await click('管理会话与外部连接')
   await page.getByText(sessionId, { exact: true }).first().waitFor()
-  await page.locator('[data-tip="切换知识库"]:visible').first().click()
-  await page.getByText('甲库', { exact: true }).first().click()
+  const switcher = page.locator('[data-tip="切换知识库"]:visible').first()
+  assert.match(await switcher.innerText(), /甲库/)
+  for (const name of ['个人资料', '甲库']) {
+    await switcher.click()
+    await page.getByRole('dialog').getByRole('button', { name, exact: true }).click()
+    await page.getByText(sessionId, { exact: true }).first().waitFor()
+    assert.match(await switcher.innerText(), new RegExp(name))
+  }
   await click('查看全部资料')
   await click('打开「手册.pdf」')
   await click('在当前会话使用这份资料')
@@ -168,7 +241,7 @@ export async function documents({ call, boot, stop, fixture, browser, observed, 
   await stop()
   await boot(true)
   const reopened = await call('library.info', { libraryId })
-  assert.equal(reopened.docs, 1)
+  assert.equal(reopened.docs, 2)
   assert.equal(reopened.pages, 0)
   assert.equal((await current()).raw, undefined)
   assert.equal((await grant()).raw, undefined)
