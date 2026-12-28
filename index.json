@@ -8,10 +8,22 @@
       "author": "junyi-deep",
       "homepage": "https://github.com/junyi-deep/dsh-knowledge",
       "description": {
-        "zh": "多库管理、定时同步、带引用的知识页审核和 DSH 会话与 MCP 授权。",
+        "zh": "多库管理与多源同步，支持会话智能检索、原文图谱、知识主题整理及 MCP 授权。",
         "en": "Local-first knowledge libraries, attributed retrieval, and multi-source sync for DeepSeek Harness"
       },
       "versions": [
+        {
+          "version": "0.6.0",
+          "publishTimestamp": 1798473143,
+          "engines": {
+            "dsh": ">=0.3.0-rc.4 <0.4.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/junyi-deep/dsh-knowledge",
+            "commit": "fcad52508e2c3cde28449d5271f465b98f9b3335"
+          }
+        },
         {
           "version": "0.5.1",
           "publishTimestamp": 1798470567,
