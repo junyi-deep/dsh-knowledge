@@ -13,23 +13,54 @@ import {
 } from 'lucide-react'
 import { Btn, Modal } from '../ui'
 import { Choose, Save, useData, type Call, type Row } from './common'
-import { importFile, fileTypes } from './upload'
+import { ImagePreview } from './Processing'
+import { importFile, fileTypes, waitingForImage, hasMedia, autoImageNotice, checkImagePolicy } from './upload'
 import { Remember } from './Remember'
 
-type Choice = { documents: Row[]; sources: Row[] }
+type Choice = { documents: Row[]; sources: Row[]; deep?: boolean }
 const empty: Choice = { documents: [], sources: [] }
 export function serialize(choice: Choice) {
-  return { docIds: choice.documents.map((d) => d.id), sourceIds: choice.sources.map((s) => s.id) }
+  return {
+    docIds: choice.documents.map((d) => d.id),
+    sourceIds: choice.sources.map((s) => s.id),
+    ...(choice.deep ? { deep: true } : {}),
+  }
 }
 export function selected(row: Row | undefined): Choice {
-  return { documents: row?.documents || [], sources: row?.sources || [] }
+  return { documents: row?.documents || [], sources: row?.sources || [], deep: row?.raw?.deep === true }
 }
 export function scopeLabel(r: Row) {
   const labels = [
     ...(r.documents || []).map((d: Row) => d.name),
     ...(r.sources || []).map((d: Row) => d.name + '（含后续新增）'),
   ]
-  return labels.join('、') || '不读取原文'
+  return labels.length ? labels.join('、') + (r.raw?.deep ? ' · 可连续阅读' : '') : '不读取原文'
+}
+function DeepRead({
+  checked,
+  change,
+  disabled,
+}: {
+  checked?: boolean
+  change: (checked: boolean) => void
+  disabled?: boolean
+}) {
+  return (
+    <label className="k-deep-read">
+      <input
+        type="checkbox"
+        aria-label="允许按页、章节连续阅读"
+        checked={!!checked}
+        disabled={disabled}
+        data-tip="允许模型分次读取所选资料的已提取正文，随原文授权一同撤销"
+        onChange={(e) => change(e.target.checked)}
+      />
+      <span>
+        允许按页、章节连续阅读
+        {checked && <small className="k-hint">选中资料的全部已提取文字都可能分次发给模型。</small>}
+      </span>
+    </label>
+  )
 }
 export function notifyGrants() {
   window.dispatchEvent(new Event('dsh-knowledge:grants'))
@@ -54,7 +85,11 @@ export function ScopePicker({
       <p>
         原文范围{' '}
         <span className="k-hint">
-          {value.documents.length + value.sources.length ? '仅读可用片段' : '默认关闭'}
+          {value.documents.length + value.sources.length
+            ? value.deep
+              ? '可连续阅读'
+              : '仅读可用片段'
+            : '默认关闭'}
         </span>
       </p>
       {(['documents', 'sources'] as const).map((k) =>
@@ -67,7 +102,9 @@ export function ScopePicker({
             <Btn
               className="icon"
               tip={'移除' + names[k] + '「' + item.name + '」'}
-              onClick={() => onChange({ ...value, [k]: value[k].filter((x) => x.id !== item.id) })}
+              onClick={() =>
+                onChange({ ...value, deep: false, [k]: value[k].filter((x) => x.id !== item.id) })
+              }
             >
               <X />
             </Btn>
@@ -85,6 +122,9 @@ export function ScopePicker({
         </Btn>
       </div>
       {!!(value.documents.length + value.sources.length) && (
+        <DeepRead checked={value.deep} change={(deep) => onChange({ ...value, deep })} />
+      )}
+      {!!(value.documents.length + value.sources.length) && (
         <p className="k-hint">
           允许检索选中资料的原文片段，调用时片段可能发给模型。
           {value.sources.length ? '所选知识源后续新增的资料也会自动可读。' : ''}
@@ -100,7 +140,11 @@ export function ScopePicker({
           close={() => show(undefined)}
           select={(r) => {
             if (!value[pick].some((item) => item.id === r.id))
-              onChange({ ...value, [pick]: [...value[pick], { id: r.id, name: r.name || r.title }] })
+              onChange({
+                ...value,
+                deep: false,
+                [pick]: [...value[pick], { id: r.id, name: r.name || r.title }],
+              })
             show(undefined)
           }}
         />
@@ -121,6 +165,7 @@ export function Grant({ call, lib, docId, sessionId, close, notify }: GrantProps
     sessionId ? { id: sessionId, name: '当前会话' } : undefined,
   )
   const [choose, show] = useState(!sessionId)
+  const [deep, setDeep] = useState(false)
   const { value, error } = useData(call, 'browse.list', { kind: 'doc', ids: [docId], onlyAvailable: true })
   const doc = value?.items?.[0]
   const current = useData(call, session ? 'grant.get' : '', { sessionId: session?.id })
@@ -138,6 +183,7 @@ export function Grant({ call, lib, docId, sessionId, close, notify }: GrantProps
         <ChevronDown />
       </Btn>
       {current.error && <span role="alert">{current.error}</span>}
+      <DeepRead checked={deep} change={setDeep} />
       {current.value && <Explain grant={current.value} />}
       <footer>
         <Btn tip="放弃并关闭" onClick={close}>
@@ -147,7 +193,7 @@ export function Grant({ call, lib, docId, sessionId, close, notify }: GrantProps
           <Save
             tip="用这份提问"
             run={async () => {
-              await saveGrant(call, session.id, current.value, [doc.id])
+              await saveGrant(call, session.id, current.value, [doc.id], [], deep)
               notify('已授权。请在所选会话中提问')
               close()
             }}
@@ -163,6 +209,7 @@ export function Grant({ call, lib, docId, sessionId, close, notify }: GrantProps
           op="session.list"
           close={() => (session ? show(false) : close())}
           select={(s) => {
+            setDeep(false)
             set(s)
             show(false)
           }}
@@ -179,12 +226,19 @@ function Explain({ grant }: { grant: Row }) {
     </p>
   )
 }
-async function saveGrant(call: Call, sessionId: string, g: Row, docIds: string[], sourceIds: string[] = []) {
+async function saveGrant(
+  call: Call,
+  sessionId: string,
+  g: Row,
+  docIds: string[],
+  sourceIds: string[],
+  deep?: boolean,
+) {
   await call('grant.set', {
     sessionId,
     access: g.access,
     expectedRevision: g.version,
-    raw: { docIds, sourceIds },
+    raw: { docIds, sourceIds, ...(deep ? { deep: true } : {}) },
   })
   notifyGrants()
 }
@@ -218,12 +272,19 @@ export function ConversationGrant({
     [call, lib?.id],
   )
   const grant = useData(scoped, lib ? 'grant.get' : '', { sessionId, libraryId: lib?.id })
+  const [ocr, recognize] = useState(false)
   const [policyEpoch, recheck] = useState(0)
   // This is independent of the session grant. A first import has no
   // pre-existing library or policy, so it never waits on this lookup.
   const policy = useData(
     scoped,
     lib && file ? 'publish.policy' : '',
+    { libraryId: lib?.id, sourceId: 'manual' },
+    policyEpoch,
+  )
+  const media = useData(
+    scoped,
+    lib && file && hasMedia(file) ? 'media.policy' : '',
     { libraryId: lib?.id, sourceId: 'manual' },
     policyEpoch,
   )
@@ -234,6 +295,7 @@ export function ConversationGrant({
     if (!f || progress != null) return
     setChoice(empty)
     setFile(f)
+    recognize(/\.(png|jpe?g|webp)$/i.test(f.name))
     feedback('')
   }
   const active = file || choice.documents.length || choice.sources.length
@@ -244,7 +306,17 @@ export function ConversationGrant({
     control.current = c
     setProgress(0)
     try {
+      if (use && file && /\.(png|jpe?g|webp)$/i.test(file.name) && !ocr)
+        throw Error('请勾选本机文字识别，或先只加入本库，在「提取与图片」解析后再授权。')
       if (file && lib) {
+        if (hasMedia(file)) {
+          try {
+            await checkImagePolicy(scoped, lib.id, media.value, c.signal)
+          } catch (e) {
+            recheck((n) => n + 1)
+            throw e
+          }
+        }
         const latest = await scoped('publish.policy', { sourceId: 'manual' }, c.signal)
         if (latest.enabled && latest.config.mode !== 'collect' && latest.version !== policy.value?.version) {
           recheck((v) => v + 1)
@@ -256,7 +328,16 @@ export function ConversationGrant({
       lastLibrary = dest.id
       const { docIds, sourceIds } = serialize(choice)
       if (file) {
-        const doc = await importFile(call, dest.id, file, { signal: c.signal, onProgress: setProgress })
+        const doc = await importFile(call, dest.id, file, {
+          signal: c.signal,
+          ocr: ocr && /\.(png|jpe?g|webp)$/i.test(file.name),
+          onProgress: setProgress,
+        })
+        if (!use && waitingForImage(doc)) {
+          feedback('原图已保留，可在「提取与图片」识别或解析。')
+          setFile(undefined)
+          return
+        }
         if (doc.status !== 'available')
           throw new Error(doc.error || '资料暂不可用，未授权当前会话。请在待处理中检查。')
         docIds.push(doc.id)
@@ -264,7 +345,14 @@ export function ConversationGrant({
       c.signal.throwIfAborted()
       if (use) {
         const target: Call = (op, input) => call(op, { ...input, libraryId: dest.id }, c.signal)
-        await saveGrant(target, sessionId, grant.value || { access: 'off', version: 0 }, docIds, sourceIds)
+        await saveGrant(
+          target,
+          sessionId,
+          grant.value || { access: 'off', version: 0 },
+          docIds,
+          sourceIds,
+          choice.deep,
+        )
         close()
       } else {
         feedback('资料已加入本库，没有授予会话使用权。')
@@ -339,9 +427,15 @@ export function ConversationGrant({
             <span className="k-hint">
               {progress != null
                 ? '提取中 · ' + Math.floor(progress) + '%'
-                : '可拖入一份 PDF、Word 或文本文件。默认在本机保存副本。'}
+                : '可拖入一份 PDF、Word、图片或文本文件。默认在本机保存副本。'}
             </span>
           </div>
+          {file && /\.(png|jpe?g|webp)$/i.test(file.name) && (
+            <label className="k-proc-toggle">
+              <input type="checkbox" checked={ocr} onChange={(e) => recognize(e.target.checked)} />
+              在本机识别图片文字并保留原图
+            </label>
+          )}
           {notice && <p role="alert">{notice}</p>}
           {lib && !file && !active && (
             <Btn className="nav" tip="从库中选取" onClick={() => show('doc')}>
@@ -358,6 +452,13 @@ export function ConversationGrant({
             </Btn>
           )}
           {!!active && !file && <ScopePicker call={scoped} value={choice} onChange={setChoice} />}
+          {file && (
+            <DeepRead
+              checked={choice.deep}
+              disabled={progress != null}
+              change={(deep) => setChoice({ ...choice, deep })}
+            />
+          )}
           {!!active && (
             <div className="k-scope-note">
               <strong>
@@ -371,6 +472,11 @@ export function ConversationGrant({
                 <p className="k-hint">其他知识库已授予本会话的权限保持不变。</p>
               )}
             </div>
+          )}
+          {autoImageNotice(media.value) && (
+            <p className="k-scope-alert" role="status">
+              {autoImageNotice(media.value)}
+            </p>
           )}
           {file && policy.value?.enabled && policy.value.config.mode !== 'collect' && (
             <p className="k-scope-alert" role="status">
@@ -746,6 +852,13 @@ export function ConversationDock({ call, sessionId }: ContextProps) {
                 <strong>
                   {citation.value.title} · {citation.value.locator}
                 </strong>
+                <ImagePreview
+                  call={call}
+                  id={citation.value.id}
+                  libraryId={ticket.libraryId}
+                  revision={citation.value.revision}
+                  locator={citation.value.locator}
+                />
                 <p className="k-scope-quote">
                   {citation.value.before}
                   <mark>{citation.value.quote}</mark>

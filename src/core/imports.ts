@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { extract, formatOf, readStable } from '../sync/files.ts'
+import { isImage, type MediaQuality } from '../sync/media.ts'
 import { systemOpen } from '../sync/details.ts'
 import { SyncFailure } from '../sync/process.ts'
 import type { Item } from '../sync/types.ts'
@@ -17,7 +18,7 @@ import type { Catalog } from './catalog.ts'
 import { fail, hashData, required, uid, type Row, type Store } from './store.ts'
 import { check } from './paths.ts'
 
-const formats = /^(pdf|docx?|txt|mdx?|markdown|rst|csv|html?)$/
+const formats = /^(pdf|docx?|txt|mdx?|markdown|rst|csv|html?|png|jpe?g|webp)$/
 const max = 100 * 1024 * 1024
 type Transfer = {
   libraryId: string
@@ -98,15 +99,24 @@ async function collect(
     // return the same extraction error indefinitely. Reuse its identity and tags.
     if (
       prior.status === 'error' &&
-      /^docx?$/.test(format) &&
-      prior.error?.startsWith('本机没有可用的 Word 提取器')
+      ((/^docx?$/.test(format) && prior.error?.startsWith('本机没有可用的 Word 提取器')) ||
+        (format === 'pdf' && prior.error?.startsWith('没有可提取的文字')) ||
+        (isImage(format) && ocr))
     ) {
       const row = s.row(l, prior.id)
-      return collect(catalog, l, { ...t, name: row.title, folderId: row.folderId }, path, signal, {
-        ...row,
-        format,
-        hash,
-      })
+      return collect(
+        catalog,
+        l,
+        { ...t, name: row.title, folderId: row.folderId },
+        path,
+        signal,
+        {
+          ...row,
+          format,
+          hash,
+        },
+        ocr,
+      )
     }
     return { ...prior, duplicate: true }
   }
@@ -121,6 +131,10 @@ async function collect(
     signal.throwIfAborted()
     const message = e instanceof SyncFailure ? e.message : '无法解析文件，请检查格式、密码或文件是否完整'
     if (previous?.status === 'available') fail(message)
+    if (e instanceof SyncFailure && 'quality' in e) {
+      item.quality = e.quality as MediaQuality
+      item.emptyPages = item.quality.emptyPages
+    }
     item.status = 'error'
     item.error = message
   }
@@ -146,7 +160,13 @@ async function collect(
       return { id, title: t.name, status: 'available', duplicate: true }
     if (!previous) s.run('INSERT INTO kb_imports VALUES(?,?,?,?,?)', l, id, hash, format, bytes.length)
     catalog.ingest(item)
-    return { id, title: t.name, status: item.status, error: item.error }
+    return {
+      id,
+      title: t.name,
+      status: item.status,
+      error: item.error,
+      ...(item.quality ? { quality: item.quality } : {}),
+    }
   })
 }
 export async function importCall(catalog: Catalog, op: string, i: Row, signal: AbortSignal) {
@@ -166,7 +186,11 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
       return { ok: true }
     }
     const ocr = i.ocr === true
-    if (ocr) check(i.confirmed === true && meta.format === 'pdf', '请确认在本机对 PDF 识别文字')
+    if (ocr)
+      check(
+        i.confirmed === true && (meta.format === 'pdf' || isImage(meta.format)),
+        '请确认在本机对 PDF 或图片识别文字',
+      )
     const dir = temp(s)
     try {
       return await collect(
@@ -186,7 +210,7 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
     const name = required(i.name, 256)
     check(
       !/[\\/\u0000-\u001f]/.test(name) && formats.test(formatOf(name)),
-      '请选择 PDF、Word、Markdown 或文本文件',
+      '请选择 PDF、Word、Markdown、文本或 PNG、JPEG、WebP 图片',
     )
     check(Number.isSafeInteger(i.size) && i.size > 0 && i.size <= max, '请选择非空文件，单份最大 100 MB')
     check(uploads.size < 8, '导入任务过多，请稍后再试')
@@ -228,7 +252,9 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
   clearTimeout(t.timer)
   uploads.delete(token)
   try {
-    return await collect(catalog, l, t, path, signal)
+    const ocr = i.ocr === true
+    if (ocr) check(i.confirmed === true && isImage(formatOf(t.name)), '请确认在本机对图片识别文字')
+    return await collect(catalog, l, t, path, signal, undefined, ocr)
   } finally {
     rmSync(t.dir, { recursive: true, force: true })
   }

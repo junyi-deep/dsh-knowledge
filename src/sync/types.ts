@@ -53,6 +53,7 @@ export type Item = {
   path?: string
   status?: 'available' | 'missing' | 'deleted' | 'error'
   error?: string
+  quality?: import('./media.ts').MediaQuality
   emptyPages?: number[]
   ocrPages?: number[]
   segments?: Array<{ location: string; text: string }>

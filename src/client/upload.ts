@@ -1,11 +1,39 @@
-import type { Call } from './common'
+import type { Call, Row } from './common'
 
-export const fileTypes = '.pdf,.doc,.docx,.md,.markdown,.mdx,.txt,.rst,.csv,.html,.htm'
+export const waitingForImage = (doc: Row) => doc.status === 'error' && doc.error?.startsWith('图片已保存')
+export const hasMedia = (f: File) => /\.(pdf|jpe?g|png|webp)$/i.test(f.name)
+export function autoImageNotice(policy?: Row) {
+  const c = policy?.config
+  return c?.autoVision && c.vision !== 'off'
+    ? '本库已开启自动图片解析。符合范围的图片或整张 PDF 页面将发送给 ' +
+        c.provider +
+        ' / ' +
+        c.model +
+        '，可能产生费用。'
+    : ''
+}
+export async function checkImagePolicy(
+  call: Call,
+  libraryId: string,
+  shown: Row | undefined,
+  signal: AbortSignal,
+) {
+  const now = await call('media.policy', { libraryId, sourceId: 'manual' }, signal)
+  if (autoImageNotice(now) && now.version !== shown?.version)
+    throw Error('图片处理设置已更新，请核对发送范围后再提交。')
+}
+
+export const fileTypes = '.png,.jpg,.jpeg,.webp,.pdf,.doc,.docx,.md,.markdown,.mdx,.txt,.rst,.csv,.html,.htm'
 export async function importFile(
   call: Call,
   libraryId: string,
   file: File,
-  options?: { folderId?: string; signal?: AbortSignal; onProgress?: (percent: number) => void },
+  options?: {
+    folderId?: string
+    ocr?: boolean
+    signal?: AbortSignal
+    onProgress?: (percent: number) => void
+  },
 ): Promise<{ id: string; title: string; status: string; error?: string; duplicate?: boolean }> {
   const { signal, folderId, onProgress } = options || {}
   const { token } = await call(
@@ -24,7 +52,11 @@ export async function importFile(
       await call('import.chunk', { libraryId, token, offset, data: btoa(chunk) }, signal)
       onProgress?.(Math.floor(((offset + bytes.length) * 95) / file.size))
     }
-    const result = await call('import.finish', { libraryId, token }, signal)
+    const result = await call(
+      'import.finish',
+      { libraryId, token, ...(options?.ocr ? { ocr: true, confirmed: true } : {}) },
+      signal,
+    )
     onProgress?.(100)
     return result
   } catch (e) {

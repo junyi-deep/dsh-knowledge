@@ -15,6 +15,14 @@ type FileInfo = {
   revision: string
   sourceId: string
   sourceName: string
+  locator?: string
+  processed?: number
+  total?: number
+  pieces?: number
+  reused?: number
+  paused?: number
+  error?: string
+  conceptCount: number
   concepts: string[]
   pages: { id: string; title: string }[]
 }
@@ -39,7 +47,12 @@ export type GraphData = {
   updated: number
   pending: number
   failed: number
-  clipped: number
+  progress: {
+    total: number
+    percent: number
+    pausedCount: number
+    active?: { title: string; locator: string }
+  }
 }
 export type Mode = 'concept' | 'docs' | 'source'
 export type Vertex = {

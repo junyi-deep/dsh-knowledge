@@ -24,7 +24,7 @@ import { overlay } from './dsh-probe.mjs'
 import { modelServer } from './dsh-model.mjs'
 
 const legacy = process.argv[3] || '0.5.0'
-assert.ok(['0.1.0', '0.3.0', '0.4.0', '0.5.0', '0.5.1'].includes(legacy))
+assert.ok(['0.1.0', '0.3.0', '0.4.0', '0.5.0', '0.5.1','0.6.0'].includes(legacy))
 const candidate = realpathSync(process.argv[2])
 assert.ok(candidate.endsWith('.tgz'))
 // Satisfy first-run setup with a local synthetic provider. No real keys or
@@ -323,7 +323,7 @@ async function seedSource() {
   for (let n = 0; n < 123; n++)
     writeFileSync(join(location, '手册' + n + '.md'), '合成文档 ' + n + ' 公开日志编号 CEDAR' + n)
   for (let n = 0; n < 19; n++) writeFileSync(join(location, '空文件' + n + '.txt'), '')
-  writeFileSync(join(location, '旧图.png'), '')
+  writeFileSync(join(location, '旧图.bmp'), '')
   const config = { kind: 'local', name: '旧来源', location, keep: false }
   const { token } = await call('source.preview', { libraryId: l, config })
   const { id } = await call('source.save', {
@@ -377,10 +377,10 @@ async function verifySource() {
   if (legacy === '0.3.0') {
     assert.equal(previous.legacy, true)
     assert.equal(previous.total, 0)
-    writeFileSync(join(owned(location), '新增图.png'), '')
+    writeFileSync(join(owned(location), '新增图.bmp'), '')
     const now = await call('source.inspect', { libraryId: l, id, runId })
     assert.equal(now.skipped, 2)
-    assert.ok(now.skippedItems.some((r) => r.to === '新增图.png'))
+    assert.ok(now.skippedItems.some((r) => r.to === '新增图.bmp'))
     assert.equal((await call('run.files', { ...history, query: '新增图' })).total, 0)
     assert.equal((await call('run.get', { libraryId: l, id: runId })).diff.counts['跳过'], 1)
     await button('知识库').click()
@@ -395,7 +395,7 @@ async function verifySource() {
       .waitFor()
     await button('按当前规则重新核对本地目录').click()
     await page.getByLabel('搜索当前跳过项').fill('新增图')
-    await page.locator('.sync-change').getByText('新增图.png').waitFor()
+    await page.locator('.sync-change').getByText('新增图.bmp').waitFor()
     assert.equal(await page.locator('.sync-change').count(), 1)
     await button('返回历史变更').click()
     await page.getByLabel('搜索变更文件').fill('新增图')

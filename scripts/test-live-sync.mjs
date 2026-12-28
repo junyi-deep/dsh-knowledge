@@ -449,12 +449,12 @@ async function diagnosticsTest(base) {
   const broken = await local('诊断样本', [
     ['手册.md', '交付时间 CEDAR982'],
     ['损坏.pdf', 'bad PDF'],
-    ['封面.png', 'fake'],
+    ['封面.bmp', 'fake'],
   ])
   const counts = broken.job.diff.counts
   assert.deepEqual([counts['新增'], counts['提取失败'], counts['跳过']], [2, 1, 1])
   assert.match((await call('run.files', { id: broken.job.id, kind: 'error' })).items[0].reason, /损坏/)
-  assert.match((await call('run.files', { id: broken.job.id, kind: 'skipped' })).items[0].reason, /PNG/)
+  assert.match((await call('run.files', { id: broken.job.id, kind: 'skipped' })).items[0].reason, /BMP/)
   await find('CEDAR982', (await files(broken.id, '手册')).items[0].id)
   const bytes = await scannedPDF(browser)
   const scanned = await local('扫描样本', [['扫描件.pdf', bytes]])
@@ -543,7 +543,7 @@ async function diagnosticsTest(base) {
   assert.ok(red > green && red > blue)
   await click('查看本次跳过的文件')
   await page.locator('.sync-change .sync-status[data-tone="warn"] svg').waitFor()
-  await page.locator('.sync-change').getByText(/PNG/).waitFor()
+  await page.locator('.sync-change').getByText(/BMP/).waitFor()
   await back()
   assert.equal(await page.getByLabel('筛选文件状态').inputValue(), 'error')
   await back()

@@ -158,13 +158,15 @@ export function SyncFiles({ row, call, run, revision, filters: history, set: set
       )
       if (!controller.signal.aborted) {
         inform(
-          '「' +
-            selected.key +
-            '」已识别 ' +
-            result.pages +
-            ' 页' +
-            (result.emptyPages ? '，仍有 ' + result.emptyPages + ' 页没有文字' : '') +
-            '。请对照原件核实内容。',
+          result.queued
+            ? '已加入识别队列，可在「提取与图片」查看进度'
+            : '「' +
+                selected.key +
+                '」已识别 ' +
+                result.pages +
+                ' 页' +
+                (result.emptyPages ? '，仍有 ' + result.emptyPages + ' 页没有文字' : '') +
+                '。请对照原件核实内容。',
         )
         choose(undefined)
         onChange()
@@ -312,12 +314,20 @@ export function SyncFiles({ row, call, run, revision, filters: history, set: set
               const title = !run && row.config.kind === 'wiki' && r.title ? r.title : path
               const origin = run && r.from && r.from !== path ? r.from : title !== path ? path : ''
               const extraction = [
+                r.recoverable && '可修复旧版提取错误',
+                r.level === 'sparse' && '正文覆盖率过低',
+                r.pageCount && r.textPages + '/' + r.pageCount + ' 页有文字',
+                r.visionPages && '图片解析 ' + r.visionPages + ' 页',
+                r.repairedChars && !r.recoverable && '已修复异常字符 ' + r.repairedChars + ' 处',
                 r.ocrPages && '本机识别 ' + r.ocrPages + ' 页',
                 r.emptyPages && r.emptyPages + ' 页没有文字',
               ]
                 .filter(Boolean)
                 .join('，')
-              const description = reason || extraction || (origin ? (run ? '原路径 ' : '') + origin : '')
+              const description =
+                r.recoverable || r.level === 'sparse'
+                  ? extraction
+                  : reason || extraction || (origin ? (run ? '原路径 ' : '') + origin : '')
               const tip = origin ? origin + ' → ' + title : title
               return (
                 <tr className="sync-change" key={i}>

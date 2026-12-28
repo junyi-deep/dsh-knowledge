@@ -1,6 +1,7 @@
 import { actorGrants, agentHit, eligible, publicLocator, publicUrl, readExcerpt } from './grants.ts'
 import type { KnowledgeMap } from './knowledge-map.ts'
-import { bestPassage, keywords } from './passages.ts'
+import { rankPassages, keywords } from './passages.ts'
+import { positionRequested } from './document-read.ts'
 import { manage } from './mcp.ts'
 import { Store, type Row, type Actor, required, guard, uid, pageSize, parse, fail } from './store.ts'
 import type { Item } from '../sync/types.ts'
@@ -30,6 +31,7 @@ type SearchEngine = {
 }
 export class Catalog {
   map?: KnowledgeMap
+  media?: { record(item: Item): void }
   constructor(
     public s: Store,
     public engine: SearchEngine,
@@ -85,14 +87,15 @@ export class Catalog {
           status,
         )
       }
-      if (item.emptyPages?.length || item.ocrPages?.length)
+      if (item.quality || item.emptyPages?.length || item.ocrPages?.length)
         s.run(
           'INSERT OR REPLACE INTO kb_extract VALUES(?,?,?,?)',
           l,
           id,
           revision,
-          JSON.stringify({ emptyPages: item.emptyPages, ocrPages: item.ocrPages }),
+          JSON.stringify({ emptyPages: item.emptyPages, ocrPages: item.ocrPages, ...item.quality }),
         )
+      if (!same) this.media?.record(item)
       this.publisher?.record(item, existing)
       if (status === 'available' && (!same || existing?.status !== 'available')) this.map?.wake()
       this.index(l, 'doc', id)
@@ -485,6 +488,7 @@ export class Catalog {
     (SELECT name FROM sync_sources a WHERE a.id=p.sourceId AND a.libraryId=p.libraryId) source,
     EXISTS(SELECT 1 FROM kb_dirty d WHERE d.libraryId=p.libraryId AND d.id=p.id) indexing,
     (SELECT count(DISTINCT r.page) FROM kb_refs r JOIN kb_items k ON k.libraryId=r.libraryId AND r.page=k.id AND r.revision=k.revision WHERE r.libraryId=p.libraryId AND r.doc=p.id AND k.status='available') citations,
+    (SELECT json_extract(meta,'$.level') FROM kb_extract e WHERE e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision) quality,
     substr(p.summary,1,160) summary FROM kb_items p WHERE ${where.join(' AND ')} ORDER BY p.updated DESC,p.id DESC LIMIT ?`,
       ...args,
       n + 1,
@@ -823,11 +827,11 @@ export class Catalog {
   ) {
     const s = this.s
     s.paths.require('library', l)
-    const config = s.one('SELECT enabled,includeRaw FROM kb_xerj WHERE libraryId=?', l)
+    const config = s.one('SELECT enabled,includeRaw,backend FROM kb_xerj WHERE libraryId=?', l)
     let mode = 'local',
       warning = ''
     const kind = raw ? 'doc' : 'page'
-    let remote: { id: string; revision: string; excerpt?: string }[] = []
+    let remote: { id: string; revision: string; excerpt?: string; location?: string }[] = []
     if (!localOnly && config?.enabled && (!raw || config.includeRaw)) {
       try {
         remote = await this.engine.search({ libraryId: l, query, raw, limit: n }, signal)
@@ -856,50 +860,49 @@ export class Catalog {
       if (words.length > 1) collect({ query: words.join(' ') })
       if (!items.size) for (const word of words.slice(0, 5)) collect({ query: word })
     }
+    const lexical = new Set(items.keys())
+    // Resolve all three channels under the same scope before reading any
+    // excerpts. A stale remote or graph ID cannot nominate a new revision.
+    const graph = raw && this.map ? this.map.hits(l, query, n, scope) : []
     if (remote.length) collect({ ids: remote.map((r) => r.id).slice(0, 200) })
-    const ranked: Row[] = Array.from(items.values()).map((p) => {
-      const hit = remote.find((r) => p.id === r.id && r.revision === p.revision)
-      const result = bestPassage(s.version(l, p.id, p.revision), query, hit?.excerpt)
-      const score =
-        result.score +
-        (p.title.toLowerCase() === query.toLowerCase() ? 500 : 0) +
-        (hit ? 20 - remote.indexOf(hit) : 0)
-      return {
-        ...result,
-        score,
-        libraryId: l,
-        kind,
-        id: p.id,
-        pageId: p.id,
-        name: p.title,
-        revision: p.revision,
-        needsReview: !!p.review,
-        tags: p.tags.map((m: Row) => m.label),
-        sources: s.refs(l, p.id, p.revision).map((r) => r.doc),
-      }
-    })
-    // Only expand the raw scope. Never walk through a document outside it.
-    if (raw && this.map) {
-      for (const edge of this.map.hits(l, query, n, scope)) {
-        if (ranked.some((x) => x.id === edge.id && x.score > 0)) continue
-        const p = s.row(l, edge.id)
-        if (p.status !== 'available' || p.review || p.revision !== edge.revision) continue
-        const existing = ranked.find((x) => x.id === p.id)
-        if (existing) ranked.splice(ranked.indexOf(existing), 1)
+    if (graph.length) collect({ ids: graph.map((r) => r.id) })
+    const ranked: Row[] = []
+    for (const p of items.values()) {
+      signal?.throwIfAborted()
+      const rank = remote.findIndex((r) => r.id === p.id && r.revision === p.revision)
+      const hint =
+        rank >= 0
+          ? { ...remote[rank], rank, semantic: config?.backend === 'proxy' || config?.backend === 'neural' }
+          : undefined
+      const edge = graph.find((r) => r.id === p.id && r.revision === p.revision)
+      if (!lexical.has(p.id) && !hint && !edge) continue
+      const passages = rankPassages(
+        s.version(l, p.id, p.revision),
+        query,
+        raw ? Math.min(n, 3) : 1,
+        hint,
+        edge,
+        lexical.has(p.id),
+      )
+      const titleScore = p.title.toLowerCase() === query.toLowerCase() ? 500 : 0
+      const sources = raw ? [] : s.refs(l, p.id, p.revision).map((r) => r.doc)
+      for (const [j, result] of passages.entries()) {
         ranked.push({
-          ...edge,
-          excerpt: edge.quote,
-          name: p.title,
+          ...result,
+          score: result.score + (j === 0 ? titleScore : 0) - j * 2,
           libraryId: l,
           kind,
+          id: p.id,
           pageId: p.id,
-          needsReview: false,
-          tags: [],
-          sources: [],
-          score: edge.hops === 1 ? 3 : 1,
+          name: p.title,
+          revision: p.revision,
+          needsReview: !!p.review,
+          tags: p.tags.map((m: Row) => m.label),
+          sources,
         })
       }
     }
+
     return { mode, warning, items: ranked.sort((a, b) => b.score - a.score).slice(0, n) }
   }
   async lookup(l: string, query: string, n: number, signal: AbortSignal, docId?: string, localOnly = false) {
@@ -963,9 +966,11 @@ export class Catalog {
       if (allowed.length !== 1) fail('请指定知识库 ID')
       const { libraryId: l, access } = allowed[0]
       const grant = allowed[0]
-      if (op === 'knowledge_read' && grant.raw) {
-        const fragment = readExcerpt(this.s, actor, grant, i.pageId)
+      if (op === 'knowledge_read') {
+        signal?.throwIfAborted()
+        const fragment = grant.raw && readExcerpt(this.s, actor, grant, required(i.pageId), i)
         if (fragment) return fragment
+        if (positionRequested(i)) fail('请使用当前授权的原文检索结果进行阅读', 'READ_SCOPE')
       }
       const selected = eligible(this.s, grant, i.pageId)
       if (!selected || selected.kind !== 'page') fail('找不到已发布知识页', 'NOT_FOUND')

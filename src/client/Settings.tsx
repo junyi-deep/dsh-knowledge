@@ -1,6 +1,7 @@
 import { useState, useEffect, useId } from 'react'
 import { ChevronDown, Copy, Download, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Btn, Input, Modal, Textarea } from '../ui'
+import { Processing } from './Processing'
 import { Storage } from './Storage'
 import { ScopePicker, serialize, selected, scopeLabel, notifyGrants } from './Grant'
 import {
@@ -650,7 +651,11 @@ export function Settings(
     [del, show] = useState(false)
   return (
     <div className="k-settings scroll">
-      <Tabs names={['常规', '存储管理', 'XERJ', '备份与恢复', '操作记录']} tab={tab} set={set} />
+      <Tabs
+        names={['常规', '手动资料与图片', '存储管理', 'XERJ', '备份与恢复', '操作记录']}
+        tab={tab}
+        set={set}
+      />
       {tab === '常规' ? (
         <>
           <label>
@@ -727,6 +732,8 @@ export function Settings(
             />
           )}
         </>
+      ) : tab === '手动资料与图片' ? (
+        <Processing call={call} sourceId="manual" refresh={refresh} />
       ) : tab === '存储管理' ? (
         <Storage
           call={props.storageCall}

@@ -162,7 +162,7 @@ try {
   await pdf.pdf({ path: join(source, filename) })
   await pdf.close()
   writeFileSync(join(source, '空白.txt'), '')
-  writeFileSync(join(source, '图片.png'), '')
+  writeFileSync(join(source, '图片.bmp'), '')
   writeFileSync(join(source, '交付要求.md'), '检查发布批次')
   await click('新增知识源')
   await set('来源名称', '发布文档')
@@ -201,7 +201,7 @@ try {
   }
   await page.locator('.sync-recent .sync-small').first().click()
   await page.getByLabel('筛选变更类型').selectOption('skipped')
-  await page.locator('.sync-change').filter({ hasText: '图片.png' }).waitFor()
+  await page.locator('.sync-change').filter({ hasText: '图片.bmp' }).waitFor()
   await page.getByLabel('筛选变更类型').selectOption('')
   await page.locator('.sync-files .sync-error').first().waitFor()
   await check('run-detail')

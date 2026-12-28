@@ -106,7 +106,8 @@ function Quotes({ items, open }: { items: Evidence[]; open: Props['open'] }) {
   return (
     <div className="kr-quotes">
       <h4>
-        原文证据 <span>{items.length}</span>
+        {items.some((e) => /·\s*(?:视觉解析|模型转写)$/.test(e.locator)) ? '图像依据' : '原文证据'}{' '}
+        <span>{items.length}</span>
       </h4>
       {items.map((e, i) => (
         <Btn
@@ -131,7 +132,7 @@ function Quotes({ items, open }: { items: Evidence[]; open: Props['open'] }) {
           </span>
           <span className="kr-excerpt">{e.quote}</span>
           <small>
-            {e.locator} · {e.method === 'model' ? '模型提取' : '本地提取'}
+            {e.locator} · {e.method === 'model' ? '模型提取关系' : '本地提取关系'}
           </small>
         </Btn>
       ))}
@@ -153,6 +154,7 @@ function FileActions({
   const file = node.file!
   const { value, error } = useData(call, 'item.get', { id: file.id, revision: file.revision })
   const refs = (value?.citedBy || []).filter((r: Row) => r.id === citation)
+  const percent = file.total && file.processed ? Math.floor((file.processed * 100) / file.total) : 0
   return (
     <>
       <div className="kr-actions">
@@ -183,6 +185,17 @@ function FileActions({
           {error}
         </p>
       )}
+      <p className="kr-coverage">
+        {file.error ? (
+          <span className="k-danger">{file.error}</span>
+        ) : percent === 100 ? (
+          '已分析全部可读正文'
+        ) : (
+          (file.paused ? '建图已暂停' : '建图中') + ' · ' + percent + '%'
+        )}
+        {file.locator && ' · 已读至 ' + file.locator}
+        {!!file.reused && ' · 复用了 ' + file.reused + ' 个分段'}
+      </p>
       {citation &&
         refs.map((r: Row, i: number) => (
           <Btn
@@ -363,7 +376,12 @@ function Inspector({
       )}
       {!!concepts?.length && (
         <>
-          <h4>{edge ? '共同概念' : '文中概念'}</h4>
+          <h4>
+            {edge ? '共同概念' : '文中概念'}
+            {node?.file &&
+              node.file.conceptCount > concepts.length &&
+              ' · 显示 ' + concepts.length + ' / ' + node.file.conceptCount}
+          </h4>
           <div className="kr-actions">
             {concepts.map((name) => (
               <Btn key={name} tip={'在实体关系中查看 ' + name} onClick={() => expandConcept(name)}>
@@ -426,8 +444,16 @@ export default function Relations(
     return () => clearTimeout(timer)
   }, [query, concept])
   const params = concept
-    ? { query: query.trim(), center: center || undefined, hops, conflictsOnly, includeDismissed, limit: 90 }
-    : { limit: 120, fileQuery }
+    ? {
+        view: mode,
+        query: query.trim(),
+        center: center || undefined,
+        hops,
+        conflictsOnly,
+        includeDismissed,
+        limit: 90,
+      }
+    : { view: mode, limit: 120, fileQuery }
   const { value, error } = useData(call, 'concept.graph', params, epoch + iteration)
   const previous = useRef<{ request: string; value: GraphData }>(undefined)
   const request = JSON.stringify(params)
@@ -438,7 +464,8 @@ export default function Relations(
     const old = previous.current?.value
     if (old && value.updated && value.updated !== old.updated) {
       const n = value.documents - old.documents
-      announce(n > 0 ? '新增 ' + n + ' 份资料，图谱已更新' : '资料有变化，图谱已更新')
+      if (n > 0 || !value.pending)
+        announce(n > 0 ? '新增 ' + n + ' 份资料，图谱已更新' : '资料有变化，图谱已更新')
     }
     previous.current = { request, value }
   }, [request, value])
@@ -452,6 +479,12 @@ export default function Relations(
     const timer = setTimeout(() => tick((n) => n + 1), 1500)
     return () => clearTimeout(timer)
   }, [value, active])
+  const progress = data?.progress || {
+    total: (data?.documents || 0) + (data?.pending || 0) + (data?.failed || 0),
+    pausedCount: 0,
+    percent: 0,
+    active: undefined,
+  }
   const graph = useMemo(() => (data ? network(data, mode, center) : undefined), [data, mode, center])
   const edge = graph?.edges.find((e) => e.id === selected)
   const node = graph && !edge ? graph.index.get(selected) || graph.nodes[0] : undefined
@@ -552,17 +585,31 @@ export default function Relations(
       </div>
       {data && (
         <div className="kr-meta" role="status">
-          {data.pending ? (
-            <span>
+          <span
+            data-tip="进度按可读资料计算，仅覆盖已提取的正文。打开文档关系可查看每份资料的分析位置。"
+            tabIndex={0}
+          >
+            {data.pending ? (
               <RefreshCw />
-              还有 {data.pending} 份待分析
-            </span>
-          ) : (
-            <span>
+            ) : data.failed || progress.pausedCount ? (
+              <TriangleAlert />
+            ) : (
               <CheckCircle2 />
-              已分析 {data.documents} 份
+            )}
+            已分析 {data.documents} / {progress.total} 份
+            {!!data.progress && !!progress.total && ' · ' + progress.percent + '%'}
+          </span>
+          {progress.active && (
+            <span
+              className="kr-progress"
+              tabIndex={0}
+              data-tip={'正在分析 ' + progress.active.title + ' · ' + progress.active.locator}
+            >
+              <span className="k-truncate">{progress.active.title}</span>
+              <span className="k-truncate">{progress.active.locator}</span>
             </span>
           )}
+          {!!progress.pausedCount && <span>已暂停 {progress.pausedCount} 份</span>}
           {!!data.failed && (
             <Save
               className="k-danger"
@@ -580,8 +627,7 @@ export default function Relations(
           </span>
           {includeDismissed && <span>包含已忽略</span>}
           {update && <span className="kr-update">{update}</span>}
-          {!!data.clipped && <span>部分取样 {data.clipped} 份</span>}
-          {!!data.truncated && <span>仅显示部分，搜索可缩小范围</span>}
+          {!!data.truncated && <span>仅显示部分节点，搜索可缩小范围</span>}
           {!!data.updated && <span className="ml-auto">更新于 {date(data.updated)}</span>}
         </div>
       )}
@@ -607,9 +653,11 @@ export default function Relations(
                 : '没有匹配的关系'
               : data.pending
                 ? '正在分析原文'
-                : !lib.docs
-                  ? '从第一份资料开始'
-                  : '暂未提取到明确的概念'}
+                : progress.pausedCount
+                  ? '已暂停分析，可在知识源中继续'
+                  : !lib.docs
+                    ? '从第一份资料开始'
+                    : '暂未提取到明确的概念'}
           </h2>
           {narrow ? (
             <Btn tip="清除图谱筛选" onClick={clear}>

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync, rmSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { createCanvas } from '@napi-rs/canvas'
 import { createKnowledge } from '../lib/host/service.mjs'
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'kb-managed-')))
 const dir = join(root, 'profile')
@@ -12,16 +13,16 @@ try {
   const call = (op, i = {}) => api.call(op, { libraryId, ...i })
   const { id: other } = await call('library.create', { name: '其他' })
   const begin = async (name, size) => (await call('import.begin', { name, size })).token
-  const upload = async (name, bytes) => {
+  const upload = async (name, bytes, options = {}) => {
     const token = await begin(name, bytes.length)
     for (let offset = 0; offset < bytes.length; offset += 192 * 1024) {
       const data = bytes.subarray(offset, offset + 192 * 1024).toString('base64')
       await call('import.chunk', { token, offset, data })
     }
-    return call('import.finish', { token })
+    return call('import.finish', { token, ...options })
   }
   await assert.rejects(begin('../outside.md', 8))
-  await assert.rejects(begin('example.png', 20))
+  await assert.rejects(begin('example.bmp', 20))
   await assert.rejects(begin('large.pdf', 101 * 1024 ** 2))
   const token = await begin('一.txt', 12)
   const chunk = { token, offset: 0, data: Buffer.from('text').toString('base64') }
@@ -69,6 +70,34 @@ try {
   assert.match((await search()).answer, /MEM-711/)
   assert.equal((await call('import.retry', { id })).duplicate, true)
   assert.equal((await details()).versions.length, 1)
+  const canvas = createCanvas(1024, 420)
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = 'white'
+  ctx.fillRect(0, 0, 1024, 420)
+  ctx.fillStyle = 'black'
+  ctx.font = '72px Arial'
+  ctx.fillText('Delivery 47389', 70, 160)
+  const image = await canvas.encode('png')
+  await assert.rejects(upload('证据.png', image, { ocr: true }), /确认/)
+  const pending = await upload('证据.png', image)
+  assert.equal(pending.status, 'error')
+  assert.equal(pending.quality.level, 'missing')
+  const picture = async () => call('item.get', { id: pending.id })
+  const file = await picture()
+  assert.deepEqual(file.extraction.emptyPages, [1])
+  assert.deepEqual(readFileSync(file.path), image)
+  assert.equal(file.text, '')
+  assert.equal((await upload('重传.PNG', image)).duplicate, true)
+  if (process.platform === 'darwin' && (await call('source.ocrStatus')).available) {
+    const recognized = await upload('重传.PNG', image, { ocr: true, confirmed: true })
+    assert.equal(recognized.id, pending.id)
+    assert.equal(recognized.status, 'available')
+    const doc = await picture()
+    assert.equal(doc.segments[0].location, '图片 1 · 文字识别')
+    assert.match(doc.text, /47389/)
+    assert.equal(doc.extraction.level, 'complete')
+    assert.deepEqual(readFileSync(doc.path), image)
+  }
   console.log(
     'Managed files OK · cancellation, replay, large file, tail, migration, tamper checks and backup recovery',
   )

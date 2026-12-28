@@ -1,3 +1,4 @@
+import { waitingForImage } from './upload'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -10,6 +11,7 @@ import {
   Search,
 } from 'lucide-react'
 import { Btn, Input, Modal } from '../ui'
+import { Processing, ImagePreview } from './Processing'
 import { Grant } from './Grant'
 import { WordHelp } from './Word'
 import { type Row, type Shared, Save, useData } from './common'
@@ -23,6 +25,7 @@ type Props = Shared & {
   open: (r: Row) => void
 }
 export function Original({ data: d, target, sessionId, call, edit, ask, open, refresh, notify, lib }: Props) {
+  const [processing, configure] = useState(false)
   const [grant, allow] = useState(false),
     [ocr, recognize] = useState(false)
   const status = useData(call, ocr ? 'source.ocrStatus' : '', {})
@@ -66,17 +69,30 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
   }, [text])
   const old = d.revision !== d.selectedRevision
   const manual = !!d.managed
+  const media = /\.(png|jpe?g|webp|pdf)$/i.test(d.path || d.title)
+  const image = media && !/\.pdf$/i.test(d.path || d.title)
   const usable = d.status === 'available' && !old
   const input = { id: d.sourceId, docId: d.id, revision: d.revision }
   const partial = d.extraction?.emptyPages || []
   const picked = selection || (d.text.length > 100000 || query || part ? text : d.text)
   const quote = (selection || (target.quote && text.includes(target.quote) && target.quote) || text).trim()
   async function recover(useOCR = false) {
+    if (useOCR) {
+      const r = await call('media.start', {
+        mode: 'ocr',
+        sourceId: d.sourceId,
+        docId: d.id,
+        revision: d.revision,
+        confirmed: true,
+      })
+      recognize(false)
+      configure(true)
+      notify(r.count ? '已提交本机识别任务' : '没有待识别的页面')
+      return
+    }
     if (manual) {
       const r = await call('import.retry', { id: d.id, ocr: useOCR, confirmed: useOCR })
       if (r.status === 'error') throw Error(r.error)
-    } else if (useOCR) {
-      await call('source.ocr', { ...input, confirmed: true })
     } else {
       const src = await call('source.get', { id: d.sourceId })
       await call('run.start', { sourceId: d.sourceId, expectedRevision: src.revision, retryErrors: true })
@@ -88,7 +104,9 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
   return (
     <>
       {target.preparePage && usable && (
-        <p className="k-hint">选中下方要保留的文字，再点「整理为知识主题」。提交审核后，核对草稿并采纳发布。</p>
+        <p className="k-hint">
+          选中下方要保留的文字，再点「整理为知识主题」。提交审核后，核对草稿并采纳发布。
+        </p>
       )}
       {!old && (
         <div className="k-inline">
@@ -127,14 +145,73 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
         </details>
       )}
       {!manual && <p className="k-hint">{d.location}</p>}
+      {media && !old && (
+        <>
+          <div className="k-inline">
+            <Btn
+              tip="检查此资料的提取质量与图片处理任务"
+              aria-expanded={processing}
+              onClick={() => configure((v) => !v)}
+            >
+              <ScanText />
+              提取与图片
+            </Btn>
+            {d.extraction?.pageCount > 0 && (
+              <span className="k-hint">
+                {d.extraction.textPages}/{d.extraction.pageCount} 页有文字
+              </span>
+            )}
+          </div>
+          {d.extraction?.repairedChars > 0 && (
+            <span className="k-hint">
+              第 {d.extraction.repairedPages?.slice(0, 12).join('、')}
+              {d.extraction.repairedPages?.length > 12 ? ' 等' : ''} 页
+              {d.extraction.recoverable ? '检测到' : '已处理'} {d.extraction.repairedChars}{' '}
+              处异常字符，数字和公式请核对原图。
+              {d.extraction.repairedPages?.length > 12 && (
+                <details>
+                  <summary data-tip="列出含异常字符的所有 PDF 页码">查看全部受影响页</summary>
+                  <p>{d.extraction.repairedPages.join('、')}</p>
+                </details>
+              )}
+            </span>
+          )}
+          {d.extraction?.level === 'sparse' && (
+            <p className="k-danger">正文覆盖率过低，建议补充本机文字识别。</p>
+          )}
+          {d.extraction?.visionModel && (
+            <p className="k-hint">模型转写和视觉解析来自 {d.extraction.visionModel}，引用前请核对原图。</p>
+          )}
+          <ImagePreview
+            key={part}
+            call={call}
+            id={d.id}
+            revision={d.revision}
+            locator={
+              image
+                ? current.location.startsWith('图片')
+                  ? current.location
+                  : '图片 1'
+                : !text
+                  ? '第 1 页'
+                  : current.location
+            }
+            auto={image}
+          />
+          {processing && <Processing call={call} sourceId={d.sourceId} docId={d.id} refresh={refresh} />}
+        </>
+      )}
       {d.error && !old && (
-        <p role="alert" className="k-danger">
-          {d.error}
+        <p
+          role={waitingForImage(d) ? 'status' : 'alert'}
+          className={waitingForImage(d) ? 'k-hint' : 'k-danger'}
+        >
+          {d.extraction?.recoverable ? '检测到可直接恢复的文字，请在「提取与图片」中修复正文。' : d.error}
         </p>
       )}
       {d.error && !old && <WordHelp call={call} format={d.managed?.format || d.path || d.title} />}
       {d.status === 'missing' && !old && <p className="k-danger">文件失联，请接回原件后重新同步。</p>}
-      {!!partial.length && (
+      {!image && !!partial.length && (
         <p className="k-danger">
           还有 {partial.length} 页未取得正文 · 第 {partial.slice(0, 10).join('、')} 页
           {partial.length > 10 ? '…' : ''}

@@ -16,6 +16,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: node scripts/test-word.mjs
+      - run: node scripts/test-media.mjs
+      - run: node scripts/test-processing.mjs
   check:
     runs-on: macos-latest
     timeout-minutes: 20

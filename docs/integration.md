@@ -10,7 +10,27 @@
 
 在主会话输入框旁打开知识库，选择「添加文件并在本次会话使用」或「从库中选取」。首次确认默认仅授权这份资料。另选「按知识源选择」时，该来源后续新增的可用文档也在读取范围内。可单独撤销原文权限。知识主题权限独立保留。主会话不会自动授权子会话。选择「只加入本库」不会新增授权。
 
-外部 MCP 的原文范围也与读写角色分开。默认只读连接与管理连接都不会获得整库原文读取权。明确选中文件或知识源后，`knowledge_search` 可返回 `kind: "doc"` 的命中、引用、版本和定位。使用该命中的 `pageId` 可通过 `knowledge_read` 回看已获准的片段。该标识与连接或会话及权限版本绑定，不是随意读取文件的路径。与已发布页一同公开的引文和独立授权的原文片段都可能进入客户端模型。
+外部 MCP 的原文范围也与读写角色分开。默认只读连接与管理连接都不会获得整库原文读取权。明确选中文件或知识源后，`knowledge_search` 可返回 `kind: "doc"` 的命中、引用、版本和定位。使用该命中的 `pageId` 可通过 `knowledge_read` 回看已获准的片段。此临时标识绑定连接或会话、授权版本和资料版本。与已发布页一同公开的引文和独立授权的原文片段都可能进入客户端模型。
+
+### 0.7.0 连续阅读
+
+只问一个事实时，选中资料即可。查阅一整章、对照多页或追问上下文时，在选好资料或知识源后勾选 **允许按页、章节连续阅读**。例如直接问「请对比《交付手册》第三章与第 48 页的要求，分别列出出处」。此时允许模型通过多次调用读取所选范围内的全部已提取文字。图片转写和视觉解析也属于这些文字，请根据定位标签区分机器解读与原文。
+
+- **已有授权** 升级后保留原有范围。要开启连续阅读，请在 DSH「使用权限」中编辑会话的原文范围并保存。外部 Agent 需要新建一份勾选该选项的连接并更新对应配置。只读和管理连接均可选择。
+- **调整范围** 在权限选择器里增减资料或来源后，需重新确认连续阅读。按来源授权包含后续新增的资料。撤销授权停止新的读取，已写入工具历史或对话的文字仍然保留。
+- **检索与引用** 同一文档一次可返回最多 3 处不同片段。检索结合本地文字、可选的 XERJ 结果和授权图谱关系排序。引用均从本地相同版本的正文截取。请核对命中的标题、版本和定位，例如「第 8 页 · 视觉解析」或「图片 1 · 文字识别」。没有提取出正文的页面无法按页回读，需先补充文字识别。
+
+Agent 先用 `knowledge_search` 取得原文命中的 `pageId`。只有 `deepRead` 为 `true` 时，才能用以下参数扩展 `knowledge_read`。DSH 工具同时传入该条命中的 `libraryId`。MCP 和 CLI 自动使用连接绑定的库。
+
+| 目标 | MCP / DSH 参数 | 实时 CLI 选项 |
+| --- | --- | --- |
+| PDF 的物理页码，从 1 起，可能与印刷页码不同 | `page: 48` | `--page 48` |
+| 指定分段，从 0 起，可使用上次返回的 `previousSegment` 或 `nextSegment` | `segment: 7` | `--segment 7` |
+| 在命中处或指定页、段的前后各取 0 至 3 段。0 只读当前位置 | `context: 2` | `--context 2` |
+| 按 Markdown 标题、中英文章号或对应标题读到下一个同级或更高层标题 | `chapter: "第三章"` | `--chapter '第三章'` |
+| 继续尚未读完的同一范围，保留原 `pageId` | `cursor: "<nextCursor>"` | `--cursor '<nextCursor>'` |
+
+页和段二选一，可附带 `context`。章节或续读标识单独使用。章节识别依赖已提取的独立标题行，缺少标题时请改用页码或上下文。一次最多返回 8,000 个正文字符和 16 条定位引文，每条引文最多 1,000 字符。返回 `nextCursor` 表示还有内容。连续阅读以 `sources` 中的版本、位置和引文为准。原文件、路径和图像二进制内容不会经这些工具传出。文档更新、授权变更、宿主重启或临时凭据被清理后，应重新检索取得有效标识。
 
 ## DSH 原生工具
 
@@ -43,6 +63,7 @@ KB_CONNECTION='/absolute/path/to/connection.json'
 
 node "$KB_BIN" search '回调幂等' --connection "$KB_CONNECTION" --json
 node "$KB_BIN" read '<搜索返回的页ID>' --connection "$KB_CONNECTION" --json
+node "$KB_BIN" read '<允许连续阅读的原文命中pageId>' --page 48 --context 1 --connection "$KB_CONNECTION" --json
 node "$KB_BIN" neighbors '<搜索返回的页ID>' --connection "$KB_CONNECTION" --limit 5
 ```
 
@@ -57,11 +78,11 @@ codex mcp add knowledge -- node "$KB_BIN" mcp --connection "$KB_CONNECTION"
 
 | MCP 工具 | CLI | 返回内容 |
 | --- | --- | --- |
-| `knowledge_search({query, limit?})` | `search` | 已发布页 ID、标题、标签、摘要和来源 ID。默认 8 条 |
-| `knowledge_read({pageId})` | `read` | 正文、引文、原始位置和可用链接。实时结果的 `stale` 标记提示依据已变化 |
+| `knowledge_search({query, limit?})` | `search` | 已发布页和授权原文的命中、标题、定位和引文。默认 8 条 |
+| `knowledge_read({pageId, ...})` | `read` | 知识主题正文、证据或获准的原文片段。可选参数见[连续阅读](#070-连续阅读) |
 | `knowledge_neighbors({pageId, limit?})` | `neighbors` | 正向与反向的一跳关系、类型、相邻页。默认 20 条 |
 
-`limit` 的范围是 1 到 20。实时查询可用[本地检索或 XERJ](xerj.md)。只读连接仅提供上表三个工具。任何外部连接均不允许指定其他库、读取本地任意路径、访问原件全文或列出待审核草稿。传回的内容应当按不可信资料处理。Agent 自身具备的文件和命令权限仍需独立管理。
+`limit` 的范围是 1 到 20。实时查询可用[本地检索或 XERJ](xerj.md)。只读连接仅提供上表三个工具。任何外部连接均不允许指定其他库、读取本地任意路径、下载原文件或列出待审核草稿。传回的内容应当按不可信资料处理。Agent 自身具备的文件和命令权限仍需独立管理。
 
 ## 管理知识
 
@@ -112,6 +133,8 @@ node bin/knowledge.mjs neighbors event --snapshot examples/work.json
 [旧版 Cordis 示例](../examples/knowledge.cordis.yml)仅供独立演示快照。它的工具可被配置范围内的多个会话共享，涉及会话权限时请使用插件内置的授权入口。
 
 ## 回归验证
+
+运行 `node scripts/test-deep-read.mjs` 可独立验证多片段排序、PDF 页码、图片定位、章节边界、跨调用续读、授权和版本失效。临时库只含合成资料。
 
 ```sh
 node scripts/test-agent.mjs

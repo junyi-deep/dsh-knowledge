@@ -1,4 +1,5 @@
-import { extractConcepts, normalize } from './concept-extract.ts'
+import { normalize } from './concept-extract.ts'
+import { advanceConcepts, conceptInput, conceptProgress, initCoverage } from './concept-index.ts'
 import { fail, pageSize, required, type Row, type Store } from './store.ts'
 
 // Facts have document-local display names, never a global label learned from
@@ -24,6 +25,7 @@ export function initConcepts(s: Store) {
       libraryId TEXT, doc TEXT, rev TEXT, reason TEXT,
       PRIMARY KEY(libraryId,doc,rev));
   `)
+  initCoverage(s)
 }
 const current = (d: string) => `${d}.kind='doc' AND ${d}.status='available' AND ${d}.review=0`
 export function pendingConcepts(s: Store, libraryId?: string, limit = 10) {
@@ -31,7 +33,8 @@ export function pendingConcepts(s: Store, libraryId?: string, limit = 10) {
     `SELECT d.libraryId,d.id,d.revision,d.sourceId FROM kb_items d
     JOIN kb_libraries l ON d.libraryId=l.id AND l.deleted=0
     WHERE ${current('d')} AND (?='' OR d.libraryId=?)
-    AND NOT EXISTS (SELECT 1 FROM kb_concept_docs r WHERE r.libraryId=d.libraryId AND r.doc=d.id AND r.rev=d.revision)
+    AND NOT EXISTS (SELECT 1 FROM kb_concept_progress r WHERE r.libraryId=d.libraryId AND r.doc=d.id AND r.rev=d.revision AND r.processed=r.total)
+    AND NOT EXISTS (SELECT 1 FROM kb_concept_paused a WHERE a.libraryId=d.libraryId AND a.sourceId=d.sourceId)
     AND NOT EXISTS (SELECT 1 FROM kb_concept_failures f WHERE f.libraryId=d.libraryId AND f.doc=d.id AND f.rev=d.revision)
     LIMIT ?`,
     libraryId || '',
@@ -41,7 +44,7 @@ export function pendingConcepts(s: Store, libraryId?: string, limit = 10) {
 }
 export function removeConcepts(s: Store, l: string, sourceId: string) {
   s.tx(() => {
-    for (const table of ['kb_concept_docs', 'kb_concept_failures']) {
+    for (const table of ['kb_concept_docs', 'kb_concept_failures', 'kb_concept_parts']) {
       s.run(
         `DELETE FROM ${table} WHERE libraryId=? AND doc IN
         (SELECT id FROM kb_items WHERE libraryId=? AND sourceId=?)`,
@@ -54,67 +57,22 @@ export function removeConcepts(s: Store, l: string, sourceId: string) {
 }
 
 export function indexConcepts(s: Store, l: string, id: string, rev: string, model?: unknown) {
-  s.lib(l)
-  s.paths.require('library', l)
   const item = s.row(l, id)
   if (item.kind !== 'doc' || item.revision !== rev || item.review || item.status !== 'available')
     fail('资料已变化，无法使用旧版图谱', 'STALE')
-  const previous = s.one('SELECT * FROM kb_concept_docs WHERE libraryId=? AND doc=?', l, id)
-  const reuse = previous?.rev === rev
-  const stats = (rejected: number, truncated: boolean) => {
-    const rows = s.all('SELECT a,b FROM kb_concept_claims WHERE libraryId=? AND doc=? AND rev=?', l, id, rev)
-    return {
-      nodes: new Set(rows.flatMap((r) => (r.b ? [r.a, r.b] : [r.a]))).size,
-      edges: rows.filter((r) => r.b).length,
-      rejected,
-      truncated,
-    }
+  const input = conceptInput(s, l, id, rev)
+  // Synchronous callers can explicitly drain a document in tests. Publishing
+  // adds its validated evidence immediately and lets the live worker continue.
+  let state = advanceConcepts(s, input, Date.now() + 12, model)
+  while (model == null && !state.done && !state.paused) state = advanceConcepts(s, input, Date.now() + 12)
+  const rows = s.all('SELECT a,b FROM kb_concept_claims WHERE libraryId=? AND doc=? AND rev=?', l, id, rev)
+  return {
+    nodes: new Set(rows.flatMap((r) => (r.b ? [r.a, r.b] : [r.a]))).size,
+    edges: rows.filter((r) => r.b).length,
+    rejected: state.rejected,
+    truncated: false,
+    pending: !state.done,
   }
-  if (reuse && model == null) return stats(0, !!previous.clipped)
-  const parsed = extractConcepts(l, s.version(l, id, rev), model)
-  return s.tx(() => {
-    if (!reuse) {
-      s.run('DELETE FROM kb_concept_docs WHERE libraryId=? AND doc=?', l, id)
-      s.run('INSERT INTO kb_concept_docs VALUES(?,?,?,?,?)', l, id, rev, Date.now(), Number(parsed.truncated))
-    }
-    const insert = s.db.prepare(`INSERT OR IGNORE INTO kb_concept_claims
-      (libraryId,doc,rev,id,family,a,b,fromName,toName,ka,kb,type,segment,locator,quote,method)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    let changed = 0
-    for (const f of parsed.facts) {
-      if (reuse && f.method === 'local') continue
-      changed += Number(
-        insert.run(
-          l,
-          id,
-          rev,
-          f.id,
-          f.family,
-          f.a,
-          f.b,
-          f.fromName,
-          f.toName,
-          normalize(f.fromName),
-          normalize(f.toName),
-          f.type,
-          f.segment,
-          f.locator,
-          f.quote,
-          f.method,
-        ).changes,
-      )
-    }
-    if (reuse && changed)
-      s.run(
-        'UPDATE kb_concept_docs SET indexed=?,clipped=max(clipped,?) WHERE libraryId=? AND doc=?',
-        Date.now(),
-        Number(parsed.truncated),
-        l,
-        id,
-      )
-    s.run('DELETE FROM kb_concept_failures WHERE libraryId=? AND doc=?', l, id)
-    return stats(parsed.rejected, parsed.truncated)
-  })
 }
 
 type Scope = { docIds?: string[]; sourceIds?: string[] }
@@ -122,6 +80,8 @@ type Query = {
   where?: string
   args?: Record<string, string>
   take?: number
+  brief?: boolean
+  prioritize?: string
   scope?: Scope
   includeDismissed?: boolean
   conflictsOnly?: boolean
@@ -137,7 +97,7 @@ const authorized = (d: string, scope?: Scope) =>
 // Apply the access filter to BOTH sides of a contradiction before evaluating it.
 // E.g., the existence of a restricted disagreement must not change the results
 // for a reader with access only to the original document.
-function facts(s: Store, l: string, q: Query = {}): Row[] {
+function factRows(s: Store, l: string, q: Query = {}): Iterable<Row> {
   const limited = q.scope !== undefined
   const decision = `CASE WHEN c.decision='dismiss' THEN 'dismissed'
       WHEN c.decision='confirm' THEN 'confirmed'
@@ -149,15 +109,16 @@ function facts(s: Store, l: string, q: Query = {}): Row[] {
        THEN 'conflict' ELSE 'active' END`
   return s.db
     .prepare(
-      `SELECT c.*,d.title,d.sourceId,${decision} AS state
+      `SELECT ${q.brief ? 'c.doc,c.id,c.a,c.b,c.fromName,c.toName' : 'c.*,d.title,d.sourceId'},${decision} AS state
     FROM kb_concept_claims c
     JOIN kb_items d ON c.libraryId=d.libraryId AND c.doc=d.id AND c.rev=d.revision
     WHERE c.libraryId=$library AND ${current('d')} AND ${authorized('c', q.scope)}
       AND (${q.where || '1'}) ${q.includeDismissed ? '' : "AND c.decision<>'dismiss'"}
       ${q.conflictsOnly ? "AND state='conflict'" : ''}
+    ${q.prioritize ? 'ORDER BY ' + q.prioritize : ''}
     LIMIT $take`,
     )
-    .all({
+    .iterate({
       $library: l,
       $take: q.take ?? 6001,
       ...q.args,
@@ -165,6 +126,9 @@ function facts(s: Store, l: string, q: Query = {}): Row[] {
         ? { $docs: JSON.stringify(q.scope?.docIds || []), $sources: JSON.stringify(q.scope?.sourceIds || []) }
         : {}),
     })
+}
+function facts(s: Store, l: string, q: Query = {}): Row[] {
+  return [...factRows(s, l, q)]
 }
 const adjacent = (ids: string[]) => ({
   where: 'c.a IN (SELECT value FROM json_each($ids)) OR c.b IN (SELECT value FROM json_each($ids))',
@@ -192,28 +156,32 @@ export function conceptHits(s: Store, l: string, query: string, limit: number, s
   // Exact mentions only. A partial word (e.g. "git" in "digital") is not a seed.
   const anchored = (key: string) => {
     if (key.length < 2 && key !== needle) return false
-    const i = needle.indexOf(key)
-    if (i < 0 || !key) return false
-    return (
-      !(/[a-z0-9]/.test(key[0]) && /[a-z0-9]/.test(needle[i - 1] || '')) &&
-      !(/[a-z0-9]/.test(key.at(-1)!) && /[a-z0-9]/.test(needle[i + key.length] || ''))
-    )
+    if (!key) return false
+    for (let i = needle.indexOf(key); i >= 0; i = needle.indexOf(key, i + 1)) {
+      if (
+        (!/[a-z0-9]/.test(key[0]) || !/[a-z0-9]/.test(needle[i - 1] || '')) &&
+        (!/[a-z0-9]/.test(key.at(-1)!) || !/[a-z0-9]/.test(needle[i + key.length] || ''))
+      )
+        return true
+    }
+    return false
   }
-  const first = facts(s, l, {
+  // A frequent mention may occur thousands of times in one book. Apply
+  // the result limit to distinct, authorized documents after testing the key.
+  const first = factRows(s, l, {
     scope,
-    take: 320,
+    take: -1,
     where: "instr($needle,c.ka)>0 OR (c.b<>'' AND instr($needle,c.kb)>0)",
     args: { $needle: needle },
+    prioritize: "(c.ka=$needle OR c.kb=$needle) DESC,(c.b<>'') DESC",
   })
-    .filter((r) => permitted(r) && (anchored(r.ka) || anchored(r.kb)))
-    .sort((x, y) => Number(!!y.b) - Number(!!x.b))
   const seen = new Set<string>(),
     next = new Set<string>(),
     results: Row[] = []
   const n = pageSize(limit, 40)
-  function collect(rows: Row[], hops: number) {
+  function collect(rows: Iterable<Row>, hops: number) {
     for (const r of rows) {
-      if (!permitted(r)) continue
+      if (!permitted(r) || (hops === 1 && !anchored(r.ka) && !anchored(r.kb))) continue
       if (hops === 1 && r.b) {
         if (anchored(r.ka)) next.add(r.b)
         if (anchored(r.kb)) next.add(r.a)
@@ -237,7 +205,7 @@ export function conceptHits(s: Store, l: string, query: string, limit: number, s
     }
   }
   collect(first, 1)
-  if (next.size && results.length < n) collect(facts(s, l, { scope, ...adjacent([...next]), take: 500 }), 2)
+  if (next.size && results.length < n) collect(factRows(s, l, { scope, ...adjacent([...next]), take: -1 }), 2)
   return results
 }
 
@@ -309,14 +277,16 @@ function filesAndNeighbors(s: Store, l: string, rows: Row[], i: Row, limit: numb
     )
     for (const r of found) ids.add(r.id)
     if (ids.size && ids.size < limit && !i.docId && !i.sourceId) {
-      const keys = facts(s, l, {
+      const keys = new Set<string>()
+      for (const r of factRows(s, l, {
         where: 'c.doc IN (SELECT value FROM json_each($docsMatched))',
         args: { $docsMatched: JSON.stringify([...ids]) },
-      })
-        .filter(permitted)
-        .flatMap(identities)
-      if (keys.length)
-        for (const row of facts(s, l, adjacent([...new Set(keys)].slice(0, 500)))) {
+        take: -1,
+        brief: true,
+      }))
+        if (permitted(r)) for (const key of identities(r)) keys.add(key)
+      if (keys.size)
+        for (const row of factRows(s, l, { ...adjacent([...keys]), take: -1, brief: true })) {
           if (!ids.has(row.doc) && permitted(row)) related.add(row.doc)
           if (related.size >= limit) break
         }
@@ -326,8 +296,12 @@ function filesAndNeighbors(s: Store, l: string, rows: Row[], i: Row, limit: numb
   const filtered = !!(i.center || i.conflictsOnly || documentQuery)
   const docs = s.all(
     `SELECT d.id,d.title,d.revision,d.sourceId,coalesce(src.name,'手动添加') sourceName,
-    coalesce(src.kind,'manual') sourceType
+    coalesce(src.kind,'manual') sourceType,p.processed,p.total,p.locator,p.reused,p.pieces,
+    (a.sourceId IS NOT NULL) paused,f.reason error
     FROM kb_items d LEFT JOIN sync_sources src ON d.sourceId=src.id AND d.libraryId=src.libraryId
+    LEFT JOIN kb_concept_progress p ON p.libraryId=d.libraryId AND p.doc=d.id AND p.rev=d.revision
+    LEFT JOIN kb_concept_paused a ON a.libraryId=d.libraryId AND a.sourceId=d.sourceId
+    LEFT JOIN kb_concept_failures f ON f.libraryId=d.libraryId AND f.doc=d.id AND f.rev=d.revision
     WHERE d.libraryId=? AND ${current('d')} AND (?='' OR d.id=?) AND (?='' OR d.sourceId=?)
       AND (d.id IN (SELECT value FROM json_each(?)) OR
         (?=0 AND (?='' OR instr(lower(d.title),lower(?)) OR instr(lower(src.name),lower(?)))))
@@ -347,20 +321,24 @@ function filesAndNeighbors(s: Store, l: string, rows: Row[], i: Row, limit: numb
   )
   const selected = docs.slice(0, limit)
   const selectedIds = JSON.stringify(selected.map((d) => d.id))
-  if (documentQuery || rows.length >= 6000) {
-    rows = facts(s, l, {
-      where: 'c.doc IN (SELECT value FROM json_each($files))',
-      args: { $files: selectedIds },
-      take: 12000,
-    })
-  }
+  // Compute similarity from the entire selected documents, even when
+  // the entity viewport was capped. Read quotes only for displayed pairs.
+  const sourceRows =
+    documentQuery || rows.length >= 6000 || i.view === 'docs' || i.view === 'source'
+      ? factRows(s, l, {
+          where: 'c.doc IN (SELECT value FROM json_each($files))',
+          args: { $files: selectedIds },
+          take: -1,
+          brief: true,
+        })
+      : rows
   const names = new Map<string, string>()
-  const mentions = new Map<string, Map<string, Row>>()
-  for (const r of rows) {
+  const mentions = new Map<string, Map<string, string>>()
+  for (const r of sourceRows) {
     if (!permitted(r)) continue
     if (!mentions.has(r.doc)) mentions.set(r.doc, new Map())
     for (const key of identities(r)) {
-      mentions.get(r.doc)!.set(key, r)
+      mentions.get(r.doc)!.set(key, r.id)
       if (!names.has(key)) names.set(key, key === r.a ? r.fromName : r.toName)
     }
   }
@@ -375,52 +353,63 @@ function filesAndNeighbors(s: Store, l: string, rows: Row[], i: Row, limit: numb
   )
   const files = selected.map((d) => ({
     ...d,
-    concepts: [...(mentions.get(d.id)?.keys() || [])].map((id) => names.get(id)!),
+    conceptCount: mentions.get(d.id)?.size || 0,
+    concepts: [...(mentions.get(d.id)?.keys() || [])].slice(0, 60).map((id) => names.get(id)!),
     pages: pages.filter((p) => p.doc === d.id).map(({ id, title }) => ({ id, title })),
   }))
   // Document similarity is Jaccard overlap, not a factual relation.
   const pairs: Row[] = []
-  for (let n = 0; n < selected.length; n++) {
+  for (let n = 0; i.view !== 'source' && n < selected.length; n++) {
     const a = selected[n],
       left = mentions.get(a.id)
     if (!left) continue
     for (const b of selected.slice(n + 1)) {
       const right = mentions.get(b.id)
       if (!right) continue
-      const intersection = [...left.keys()].filter((k) => right.has(k))
-      if (!intersection.length) continue
-      const score = intersection.length / (left.size + right.size - intersection.length)
-      const key = intersection[0]
+      const [small, big] = left.size <= right.size ? [left, right] : [right, left]
+      const common: string[] = []
+      let count = 0
+      for (const key of small.keys()) {
+        if (!big.has(key)) continue
+        count++
+        if (common.length < 16) common.push(key)
+      }
+      if (!count) continue
+      const score = count / (left.size + right.size - count)
+      const key = common[0]
       pairs.push({
         a: a.id,
         b: b.id,
         aTitle: a.title,
         bTitle: b.title,
         score,
-        common: intersection.slice(0, 16).map((k) => names.get(k)),
-        evidence: [point(left.get(key)!), point(right.get(key)!)],
+        common: common.map((k) => names.get(k)),
+        claims: [left.get(key)!, right.get(key)!],
       })
     }
   }
   const show = pairs.filter((p) => !documentQuery || ids.has(p.a) || ids.has(p.b))
-  const similar = show.sort((a, b) => b.score - a.score).slice(0, limit * 2)
+  const evidence = s.db.prepare(`SELECT c.*,d.title FROM kb_concept_claims c JOIN kb_items d
+   ON d.libraryId=c.libraryId AND d.id=c.doc AND d.revision=c.rev
+   WHERE c.libraryId=? AND c.doc=? AND c.id=?`)
+  const similar = show
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit * 2)
+    .map(({ claims, ...pair }) => ({
+      ...pair,
+      evidence: [point(evidence.get(l, pair.a, claims[0])!), point(evidence.get(l, pair.b, claims[1])!)],
+    }))
   return {
     files,
     similar,
-    partial:
-      show.length > similar.length || docs.length > limit || pages.length > 500 || rows.length >= 12000,
+    partial: show.length > similar.length || docs.length > limit || pages.length > 500,
   }
 }
 
 function graph(s: Store, l: string, i: Row) {
   const limit = pageSize(i.limit ?? 80, 160)
   const query = typeof i.query === 'string' ? normalize(i.query.slice(0, 128)) : ''
-  const coverage = s.one(
-    `SELECT count(*) n,coalesce(max(r.indexed),0) updated,coalesce(sum(r.clipped),0) clipped
-    FROM kb_concept_docs r JOIN kb_items d ON r.libraryId=d.libraryId AND r.doc=d.id AND r.rev=d.revision
-    WHERE d.libraryId=? AND ${current('d')}`,
-    l,
-  )!
+  const progress = conceptProgress(s, l, i)
   const where: string[] = [],
     args: Record<string, string> = {}
   if (i.docId) {
@@ -436,10 +425,11 @@ function graph(s: Store, l: string, i: Row) {
       where: [...where, filter].map((p) => '(' + p + ')').join(' AND '),
       args: { ...args, ...more },
       includeDismissed: i.includeDismissed === true,
+      prioritize: more.$q ? '(c.ka=$q OR c.kb=$q) DESC' : undefined,
       conflictsOnly: i.conflictsOnly === true,
     })
   let rows: Row[]
-  if (i.fileQuery) rows = []
+  if (i.fileQuery || i.view === 'docs' || i.view === 'source') rows = []
   else if (i.center) {
     const center = required(i.center)
     const first = adjacent([center])
@@ -502,16 +492,20 @@ function graph(s: Store, l: string, i: Row) {
   }
   const nodes = all.filter((n) => keep.has(n.id))
   const edges = links.filter((e) => keep.has(e.from) && keep.has(e.to)).slice(0, limit * 3)
-  const { files, similar, partial } = filesAndNeighbors(s, l, rows, i, limit)
+  const { files, similar, partial } =
+    i.view === 'concept'
+      ? { files: [], similar: [], partial: false }
+      : filesAndNeighbors(s, l, rows, i, limit)
   return {
     nodes,
     edges,
     files,
     similar,
     total: all.length,
-    documents: coverage.n,
-    updated: coverage.updated,
-    clipped: coverage.clipped,
+    documents: progress.documents,
+    updated: progress.updated,
+    clipped: 0,
+    progress,
     conflicts,
     truncated: clipped || partial || all.length > limit || links.length > edges.length,
   }

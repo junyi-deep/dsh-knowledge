@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import { Btn, Modal } from '../ui'
 import { type Call, type Row, Save, useData, usePages, Filter } from './common'
-import { fileTypes, importFile } from './upload'
+import { fileTypes, importFile, waitingForImage, hasMedia, autoImageNotice, checkImagePolicy } from './upload'
 
 type UploadProps = {
   call: Call
@@ -25,8 +25,16 @@ type UploadProps = {
   source?: () => void
 }
 export function Intake({ call, lib, folder, files = [], close, done, paste, source }: UploadProps) {
+  const [ocr, recognize] = useState(false)
   const [batch, pick] = useState(files)
   const { value: policy } = useData(call, lib ? 'publish.policy' : '', { sourceId: 'manual' })
+  const [epoch, reload] = useState(0)
+  const media = useData(
+    call,
+    lib && batch.some(hasMedia) ? 'media.policy' : '',
+    { sourceId: 'manual' },
+    epoch,
+  )
   const [state, set] = useState<Row>({})
   const [busy, wait] = useState(false)
   const [failed, errors] = useState<string[]>([])
@@ -49,18 +57,28 @@ export function Intake({ call, lib, folder, files = [], close, done, paste, sour
       issues: string[] = []
     try {
       const l = await ensure()
+      if (lib && batch.some(hasMedia)) {
+        try {
+          await checkImagePolicy(call, l, media.value, c.signal)
+        } catch (e) {
+          reload((n) => n + 1)
+          throw e
+        }
+      }
       for (const [i, file] of batch.entries()) {
         if (c.signal.aborted) break
         const progress = (value: number) => set({ file: file.name, index: i + 1, value })
         progress(0)
         try {
           const r = await importFile(call, l, file, {
+            ocr: ocr && /\.(jpe?g|png|webp)$/i.test(file.name),
             folderId: folder,
             signal: c.signal,
             onProgress: progress,
           })
           added.push(r)
-          if (r.status !== 'available') issues.push(file.name + ' · ' + (r.error || '提取失败'))
+          if (r.status !== 'available' && !waitingForImage(r))
+            issues.push(file.name + ' · ' + (r.error || '提取失败'))
         } catch (e: any) {
           if (!c.signal.aborted) issues.push(file.name + ' · ' + e.message)
         }
@@ -86,6 +104,11 @@ export function Intake({ call, lib, folder, files = [], close, done, paste, sour
       }}
       description={'保存托管副本至「' + (lib?.name || '个人资料 · 自动创建') + '」。不会自动授权会话。'}
     >
+      {autoImageNotice(media.value) && (
+        <p className="k-scope-alert" role="status">
+          {autoImageNotice(media.value)}
+        </p>
+      )}
       {policy?.enabled && (
         <p className="k-hint">
           本库已开启「{policy.config.mode === 'auto' ? '自动发布' : '整理后审核'}」。新内容将交给 DSH
@@ -98,6 +121,7 @@ export function Intake({ call, lib, folder, files = [], close, done, paste, sour
           <b>
             已收录 {rows.length} 份 · 可提问 {rows.filter((r) => r.status === 'available').length} 份
           </b>
+          {rows.some(waitingForImage) && <p>已保留原图，可在「提取与图片」识别或解析。</p>}
           <Btn tip="查看已添加的资料" className="primary" onClick={() => done(library.current!, rows[0])}>
             查看资料 <ArrowRight />
           </Btn>
@@ -135,8 +159,14 @@ export function Intake({ call, lib, folder, files = [], close, done, paste, sour
           >
             <Upload />
             <strong>{batch.length ? '重新选择文件' : '选择文件或拖到这里'}</strong>
-            <span className="k-hint">PDF、Word、Markdown、文本等 · 单份最多 100 MB</span>
+            <span className="k-hint">PDF、Word、图片、Markdown、文本等 · 单份最多 100 MB</span>
           </Btn>
+          {batch.some((f) => /\.(jpe?g|png|webp)$/i.test(f.name)) && (
+            <label className="k-proc-toggle">
+              <input type="checkbox" checked={ocr} onChange={(e) => recognize(e.target.checked)} />
+              使用本机识别图片文字，保留原图作为出处
+            </label>
+          )}
           {busy ? (
             <div role="status" className="k-upload">
               <span>
@@ -379,7 +409,7 @@ export function RetryImports({
           </p>
           {!!sources.length && (
             <p className="k-hint">
-              同步会按当前规则检查这些来源的全部文件，可能运行已启用的拉取脚本并触发发布策略。不会启用文字识别。
+              同步会检查这些来源的全部文件，沿用识别、图片解析和发布设置，可能运行拉取脚本或向已授权模型发送资料。
             </p>
           )}
           <div className="k-filequeue scroll">

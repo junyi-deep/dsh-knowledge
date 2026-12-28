@@ -1,5 +1,5 @@
 // Run against a packed local candidate, using the macOS DSH 0.3.0-rc.4 runtime.
-// node scripts/test-live-mcp.mjs /absolute/path/to/dsh-knowledge-0.6.0.tgz
+// node scripts/test-live-mcp.mjs /absolute/path/to/dsh-knowledge-0.7.0.tgz
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -162,6 +162,9 @@ async function createConnection(access, name = accessNames[access], sourceName) 
     await click('选择可读取的整个知识源')
     await click(sourceName)
     await page.getByText('当前包含 1 份可用资料').waitFor()
+    const deep = page.getByRole('checkbox', { name: '允许按页、章节连续阅读' })
+    assert.equal(await deep.isChecked(), false)
+    if (!manage) await deep.check()
   }
   await click(manage ? '创建管理连接' : '创建')
   await connectionButton(name).click()
@@ -178,7 +181,10 @@ async function createConnection(access, name = accessNames[access], sourceName) 
   assert.ok(!serviceNames.has(serverName))
   serviceNames.add(serverName)
   if (!sourceName) assert.equal(stored.raw, undefined)
-  else assert.equal(stored.sources[0].name, sourceName)
+  else {
+    assert.equal(stored.sources[0].name, sourceName)
+    assert.equal(!!stored.raw.deep, !manage)
+  }
   await click('测试连接')
   await page.getByText(/宿主可达 · 尚未收到客户端调用/).waitFor()
   const config = page.locator('.k-connection-code pre')
@@ -218,7 +224,10 @@ async function revoke(connection) {
 const invoke = ({ client }, name, args) => client.callTool({ name: 'knowledge_' + name, arguments: args })
 async function tool(connection, name, args) {
   const result = await invoke(connection, name, args)
-  assert.ok(!result.isError && result.structuredContent, name + ' was rejected · ' + (result.content?.[0]?.text || '').slice(0,180))
+  assert.ok(
+    !result.isError && result.structuredContent,
+    name + ' was rejected · ' + (result.content?.[0]?.text || '').slice(0, 180),
+  )
   assert.equal(result.structuredContent.library.id, libraryId)
   assert.ok(!JSON.stringify(result).includes(foreignText))
   return result.structuredContent
@@ -338,7 +347,9 @@ async function scenario() {
   assert.equal((await call('item.get', other)).text, foreignText)
   console.log('Cross-library rejection, pending draft, owner approval and stale-base rejection passed')
   await openConnections()
-  const a = await source(call, fixture, libraryId, '团队一', { '范围甲.txt': 'ORCHID734 · 仅限来源一' })
+  const a = await source(call, fixture, libraryId, '团队一', {
+    '范围甲.md': '# 手册\nORCHID734 · 仅限来源一\n# 开通\nBLOSSOM745\n# 回收\n撤销标记',
+  })
   const b = await source(call, fixture, libraryId, '团队二', { '范围乙.txt': 'CLOVER215 · 仅限来源二' })
   const scopedRead = await createConnection('read', '读团队一', '团队一')
   const scopedManage = await createConnection('manage', '管理团队二', '团队二')
@@ -362,6 +373,31 @@ async function scenario() {
       const excerpt = (await tool(client, 'read', { pageId: hit.pageId })).page
       assert.equal(excerpt.text, hit.quote)
       assert.ok(excerpt.text.includes(query))
+      assert.equal(hit.deepRead, client === scopedRead)
+      const expand = { pageId: hit.pageId, chapter: '开通' }
+      if (client === scopedRead) {
+        assert(!hit.quote.includes('BLOSSOM745'))
+        const section = await tool(client, 'read', expand)
+        assert.equal(section.page.text, '# 开通\nBLOSSOM745')
+        assert.equal(section.sources[0].location, '第 3–4 行')
+        await denied(scopedManage, 'read', expand)
+        const extra = execFileSync(
+          process.execPath,
+          [
+            client.server.args[0],
+            'read',
+            hit.pageId,
+            '--chapter',
+            '开通',
+            '--json',
+            '--connection',
+            client.file,
+          ],
+          { cwd: fixture.cwd, env: fixture.env, encoding: 'utf8' },
+        )
+        assert.equal(JSON.parse(extra).page.text, section.page.text)
+        console.log('Verified explicit chapter grant, citation and cross-client denial via MCP and CLI')
+      } else await denied(client, 'read', { pageId: hit.pageId, context: 0 })
       await denied(reader, 'read', { pageId: hit.pageId })
       await denied(client, 'read', { pageId: hit.docId })
       await denied(client, 'neighbors', { pageId: hit.pageId })

@@ -5,7 +5,8 @@ import { digest, type Config, type RecordData, type FetchContext, type Snapshot 
 import { ensure, SyncFailure } from './process.ts'
 import { wordText } from './word.ts'
 import { externalPath, isPrivate } from './storage.ts'
-import { recognizePages } from './ocr.ts'
+import { recognizeMedia } from './ocr.ts'
+import { isImage, mediaLevel, scanMedia, type MediaQuality } from './media.ts'
 
 const supported = ['md', 'mdx', 'markdown', 'txt', 'doc', 'docx', 'pdf', 'html', 'htm', 'rst', 'csv']
 const sensitive =
@@ -28,7 +29,7 @@ export function rejection(c: Config, key: string) {
   }
   if (!c.recursive && key.includes('/')) return '未启用递归扫描'
   const format = formatOf(key)
-  if (!supported.includes(format))
+  if (!supported.includes(format) && !isImage(format))
     return (
       '不支持的格式 · ' +
       (/^[a-z0-9]{1,12}$/.test(format) ? format.toUpperCase() : format ? '其他' : '无扩展名')
@@ -147,27 +148,6 @@ function plainText(html: string) {
     .replace(/&amp;/g, '&')
 }
 
-async function pdfPages(bytes: Buffer, signal: AbortSignal) {
-  const { getDocumentProxy, extractText } = await import('unpdf')
-  try {
-    const pdf = await getDocumentProxy(new Uint8Array(bytes), { verbosity: 0 })
-    try {
-      ensure(pdf.numPages <= 5000, 'PDF 超过 5000 页，请拆分文件')
-      signal.throwIfAborted()
-      const result = await extractText(pdf, { mergePages: false })
-      return result.text.map((s) => s.trim())
-    } finally {
-      await pdf.loadingTask.destroy()
-    }
-  } catch (error) {
-    signal.throwIfAborted()
-    if (error instanceof SyncFailure) throw error
-    if (error instanceof Error && (error.name === 'PasswordException' || /password/i.test(error.message)))
-      throw new SyncFailure('PDF 已加密，请使用有权读取的无密码副本重新导入')
-    throw new SyncFailure('PDF 格式无效或文件损坏，请检查文件完整性并重新导出')
-  }
-}
-
 export async function extract(
   file: RecordData,
   bytes: Buffer,
@@ -177,32 +157,58 @@ export async function extract(
 ) {
   signal.throwIfAborted()
   ensure(bytes.length > 0, '文件为空，请检查原件内容后重试')
-  ensure(!options.ocr || file.format === 'pdf', '本地文字识别仅支持 PDF')
+  const image = isImage(file.format)
+  ensure(!options.ocr || file.format === 'pdf' || image, '本地文字识别仅支持 PDF 或图片')
   let text: string
   let segments: { location: string; text: string }[] = []
-  const emptyPages: number[] = []
+  let quality: MediaQuality | undefined
+  let emptyPages: number[] = []
   const ocrPages: number[] = []
-  if (file.format === 'pdf') {
-    const pages = await pdfPages(bytes, signal)
-    if (options.ocr) {
-      const indices = pages.flatMap((page, i) => (page ? [] : [i]))
-      if (indices.length) {
-        const recognized = await recognizePages(bytes, indices, signal)
-        for (const [i, index] of indices.entries()) {
-          const page = recognized[i].trim()
-          if (!page) continue
-          pages[index] = page
-          ocrPages.push(index + 1)
+  if (file.format === 'pdf' || image) {
+    const scanned = await scanMedia(bytes, file.format, signal)
+    quality = scanned.quality
+    text = scanned.text
+    segments = scanned.segments
+    emptyPages = scanned.emptyPages
+    try {
+      if (options.ocr && emptyPages.length) {
+        ensure(!quality.restricted, 'PDF 限制复制，请使用有权提取文字的版本')
+        const output = new Map<number, string>()
+        for (let start = 0; start < emptyPages.length; start += 32) {
+          const pages = emptyPages.slice(start, start + 32)
+          const recognized = await recognizeMedia(bytes, file.format, pages, signal)
+          for (const [n, page] of pages.entries()) {
+            const result = recognized[n].trim()
+            if (result) output.set(page, result)
+          }
         }
-        ensure(ocrPages.length, '本地 OCR 未识别到文字，请检查空白页、清晰度和语言')
+        ensure(output.size, '本地 OCR 未识别到文字，请检查空白页、清晰度和语言')
+        for (const [page, content] of output) {
+          segments.push({ location: image ? '图片 1 · 文字识别' : '第 ' + page + ' 页', text: content })
+          ocrPages.push(page)
+        }
+        if (!image) segments.sort((a, b) => parseInt(a.location.slice(2)) - parseInt(b.location.slice(2)))
+        text = segments.map((s) => s.text).join('\n\n')
+        emptyPages = emptyPages.filter((n) => !output.has(n))
+        quality.emptyPages = emptyPages
+        quality.ocrPages = ocrPages
+        quality.textPages = segments.length
+        quality.charCount = segments.reduce((n, s) => n + s.text.length, 0)
+        quality.level = mediaLevel(quality)
       }
+      ensure(
+        segments.length,
+        image
+          ? '图片已保存，待本机文字识别或授权图片模型解析'
+          : quality.restricted
+            ? 'PDF 限制复制，请使用有权提取文字的版本'
+            : 'PDF 未提取到文字层。可能是空白页、图片或字体编码问题，可尝试本地 OCR',
+      )
+    } catch (e) {
+      signal.throwIfAborted()
+      if (e instanceof SyncFailure) throw Object.assign(e, { quality })
+      throw e
     }
-    for (const [i, page] of pages.entries()) {
-      if (page) segments.push({ location: '第 ' + (i + 1) + ' 页', text: page })
-      else emptyPages.push(i + 1)
-    }
-    ensure(segments.length, 'PDF 未提取到文字层。可能是空白页、图片或字体编码问题，可尝试本地 OCR')
-    text = segments.map((s) => s.text).join('\n\n')
   } else if (file.format === 'doc' || file.format === 'docx') {
     text = await wordText(bytes, dir, signal)
     segments = text
@@ -236,6 +242,7 @@ export async function extract(
   return {
     text,
     segments,
+    ...(quality ? { quality } : {}),
     ...(emptyPages.length ? { emptyPages } : {}),
     ...(ocrPages.length ? { ocrPages } : {}),
   }

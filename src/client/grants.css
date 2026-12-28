@@ -32,6 +32,16 @@
 .k-scope-picker > .k-inline > span {
   flex: 1;
 }
+.k-deep-read {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.k-deep-read small {
+  display: block;
+}
 .k-scope-dock {
   display: flex;
   flex-wrap: nowrap;

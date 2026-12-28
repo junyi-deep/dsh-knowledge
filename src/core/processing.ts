@@ -1,0 +1,768 @@
+import { join } from 'node:path'
+import { z } from 'zod'
+import { type Store, type Row, fail, uid, required, parse } from './store.ts'
+import type { Catalog } from './catalog.ts'
+import type { Item } from '../sync/types.ts'
+import type { createSync } from '../sync/index.ts'
+import { readStable, formatOf } from '../sync/files.ts'
+import { mediaLevel, scanMedia, renderMedia, isImage, type MediaQuality } from '../sync/media.ts'
+import { recognizeMedia, ocrStatus } from '../sync/ocr.ts'
+import { check } from './paths.ts'
+import type { VisionInput } from './service.ts'
+
+type Vision = (input: VisionInput, signal: AbortSignal) => Promise<string | undefined>
+const configSchema = z.object({
+  ocr: z.boolean().default(false),
+  autoVision: z.boolean().default(false),
+  vision: z.enum(['off', 'missing', 'figures']).default('off'),
+  provider: z.string().trim().max(200).default(''),
+  model: z.string().trim().max(256).default(''),
+  daily: z.int().min(1).max(10000).default(20),
+})
+type Config = z.infer<typeof configSchema>
+type Quality = MediaQuality & {
+  visionPages?: number[]
+  visionModel?: string
+  visionModels?: Record<number, string>
+  blankPages?: number[]
+  recoverable?: boolean
+}
+type Part = { location: string; text: string }
+const pageOf = (p: Part) => Number(p.location.match(/^(?:第 |图片 )(\d+)/)?.[1]) || 0
+const mediaFile = (path: string) => formatOf(path) === 'pdf' || isImage(formatOf(path))
+const unique = (pages: number[]) => [...new Set(pages)].sort((a, b) => a - b)
+const label = (fmt: string, p: number) => (isImage(fmt) ? '图片 1' : '第 ' + p + ' 页')
+const currentSQL = "p.kind='doc' AND p.status IN ('available','error') AND p.path<>''"
+function cleanAnalysis(output: string | undefined) {
+  let result
+  try {
+    result = z
+      .object({
+        text: z.string().max(30000).default(''),
+        description: z.string().max(20000).default(''),
+        uncertain: z.string().max(3000).default(''),
+      })
+      .parse(
+        JSON.parse(
+          (output || '')
+            .trim()
+            .replace(/^\x60{3}(?:json)?\s*/i, '')
+            .replace(/\s*\x60{3}$/, ''),
+        ),
+      )
+  } catch {
+    fail('模型没有返回有效的文字和图像说明，请重试或更换视觉模型')
+  }
+  const rows: Part[] = []
+  for (const [field, location] of [
+    ['text', '模型转写'],
+    ['description', '视觉解析'],
+    ['uncertain', '待核对'],
+  ] as const) {
+    const text = result[field].replaceAll('\0', ' ').trim()
+    if (text) rows.push({ location, text })
+  }
+  if (!rows.some((r) => r.location !== '待核对')) fail('视觉模型未识别出可读内容')
+  return rows
+}
+
+export class Processing {
+  private s: Store
+  private running?: { id: string; ctrl: AbortController; source: string; lib: string }
+  private timer?: NodeJS.Timeout
+  private stopped = false
+  private work?: Promise<void>
+  private saving = false
+  constructor(
+    private catalog: Catalog,
+    private sync: ReturnType<typeof createSync>,
+    private vision: Vision,
+  ) {
+    const s = (this.s = catalog.s)
+    s.db.exec(`
+      CREATE TABLE IF NOT EXISTS kb_media_policy(l TEXT,source TEXT,version INTEGER,config TEXT,PRIMARY KEY(l,source));
+      CREATE TABLE IF NOT EXISTS kb_media_jobs(
+        l TEXT,doc TEXT,rev TEXT,source TEXT,token TEXT UNIQUE,mode TEXT,state TEXT,config TEXT,version INTEGER,
+        page INTEGER DEFAULT 0,total INTEGER DEFAULT 0,done INTEGER DEFAULT 0,errors INTEGER DEFAULT 0,
+        message TEXT DEFAULT '',at INTEGER,PRIMARY KEY(l,doc));
+      CREATE INDEX IF NOT EXISTS kb_media_queue ON kb_media_jobs(state,at);
+      CREATE TABLE IF NOT EXISTS kb_media_steps(
+        token TEXT,kind TEXT,page INTEGER,body TEXT,error TEXT,PRIMARY KEY(token,kind,page));
+      CREATE TABLE IF NOT EXISTS kb_media_usage(l TEXT,source TEXT,day TEXT,n INTEGER,PRIMARY KEY(l,source,day));
+      CREATE TRIGGER IF NOT EXISTS media_drop AFTER DELETE ON kb_media_jobs
+        BEGIN DELETE FROM kb_media_steps WHERE token=OLD.token; END;
+      CREATE TRIGGER IF NOT EXISTS media_source_change AFTER UPDATE OF enabled,deleted,config ON sync_sources
+        WHEN NEW.enabled=0 OR NEW.deleted=1 OR OLD.config<>NEW.config BEGIN
+        DELETE FROM kb_media_policy WHERE l=NEW.libraryId AND source=NEW.id;
+        DELETE FROM kb_media_jobs WHERE l=NEW.libraryId AND source=NEW.id; END;
+      CREATE TRIGGER IF NOT EXISTS media_library_change AFTER UPDATE OF deleted ON kb_libraries WHEN NEW.deleted=1 BEGIN
+        DELETE FROM kb_media_policy WHERE l=NEW.id;
+        DELETE FROM kb_media_jobs WHERE l=NEW.id; END;
+      UPDATE kb_media_jobs SET state='queued' WHERE state='running';
+    `)
+    catalog.media = this
+  }
+  start() {
+    // Legacy PDFs receive only a local coverage audit. No old text, grants or
+    // published references change without a repair request.
+    const rows = this.s.all(`SELECT p.id,p.revision,p.libraryId,p.sourceId FROM kb_items p
+      JOIN kb_libraries l ON l.id=p.libraryId AND l.deleted=0
+      LEFT JOIN kb_extract e ON e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision
+      LEFT JOIN kb_media_jobs j ON j.l=p.libraryId AND j.doc=p.id
+      WHERE ${currentSQL} AND lower(p.path) LIKE '%.pdf' AND j.doc IS NULL AND json_extract(e.meta,'$.pageCount') IS NULL
+      AND (p.sourceId='manual' OR EXISTS (SELECT 1 FROM sync_sources a WHERE a.id=p.sourceId AND a.deleted=0 AND a.enabled=1))`)
+    this.s.tx(() => {
+      for (const row of rows) this.queue(row, 'audit')
+    })
+    this.wake()
+  }
+  private policy(l: string, source: string) {
+    const row = this.s.one('SELECT * FROM kb_media_policy WHERE l=? AND source=?', l, source)
+    return { version: row?.version || 0, config: configSchema.parse(parse(row?.config, {})) }
+  }
+  private quality(l: string, id: string, rev: string): Quality | undefined {
+    return parse(
+      this.s.one('SELECT meta FROM kb_extract WHERE libraryId=? AND id=? AND revision=?', l, id, rev)?.meta,
+      undefined,
+    )
+  }
+  private queue(row: Row, mode: string, page = 0) {
+    const { libraryId: l, id, revision, sourceId: source } = row
+    const { config, version } = this.policy(l, source)
+    const old = this.s.one('SELECT * FROM kb_media_jobs WHERE l=? AND doc=?', l, id)
+    if (
+      old &&
+      old.rev === revision &&
+      old.mode === mode &&
+      old.page === page &&
+      old.version === version &&
+      ['running', 'queued', 'paused'].includes(old.state)
+    )
+      return false
+    if (this.running && this.running.id === old?.token) this.running.ctrl.abort()
+    this.s.run('DELETE FROM kb_media_jobs WHERE l=? AND doc=?', l, id)
+    this.s.run(
+      `INSERT INTO kb_media_jobs(l,doc,rev,source,token,mode,state,config,version,page,at)
+      VALUES(?,?,?,?,?,?,'queued',?,?,?,?)`,
+      l,
+      id,
+      revision,
+      source,
+      uid(),
+      mode,
+      JSON.stringify(config),
+      version,
+      page,
+      Date.now(),
+    )
+    this.wake()
+    return true
+  }
+  record(item: Item) {
+    if (this.saving) return
+    this.s.run('DELETE FROM kb_media_jobs WHERE l=? AND doc=?', item.libraryId, item.id)
+    if (!item.path || !mediaFile(item.path) || !item.quality || item.quality.restricted) return
+    const { config } = this.policy(item.libraryId, item.sourceId)
+    if (this.plan(item.quality, config, 'auto', 0, formatOf(item.path)).length) this.queue(item, 'auto')
+  }
+  private plan(q: Quality, cfg: Config, mode: string, page: number, format: string) {
+    const todo: { kind: 'ocr' | 'vision'; page: number }[] = []
+    const missing = unique([...q.emptyPages, ...(q.sparsePages || [])])
+    if (mode === 'ocr' || (mode === 'auto' && cfg.ocr)) {
+      const seen = new Set([...(q.ocrPages || []), ...(q.blankPages || [])])
+      for (const n of page ? [page] : missing) if (!seen.has(n) || page) todo.push({ kind: 'ocr', page: n })
+    }
+    if (mode === 'vision' || (mode === 'auto' && cfg.autoVision && cfg.vision !== 'off')) {
+      const candidates = page
+        ? [page]
+        : isImage(format)
+          ? [1]
+          : unique([...missing, ...(cfg.vision === 'figures' ? q.imagePages : [])])
+      for (const n of candidates)
+        if (
+          page ||
+          !q.visionPages?.includes(n) ||
+          (q.visionModels?.[n] || q.visionModel) !== cfg.provider + '/' + cfg.model
+        )
+          todo.push({ kind: 'vision', page: n })
+    }
+    return todo
+  }
+  private async file(row: Row, signal: AbortSignal) {
+    const { libraryId: l, id, sourceId: source } = row
+    this.s.paths.require('library', l)
+    if (source === 'manual') {
+      const m = this.s.one('SELECT hash,format FROM kb_imports WHERE libraryId=? AND id=?', l, id)
+      check(
+        m && /^[a-f0-9]{64}$/.test(m.hash) && (isImage(m.format) || m.format === 'pdf'),
+        '没有可核实的图片或 PDF 原件',
+      )
+      const file = this.s.paths.file(join('libraries', l, 'raw', 'originals', m.hash + '.' + m.format))
+      return { file, hash: m.hash }
+    }
+    const { file, doc } = await this.sync.checkedFile(l, { id: source, docId: id }, signal)
+    check(doc.revision === row.revision, '资料已更新，请刷新')
+    return { file, hash: doc.hash }
+  }
+  private async read(row: Row, signal: AbortSignal) {
+    check(row.kind === 'doc' && mediaFile(row.path), '只支持图片和 PDF 原件')
+    const file = await this.file(row, signal)
+    const stable = await readStable(file.file, 100 * 1024 * 1024, signal)
+    signal.throwIfAborted()
+    check(
+      file.hash === stable.hash && this.s.row(row.libraryId, row.id).revision === row.revision,
+      '原件已变更，请重新同步',
+    )
+    return stable.bytes
+  }
+  private validate(j: Row, signal: AbortSignal) {
+    signal.throwIfAborted()
+    check(
+      this.s.one(
+        `SELECT 1 FROM kb_media_jobs j JOIN kb_items p ON p.id=j.doc AND p.libraryId=j.l AND p.revision=j.rev
+      WHERE token=? AND state='running' AND ${currentSQL}`,
+        j.token,
+      ),
+      '任务或资料已变化',
+    )
+    if (j.source !== 'manual')
+      check(
+        !this.s.one("SELECT 1 FROM sync_runs WHERE sourceId=? AND status IN ('running','queued')", j.source),
+        '来源同步中，请稍后重试',
+      )
+  }
+  private quota(j: Row, cfg: Config) {
+    const day = new Date().toISOString().slice(0, 10)
+    const n =
+      this.s.one('SELECT n FROM kb_media_usage WHERE l=? AND source=? AND day=?', j.l, j.source, day)?.n || 0
+    if (n >= cfg.daily) {
+      this.s.run(
+        "UPDATE kb_media_jobs SET state='paused',message='已达每日图片额度，请在次日恢复' WHERE token=?",
+        j.token,
+      )
+      fail('额度不足')
+    }
+    this.s.run(
+      'INSERT INTO kb_media_usage VALUES(?,?,?,1) ON CONFLICT(l,source,day) DO UPDATE SET n=n+1',
+      j.l,
+      j.source,
+      day,
+    )
+  }
+  private async process(j: Row, signal: AbortSignal) {
+    const s = this.s,
+      l = j.l,
+      id = j.doc
+    this.validate(j, signal)
+    const row = s.row(l, id),
+      format = formatOf(row.path)
+    const bytes = await this.read(row, signal)
+    this.validate(j, signal)
+    const previous = this.quality(l, id, j.rev)
+    const cfg = configSchema.parse(JSON.parse(j.config))
+    let parts: Part[] = s.version(l, id, j.rev).segments as Part[]
+    let q: Quality
+    if (
+      !previous?.pageCount ||
+      j.mode === 'audit' ||
+      j.mode === 'repair' ||
+      previous.recoverable ||
+      (previous.audit && j.mode === 'vision' && cfg.vision === 'figures')
+    ) {
+      const scanned = await scanMedia(bytes, format, signal, {
+        audit: j.mode === 'audit' || j.mode === 'repair',
+      })
+      this.validate(j, signal)
+      q = scanned.quality
+      if (q.restricted && j.mode !== 'audit') fail('PDF 限制复制，请换用有权提取的版本')
+      if (j.mode === 'audit') {
+        if (previous?.pageCount) q = { ...q, ...previous }
+        q.recoverable = !!(!q.restricted && scanned.text && row.status === 'error' && q.level !== 'sparse')
+        const ocr = previous?.ocrPages || []
+        if (ocr.length && !previous?.pageCount) {
+          q.ocrPages = ocr
+          q.emptyPages = q.emptyPages.filter((p) => !ocr.includes(p))
+          q.textPages = q.pageCount - q.emptyPages.length
+          q.level = mediaLevel(q)
+        }
+        s.tx(() => {
+          s.run('INSERT OR REPLACE INTO kb_extract VALUES(?,?,?,?)', l, id, j.rev, JSON.stringify(q))
+          s.run(
+            "UPDATE kb_media_jobs SET state='done',message=? WHERE token=?",
+            q.recoverable ? '有可恢复的正文' : '已检查',
+            j.token,
+          )
+          s.touch(l, 'media.audit', id)
+        })
+        return
+      }
+      if (!parts.length || row.status === 'error') parts = scanned.segments
+      else if (previous?.pageCount)
+        q = { ...previous, imagePages: q.imagePages, sparsePages: q.sparsePages, audit: q.audit }
+    } else q = previous
+    check(!q.restricted, 'PDF 限制复制，请换用有权提取的版本')
+    check(j.page <= q.pageCount, '超出文件页数')
+    const tasks = this.plan(q, cfg, j.mode, j.page, format)
+    const done = new Set(
+      s
+        .all("SELECT kind,page FROM kb_media_steps WHERE token=? AND error=''", j.token)
+        .map((r) => r.kind + r.page),
+    )
+    const todo = tasks.filter((p) => !done.has(p.kind + p.page))
+    s.run(
+      "UPDATE kb_media_jobs SET total=?,done=?,errors=0,message='' WHERE token=?",
+      tasks.length,
+      done.size,
+      j.token,
+    )
+    const save = (kind: string, page: number, data: Part[], err = '') => {
+      this.validate(j, signal)
+      s.run(
+        'INSERT OR REPLACE INTO kb_media_steps VALUES(?,?,?,?,?)',
+        j.token,
+        kind,
+        page,
+        JSON.stringify(data),
+        err,
+      )
+      s.run(
+        "UPDATE kb_media_jobs SET done=done+?,errors=errors+?,message=CASE WHEN ?='' THEN message ELSE ? END WHERE token=?",
+        +!err,
+        +!!err,
+        err,
+        err,
+        j.token,
+      )
+    }
+    const ocr = todo.filter((t) => t.kind === 'ocr').map((t) => t.page)
+    if (ocr.length) {
+      const info = await ocrStatus(signal)
+      check(info.available, info.message)
+      const batch = async (pages: number[]): Promise<void> => {
+        this.validate(j, signal)
+        let results: string[]
+        try {
+          results = await recognizeMedia(bytes, format, pages, signal)
+        } catch (e) {
+          signal.throwIfAborted()
+          if (pages.length > 1) {
+            const split = Math.floor(pages.length / 2)
+            await batch(pages.slice(0, split))
+            return batch(pages.slice(split))
+          }
+          return save('ocr', pages[0], [], '第 ' + pages[0] + ' 页识别失败，请重试')
+        }
+        s.tx(() =>
+          pages.forEach((p, k) => {
+            const text = results[k].replaceAll('\0', ' ').trim()
+            save('ocr', p, text ? [{ location: '文字识别', text }] : [])
+          }),
+        )
+      }
+      for (let k = 0; k < ocr.length; k += 32) await batch(ocr.slice(k, k + 32))
+    }
+    for (const task of todo) {
+      if (task.kind !== 'vision') continue
+      this.validate(j, signal)
+      check(cfg.vision !== 'off' && cfg.model && cfg.provider, '请先选择并授权可接收图片的模型')
+      const img = await renderMedia(bytes, format, task.page, signal)
+      this.validate(j, signal)
+      this.quota(j, cfg)
+      try {
+        const text = await this.vision({ data: img.data, provider: cfg.provider, model: cfg.model }, signal)
+        save('vision', task.page, cleanAnalysis(text))
+      } catch (e) {
+        signal.throwIfAborted()
+        save('vision', task.page, [], e instanceof Error ? e.message : '模型解析失败')
+        break
+      }
+    }
+    this.validate(j, signal)
+    const errors = s.all(
+      "SELECT page,error FROM kb_media_steps WHERE token=? AND error<>'' ORDER BY page",
+      j.token,
+    )
+    if (errors.length)
+      fail(
+        errors[0].error +
+          ' · 待重试页 ' +
+          errors
+            .slice(0, 8)
+            .map((r) => r.page)
+            .join('、'),
+      )
+    // A stable hash and the same origin/revision must still hold after long-running model/OCR work.
+    await this.read(row, signal)
+    this.validate(j, signal)
+    const steps = s.all('SELECT kind,page,body FROM kb_media_steps WHERE token=? ORDER BY page,kind', j.token)
+    const ocrPages = new Set(q.ocrPages),
+      empty = new Set(q.emptyPages),
+      blanks = new Set(q.blankPages),
+      visionPages = new Set(q.visionPages)
+    const replace = new Set<string>(),
+      newParts: Part[] = []
+    for (const step of steps) {
+      const n = step.page
+      const items: Part[] = JSON.parse(step.body)
+      if (step.kind === 'ocr') {
+        if (!items.length) {
+          blanks.add(n)
+          continue
+        }
+        ocrPages.add(n)
+        blanks.delete(n)
+        empty.delete(n)
+      } else {
+        visionPages.add(n)
+        q.visionModels ??= {}
+        q.visionModels[n] = cfg.provider + '/' + cfg.model
+        q.visionModel = [...new Set(Object.values(q.visionModels))].join('、')
+        if (items.some((a) => a.location === '模型转写')) empty.delete(n)
+      }
+      replace.add(step.kind + n)
+      for (const p of items) newParts.push({ location: label(format, n) + ' · ' + p.location, text: p.text })
+    }
+    parts = parts.filter(
+      (p) =>
+        !(
+          (/· 文字识别$/.test(p.location) && replace.has('ocr' + pageOf(p))) ||
+          (/· (模型转写|视觉解析|待核对)$/.test(p.location) && replace.has('vision' + pageOf(p)))
+        ),
+    )
+    parts.push(...newParts)
+    parts.sort((a, b) => pageOf(a) - pageOf(b))
+    const text = parts.map((p) => p.text).join('\n\n')
+    check(text.trim(), '未识别出正文，请检查原件或选用视觉模型')
+    check(text.length <= 4000000, '正文超过 400 万字符，请拆分文件')
+    q = {
+      ...q,
+      blankPages: unique([...blanks]),
+      recoverable: false,
+      ocrPages: unique([...ocrPages]),
+      visionPages: unique([...visionPages]),
+      textPages: q.pageCount - empty.size,
+      emptyPages: unique([...empty]),
+      charCount: text.length,
+      level:
+        empty.size === 0
+          ? 'complete'
+          : empty.size >= 0.9 * q.pageCount
+            ? visionPages.size
+              ? 'partial'
+              : 'sparse'
+            : 'partial',
+    }
+    q.sparsePages = (q.sparsePages || []).filter((p) => !ocrPages.has(p) && !visionPages.has(p))
+    q.level = mediaLevel(q)
+    if (q.level === 'missing' && visionPages.size) q.level = 'partial'
+    const changed = row.status !== 'available' || s.version(l, id, j.rev).text !== text || newParts.length > 0
+    const revision = changed ? uid() : j.rev
+    this.saving = true
+    try {
+      s.tx(() => {
+        if (changed) {
+          if (j.source !== 'manual') {
+            check(
+              s.run(
+                "UPDATE sync_docs SET status='available',revision=?,error='' WHERE id=? AND sourceId=? AND revision=?",
+                revision,
+                id,
+                j.source,
+                j.rev,
+              ).changes === 1,
+              '同步记录已变化',
+            )
+            this.sync.bump(l)
+          }
+          this.catalog.ingest({
+            libraryId: l,
+            sourceId: j.source,
+            id,
+            title: row.title,
+            location: row.location,
+            path: row.path,
+            url: row.url,
+            revision,
+            text,
+            segments: parts,
+            status: 'available',
+            quality: q,
+            ocrPages: q.ocrPages,
+            emptyPages: q.emptyPages,
+          })
+        } else s.run('INSERT OR REPLACE INTO kb_extract VALUES(?,?,?,?)', l, id, revision, JSON.stringify(q))
+        s.run(
+          "UPDATE kb_media_jobs SET state='done',message=?,rev=? WHERE token=?",
+          blanks.size ? blanks.size + ' 页未识别出文字，请核对空白页或插图' : '已完成',
+          revision,
+          j.token,
+        )
+        s.run('DELETE FROM kb_media_steps WHERE token=?', j.token)
+        s.touch(l, 'media.' + j.mode, id)
+      })
+    } finally {
+      this.saving = false
+    }
+  }
+  private wake() {
+    if (this.timer || this.running || this.stopped) return
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      if (this.stopped) return
+      const row = this.s.one(`SELECT j.* FROM kb_media_jobs j WHERE state='queued'
+      AND NOT EXISTS(SELECT 1 FROM sync_runs r WHERE r.sourceId=j.source AND r.status IN ('running','queued'))
+      ORDER BY (mode='audit'),at,rowid LIMIT 1`)
+      if (!row) {
+        if (this.s.one("SELECT 1 FROM kb_media_jobs WHERE state='queued'"))
+          this.timer = setTimeout(() => {
+            this.timer = undefined
+            this.wake()
+          }, 1000)
+        return
+      }
+      const ctrl = new AbortController()
+      this.running = { id: row.token, ctrl, lib: row.l, source: row.source }
+      this.s.run("UPDATE kb_media_jobs SET state='running' WHERE token=?", row.token)
+      this.work = this.process(row, ctrl.signal)
+        .catch((e) => {
+          if (!this.stopped)
+            this.s.run(
+              "UPDATE kb_media_jobs SET state='failed',message=? WHERE token=? AND state='running'",
+              String(e?.message || '处理失败').slice(0, 300),
+              row.token,
+            )
+        })
+        .finally(() => {
+          this.running = undefined
+          this.wake()
+        })
+    }, 70)
+  }
+  busy() {
+    return !!this.running
+  }
+  async stop() {
+    this.stopped = true
+    clearTimeout(this.timer)
+    this.running?.ctrl.abort()
+    await this.work
+  }
+  private list(l: string, source: string, id: string): Row[] {
+    const rows = this.s.all(
+      `SELECT p.id,p.libraryId,p.revision,p.sourceId,p.title,p.status,p.path,p.error,e.meta,
+       j.mode,j.token,j.state,j.done,j.total,j.errors,j.message FROM kb_items p
+       LEFT JOIN kb_extract e ON e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision
+       LEFT JOIN kb_media_jobs j ON j.l=p.libraryId AND j.doc=p.id AND j.rev=p.revision
+       WHERE p.libraryId=? AND p.sourceId=? AND ${currentSQL} AND (?='' OR p.id=?)
+       ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'failed' THEN 1 WHEN 'paused' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END, p.status DESC,p.title`,
+      l,
+      source,
+      id,
+      id,
+    )
+    return rows
+      .filter((r) => mediaFile(r.path))
+      .map((r) => {
+        const q = parse<Quality | undefined>(r.meta, undefined)
+        delete r.meta
+        return {
+          ...r,
+          level: q?.recoverable ? 'repair' : q?.level || 'unknown',
+          restricted: q?.restricted,
+          chars: q?.charCount,
+          pages: q?.pageCount,
+          textPages: q?.textPages,
+          images: q?.imagePages?.length,
+          missing: q?.emptyPages?.length,
+          ocr: q?.ocrPages?.length,
+          vision: q?.visionPages?.length,
+          repaired: q?.repairedChars,
+        }
+      })
+  }
+  async call(op: string, i: Row, signal: AbortSignal) {
+    const s = this.s,
+      l = required(i.libraryId)
+    s.lib(l)
+    const id = i.docId ? required(i.docId, 512) : ''
+    const doc = id ? s.row(l, id) : undefined
+    const source = required(i.sourceId || doc?.sourceId)
+    if (doc) check(doc.sourceId === source && doc.kind === 'doc', '资料不属于当前来源')
+    if (source !== 'manual') {
+      const origin = s.one(
+        'SELECT enabled FROM sync_sources WHERE id=? AND libraryId=? AND deleted=0',
+        source,
+        l,
+      )
+      check(origin, '知识源已移除')
+      if (!['media.status', 'media.preview'].includes(op)) check(origin.enabled, '知识源已停用')
+    }
+    if (op === 'media.preview') {
+      check(doc && doc.revision === i.revision, '证据版本已变化，请查看原版本摘录')
+      check(Number.isInteger(i.page) && i.page >= 1, '页码无效')
+      const bytes = await this.read(doc, signal)
+      const result = await renderMedia(bytes, formatOf(doc.path), i.page, signal)
+      check(s.row(l, id).revision === i.revision, '原件已更新，请刷新')
+      return result
+    }
+    const current = this.policy(l, source)
+    if (op === 'media.policy') return current
+    if (op === 'media.status') {
+      const rows = this.list(l, source, id)
+      const count = (fn: (r: Row) => boolean) => rows.filter(fn).length
+      const sum = (key: string) => rows.reduce((n, r) => n + (r[key] || 0), 0)
+      const totals = s.one(
+        `SELECT count(*) AS docs,sum(p.status='available') AS readable,
+        sum(EXISTS(SELECT 1 FROM kb_dirty k WHERE p.id=k.id AND k.libraryId=p.libraryId)) AS pendingIndex
+        FROM kb_items p WHERE p.libraryId=? AND p.sourceId=? AND p.kind='doc' AND p.status<>'deleted'`,
+        l,
+        source,
+      )
+      const graph = this.catalog.map?.call('concept.progress', { libraryId: l, sourceId: source })
+      const index = s.one('SELECT enabled,includeRaw,error FROM kb_xerj WHERE libraryId=?', l)
+      const filtered = rows.filter(
+        (r) =>
+          (!i.issue || r.level !== 'complete' || r.state === 'failed') &&
+          (!i.query || r.title.toLowerCase().includes(String(i.query).toLowerCase())),
+      )
+      const offset = Math.max(0, Math.trunc(Number(i.offset) || 0))
+      return {
+        ...current,
+        ...totals,
+        graph,
+        semantic: !!(index?.enabled && index.includeRaw),
+        indexError: !!index?.error,
+        media: rows.length,
+        active: count((r) => ['queued', 'running'].includes(r.state)),
+        paused: count((r) => r.state === 'paused'),
+        failed: count((r) => r.state === 'failed'),
+        ready: count((r) => r.level === 'repair'),
+        partial: count((r) => r.level === 'partial'),
+        sparse: count((r) => r.level === 'sparse'),
+        missing: sum('missing'),
+        ocr: sum('ocr'),
+        vision: sum('vision'),
+        total: sum('total'),
+        done: sum('done'),
+        items: filtered.slice(offset, offset + 20).map(({ path, ...r }) => r),
+        matches: filtered.length,
+        usage:
+          s.one(
+            'SELECT n FROM kb_media_usage WHERE l=? AND source=? AND day=?',
+            l,
+            source,
+            new Date().toISOString().slice(0, 10),
+          )?.n || 0,
+      }
+    }
+    if (op === 'media.save') {
+      check(current.version === i.version, '配置已改变，请刷新后再保存')
+      const checked = configSchema.safeParse(i.config)
+      check(checked.success, '请检查图片处理设置和每日额度')
+      const cfg = checked.data
+      if (cfg.vision !== 'off')
+        check(cfg.provider && cfg.model && i.allowImages === true, '请明确允许向指定视觉模型发送所选图片')
+      if (cfg.ocr) check(i.allowOCR === true, '请确认在本机识别无文字的页面')
+      return s.tx(() => {
+        s.run(
+          'INSERT OR REPLACE INTO kb_media_policy VALUES(?,?,?,?)',
+          l,
+          source,
+          current.version + 1,
+          JSON.stringify(cfg),
+        )
+        if (
+          this.running?.source === source &&
+          this.running.lib === l &&
+          s.one("SELECT 1 FROM kb_media_jobs WHERE token=? AND mode<>'audit'", this.running.id)
+        )
+          this.running.ctrl.abort()
+        s.run(
+          "DELETE FROM kb_media_jobs WHERE l=? AND source=? AND mode<>'audit' AND state<>'done'",
+          l,
+          source,
+        )
+        s.touch(l, 'media.save', source)
+        return { ok: true }
+      })
+    }
+    const rows = this.list(l, source, id)
+    if (doc) check(rows.length && i.revision === doc.revision, '资料已更新，请刷新后重试')
+    if (op === 'media.control') {
+      check(['pause', 'resume', 'retry', 'cancel'].includes(i.action), '无效操作')
+      let count = 0
+      s.tx(() => {
+        for (const row of rows) {
+          if (!row.token || row.state === 'done') continue
+          if (i.action === 'cancel') {
+            s.run('DELETE FROM kb_media_jobs WHERE token=?', row.token)
+          } else {
+            const pause = i.action === 'pause'
+            if (
+              pause
+                ? !['queued', 'running'].includes(row.state)
+                : row.state !== (i.action === 'retry' ? 'failed' : 'paused')
+            )
+              continue
+            s.run(
+              "UPDATE kb_media_jobs SET state=?,message='' WHERE token=?",
+              pause ? 'paused' : 'queued',
+              row.token,
+            )
+          }
+          if (this.running && this.running.id === row.token) this.running.ctrl.abort()
+          count++
+        }
+      })
+      this.wake()
+      return { count }
+    }
+    check(op === 'media.start', '未识别的处理操作')
+    const mode = required(i.mode)
+    check(['repair', 'ocr', 'vision', 'audit'].includes(mode), '处理方式无效')
+    check(mode === 'audit' || i.confirmed === true, '请先确认本次处理')
+    if (mode === 'vision') {
+      check(
+        i.version === current.version && current.config.vision !== 'off' && i.allowImages === true,
+        '请先核对授权的视觉模型和图片范围',
+      )
+    }
+    if (i.page != null) {
+      check(doc && Number.isSafeInteger(i.page) && i.page > 0 && i.page <= 5000, '请选择有效的文档页')
+      const q = this.quality(l, id, doc.revision)
+      if (q?.pageCount) check(i.page <= q.pageCount, '页码超出有效范围')
+      if (mode === 'vision' && current.config.vision === 'missing')
+        check(
+          (q && [...q.emptyPages, ...(q.sparsePages || [])].includes(i.page)) || isImage(formatOf(doc.path)),
+          '授权范围不包含该页，请先更改图片解析范围',
+        )
+    }
+    let count = 0
+    s.tx(() => {
+      for (const row of rows) {
+        if (row.restricted) {
+          if (doc) fail('PDF 限制复制，请使用有权提取的版本')
+          continue
+        }
+        if (mode === 'repair' && row.level !== 'repair') continue
+        if (
+          ['paused', 'running', 'queued'].includes(row.state) &&
+          (mode === 'audit' || row.mode !== 'audit')
+        ) {
+          if (doc) fail('已有任务在处理或已暂停，请先完成或取消该任务')
+          continue
+        }
+        const q = this.quality(l, row.id, row.revision)
+        if (
+          q?.pageCount &&
+          !(q.audit && mode === 'vision' && current.config.vision === 'figures') &&
+          ['ocr', 'vision'].includes(mode) &&
+          !this.plan(q, current.config, mode, i.page || 0, formatOf(row.path)).length
+        )
+          continue
+        if (this.queue(row, mode, i.page || 0)) count++
+      }
+    })
+    return { count, queued: !!count }
+  }
+}

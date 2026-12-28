@@ -173,11 +173,19 @@ export class Publisher {
     if (existing?.revision === revision || !item.text.trim()) return
     const old = s.one('SELECT hash FROM kb_pub_inputs WHERE libraryId=? AND doc=?', l, id)
     const digest = hash(item.text)
-    const warning = item.emptyPages?.length
-      ? '部分页没有提取到文字'
-      : item.ocrPages?.length
-        ? '含文字识别结果，请核对原件'
-        : ''
+    const warning =
+      item.quality &&
+      'visionPages' in item.quality &&
+      Array.isArray(item.quality.visionPages) &&
+      item.quality.visionPages.length
+        ? '含图片模型解析，需对照原图核实'
+        : item.quality?.level === 'sparse'
+          ? '仅提取少量正文，请核对原件'
+          : item.emptyPages?.length
+            ? '部分页没有提取到文字'
+            : item.ocrPages?.length
+              ? '含文字识别结果，请核对原件'
+              : ''
     s.run(
       'INSERT OR REPLACE INTO kb_pub_inputs VALUES(?,?,?,?,?,?)',
       l,

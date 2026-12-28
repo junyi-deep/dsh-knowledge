@@ -31,47 +31,112 @@ export function keywords(question: string) {
   return [...new Set(tokens)].sort((a, b) => b.length - a.length).slice(0, 8)
 }
 
-// Rank against the canonical revision. Vendor responses only suggest which part
-// to inspect. Neither a title hit nor a remote result can supply a quotation.
-export function bestPassage(v: { text: string; segments: Row[] }, q: string, hint?: string) {
+type Hint = { excerpt?: string; location?: string; rank: number; semantic: boolean }
+type Passage = {
+  segment?: number
+  locator: string
+  offset: number
+  quote: string
+  excerpt: string
+  score: number
+  hops?: number
+}
+
+// Use local, versioned text for every quotation. XERJ supplies a chunk hint
+// and the scoped graph supplies an evidence location. Rank both against the
+// same exact local text, including the end of very long individual pages.
+export function rankPassages(
+  v: { text: string; segments: Row[] },
+  q: string,
+  limit: number,
+  remote?: Hint,
+  edge?: Row,
+  localMatch = !remote && !edge,
+) {
   const query = q.toLowerCase().trim()
-  const terms = [...new Set([query, ...query.split(/\s+/).slice(0, 10), ...keywords(q)])]
+  const terms = [...new Set([query, ...query.split(/\s+/).slice(0, 10), ...keywords(q)])].filter(Boolean)
   const segments = v.segments.length ? v.segments : [{ text: v.text, location: '第 1 段' }]
-  let score = -1,
-    segment = 0,
-    offset = 0
+  const best: Passage[] = []
+  const chunk = remote?.excerpt?.trim()
+  let fallback: Passage | undefined
   for (const [index, part] of segments.entries()) {
-    const body = String(part.text).toLowerCase()
-    if (!body.trim()) continue
-    let weight = 0,
-      pos = -1
+    const text = String(part.text)
+    if (!text.trim()) continue
+    const body = text.toLowerCase()
+    const external =
+      chunk && (!remote?.location || remote.location === part.location) ? text.indexOf(chunk) : -1
+    const graph = edge?.segment === index && edge.quote ? text.indexOf(edge.quote) : -1
+    const anchors = new Set<number>()
+    if (external >= 0) anchors.add(external)
+    if (graph >= 0) anchors.add(graph)
     for (const term of terms) {
-      const j = body.indexOf(term)
-      if (j < 0) continue
-      weight += term === query ? 100 : Math.min(10, term.length)
-      if (pos < 0) pos = j
+      let at = body.indexOf(term)
+      for (let k = 0; at >= 0 && k < limit; k++) {
+        anchors.add(at)
+        at = body.indexOf(term, at + 480)
+      }
     }
-    if (hint && part.text.includes(hint)) {
-      weight += 1
-      if (pos < 0) pos = part.text.indexOf(hint)
-    }
-    if (weight > score) {
-      score = weight
-      segment = index
-      offset = Math.max(0, pos)
+    if (!anchors.size && !fallback) anchors.add(0)
+    let previousEnd = -1
+    for (const at of [...anchors].sort((a, b) => a - b)) {
+      if (at < previousEnd && at !== external && at !== graph && !body.startsWith(query, at)) continue
+      const hint = at === external ? chunk! : at === graph ? edge!.quote : ''
+      const width = Math.max(480, hint.length)
+      const lead = Math.min(125, width - hint.length)
+      let offset = Math.max(0, Math.min(at - lead, text.length - width))
+      if (offset && /[\uDC00-\uDFFF]/.test(text[offset])) offset--
+      let end = Math.min(offset + width, text.length)
+      if (end < text.length && /[\uDC00-\uDFFF]/.test(text[end])) end--
+      previousEnd = end
+      const sample = text.slice(offset, end)
+      const quote = sample.trim()
+      if (!quote) continue
+      offset += sample.length - sample.trimStart().length
+      const lower = quote.toLowerCase()
+      let lexical = 0
+      for (const term of terms) {
+        if (lower.includes(term)) lexical += term === query ? 100 : Math.min(10, term.length)
+      }
+      const includesPosition = (pos: number) => pos >= offset && pos < offset + quote.length
+      const hops = includesPosition(graph) ? edge?.hops : undefined
+      // A direct exact phrase dominates secondary signals. Shorter lexical
+      // matches can be reranked by reciprocal rank and graph proximity.
+      // A keyword-only index must not turn an unrelated chunk into evidence.
+      const score =
+        lexical +
+        (remote && includesPosition(external) && (remote.semantic || lexical > 0)
+          ? 20 / (1 + remote.rank / 8)
+          : 0) +
+        (hops === 1 ? 12 : hops === 2 ? 4 : 0)
+      const passage = {
+        score,
+        segment: v.segments.length ? index : undefined,
+        offset,
+        locator: publicLocator(part.location) || '第 ' + (index + 1) + ' 段',
+        quote,
+        excerpt: quote,
+        ...(hops ? { hops } : {}),
+      }
+      fallback ??= passage
+      if (!score || (best.length === limit && best[limit - 1].score >= score)) continue
+      const duplicate = best.findIndex(
+        (p) =>
+          p.quote === quote ||
+          (p.segment === passage.segment &&
+            p.offset < offset + quote.length &&
+            offset < p.offset + p.quote.length),
+      )
+      if (duplicate >= 0) {
+        if (best[duplicate].score >= score) continue
+        best.splice(duplicate, 1)
+      }
+      best.push(passage)
+      best.sort((a, b) => b.score - a.score)
+      if (best.length > limit) best.length = limit
     }
   }
-  const part = segments[segment]
-  const text = String(part.text)
-  const start = Math.max(0, offset - 125)
-  const quote = text.slice(start, start + 480).trim()
-  return {
-    score,
-    segment: v.segments.length ? segment : undefined,
-    locator: publicLocator(part.location) || '第 ' + (segment + 1) + ' 段',
-    quote,
-    excerpt: quote,
-  }
+  if (!best.length && fallback && localMatch) best.push(fallback)
+  return best
 }
 
 export function unsupported(question: string, quotes: string) {

@@ -90,6 +90,8 @@ export function recover(paths: Paths) {
    UPDATE sync_schedules SET enabled=0,nextAt=NULL;
    UPDATE sync_runs SET status='canceled' WHERE status IN ('queued','running');
    COMMIT;`)
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='kb_media_policy'").get())
+      db.exec('DELETE FROM kb_media_policy; DELETE FROM kb_media_jobs; DELETE FROM kb_media_steps;')
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='kb_pub_policy'").get())
       db.exec(
         "UPDATE kb_pub_policy SET enabled=0,version=version+1; UPDATE kb_pub_tasks SET state='canceled' WHERE state IN ('queued','running','paused');",

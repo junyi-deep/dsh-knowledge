@@ -42,9 +42,21 @@ export function sourceFiles(db: SyncStore, l: string, x: Row) {
     : undefined
   const items = rows.map(({ path, ...row }) => {
     const record = meta?.get(l, row.id, row.revision)
-    const { emptyPages, ocrPages } = record ? JSON.parse(String(record.meta)) : {}
+    const {
+      emptyPages,
+      ocrPages,
+      level,
+      pageCount,
+      textPages,
+      repairedChars,
+      recoverable,
+      visionPages,
+      restricted,
+    } = record ? JSON.parse(String(record.meta)) : {}
     const ocr =
       formatOf(path || '') === 'pdf' &&
+      !restricted &&
+      !recoverable &&
       !ocrPages?.length &&
       ((row.status === 'error' && !/加密|损坏|超[过限]|文件为空/.test(row.error)) ||
         (row.status === 'available' && !!emptyPages?.length))
@@ -53,6 +65,13 @@ export function sourceFiles(db: SyncStore, l: string, x: Row) {
       error: explainOldWordError(row.error),
       canOpen: canOpen({ ...row, path }),
       ocr,
+      level,
+      pageCount,
+      textPages,
+      repairedChars,
+      recoverable,
+      visionPages: visionPages?.length,
+      restricted,
       emptyPages: emptyPages?.length,
       ocrPages: ocrPages?.length,
     }
@@ -159,7 +178,13 @@ export async function systemOpen(file: string, signal: AbortSignal) {
 }
 // The UI sends only a library, source and stable document ID. Never launch a
 // client-provided path, a directory, a link or a source script.
-async function checkedDocument(db: SyncStore, env: Environment, l: string, x: Row, signal: AbortSignal) {
+export async function checkedDocument(
+  db: SyncStore,
+  env: Environment,
+  l: string,
+  x: Row,
+  signal: AbortSignal,
+) {
   const source = db.source(l, x.id)
   const doc = db.one('SELECT * FROM sync_docs WHERE sourceId=? AND id=?', source.id, x.docId)
   if (!doc || !canOpen(doc)) throw new SyncFailure('文件已失联或移除，请重新同步')

@@ -289,6 +289,8 @@ export async function prepare(
       } catch (error) {
         signal.throwIfAborted()
         item.status = mapping.status = 'error'
+        if (error instanceof SyncFailure && 'quality' in error)
+          item.quality = error.quality as Item['quality']
         item.error = error instanceof SyncFailure ? error.message : '无法提取正文，请检查加密、格式或文本编码'
         diff.counts['提取失败'] = (diff.counts['提取失败'] || 0) + 1
         if (details[i]) details[i].reason = item.error

@@ -29,6 +29,7 @@ const sheet = postcss.parse(
       'src/client/grants.css',
       'src/client/publish.css',
       'src/client/reading.css',
+      'src/client/processing.css',
       'src/client/relations.css',
     ]
       .filter(existsSync)

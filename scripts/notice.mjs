@@ -87,8 +87,6 @@ for (const [scope, artifact, options] of [
 for (const name of Object.keys(manifest.dependencies)) addPackage(join('node_modules', name), '运行依赖')
 for (const name of Object.keys(manifest.peerDependencies)) addPackage(join('node_modules', name), '宿主提供')
 
-const unpdfNote = read('node_modules/unpdf/README.md').match(/built from PDF\.js v([0-9.]+\d)/)?.[1]
-assert(unpdfNote, '请核查 unpdf 引用的 PDF.js 版本及许可')
 const entries = [...records.values()].sort((a, b) => compare(a.name, b.name))
 const bodies = [...new Set(entries.map((e) => e.body))]
 const ref = (body) => '[' + String(bodies.indexOf(body) + 1).padStart(2, '0') + ']'
@@ -101,7 +99,6 @@ const header = [
   '',
   '插件指 lib/client.js，原型指 prototype/index.html。二者均使用经适配的 yi-ui 样式和',
   'shadcn/ui 组件。Lucide 许可原文同时列出源自 Feather 的图标及其 MIT 许可。',
-  'unpdf 自带 Mozilla PDF.js ' + unpdfNote + ' 的定制构建，PDF.js 采用 Apache-2.0。',
   'https://github.com/mozilla/pdf.js/blob/master/LICENSE',
   '本项目不分发 XERJ 可执行文件、向量模型或 DSH 应用。',
   '',

@@ -101,13 +101,39 @@ function relation(quote: string) {
 
 const getParts = (v: { text: string; segments: Row[] }) =>
   v.segments.length ? v.segments : [{ text: v.text, location: '第 1 段' }]
-export function extractConcepts(l: string, v: { text: string; segments: Row[] }, model?: unknown) {
+// Bound single quotations, including code and OCR paragraphs with no newline.
+// Overlap preserves mentions which straddle a quotation boundary. A window cut
+// in the middle of a sentence is never treated as a new factual assertion.
+function* quotes(text: string) {
+  for (const match of text.matchAll(/[^。！？!?；;\r\n]+[。！？!?；;]?/gu)) {
+    for (const sentence of match[0].split(/(?<=\.)\s+(?=[A-Z])/u)) {
+      const body = sentence.trim()
+      if (!body) continue
+      if (body.length <= 500) {
+        yield { quote: body, whole: true }
+        continue
+      }
+      for (let offset = 0; offset < body.length;) {
+        let end = Math.min(body.length, offset + 480)
+        if (end < body.length && /[\uD800-\uDBFF]/u.test(body[end - 1])) end--
+        yield { quote: body.slice(offset, end), whole: false }
+        if (end === body.length) break
+        offset = end - 96
+        if (/[\uDC00-\uDFFF]/u.test(body[offset])) offset++
+      }
+    }
+  }
+}
+
+export function extractConcepts(
+  l: string,
+  v: { text: string; segments: Row[] },
+  model?: unknown,
+  modelOnly = false,
+) {
   const segments = getParts(v)
   const facts = new Map<string, Fact>()
-  let rejected = 0,
-    truncated = false,
-    mentions = 0,
-    relations = 0
+  let rejected = 0
   function put(
     from: string,
     type: string,
@@ -126,53 +152,22 @@ export function extractConcepts(l: string, v: { text: string; segments: Row[] },
     const b = kb && hash(JSON.stringify([l, kb])).slice(0, 32)
     const id = hash(JSON.stringify([a, type, b]))
     if (facts.has(id)) return true
-    if (method === 'local' && (type ? relations >= 120 : mentions >= 80)) {
-      truncated = true
-      return false
-    }
     const key = type.replace(/^不/u, '')
     const family = type ? hash(JSON.stringify([a, key, single.has(key) ? '' : b])) : ''
     const locator = String(segments[segment].location || '第 ' + (segment + 1) + ' 段').slice(0, 256)
     facts.set(id, { id, family, a, b, fromName, toName, type, segment, locator, quote, method })
-    if (type) relations++
-    else mentions++
     return true
   }
-  // Respect document boundaries. Use the original segment index even if a PDF
-  // has skipped pages. Limit work per version independently of model limits.
-  let budget = 220000,
-    statements = 0
-  scan: for (let n = 0; n < segments.length; n++) {
-    const text = String(segments[n].text || '')
-    if (budget <= 0 || n >= 6000) {
-      truncated = true
-      break
-    }
-    const input = text.slice(0, budget)
-    if (input.length < text.length) truncated = true
-    budget -= input.length
-    for (const match of input.matchAll(/[^。！？!?；;\r\n]+[。！？!?；;]?/gu)) {
-      if (++statements > 4000 || (mentions >= 80 && relations >= 120)) {
-        truncated = true
-        break scan
-      }
-      const line = match[0].trim()
-      if (!line || line.length > 1800) {
-        if (line) truncated = true
-        continue
-      }
-      for (const sentence of line.split(/(?<=\.)\s+(?=[A-Z])/u)) {
-        const quote = sentence.trim()
-        if (!quote || quote.length > 500) continue
-        const r = relation(quote)
+  if (!modelOnly) {
+    for (const [n, part] of segments.entries()) {
+      for (const { quote, whole } of quotes(String(part.text || ''))) {
+        const r = whole && relation(quote)
         if (r && put(r[0], r[1], r[2], n, quote, 'local')) continue
-        if (mentions >= 80) continue
-        if (/^#{1,6}\s+/.test(quote)) put(quote, '', '', n, quote, 'local')
+        if (whole && /^#{1,6}\s+/.test(quote)) put(quote, '', '', n, quote, 'local')
         for (const token of quote.matchAll(
           /[《「“【\x60]([^》」”】\x60\r\n]{2,44})[》」”】\x60]|\b([A-Z][A-Z0-9_-]{1,20}|[A-Z][a-z]{2,15}[A-Z][A-Za-z0-9_-]{0,17}|Redis|Docker|Python|Java|Kafka|Kubernetes|Linux|Nginx|Rust|Git)\b|(?:\bC\+\+)|([\p{Script=Han}]{1,8}(?:系统|服务|集群|平台|数据库|协议|算法|模型|框架|引擎|接口|模块|组件|项目))/gu,
         )) {
           put(token[1] || token[2] || token[3] || token[0], '', '', n, quote, 'local')
-          if (mentions >= 80) break
         }
       }
     }
@@ -183,12 +178,9 @@ export function extractConcepts(l: string, v: { text: string; segments: Row[] },
     for (const kind of ['relations', 'concepts'] as const) {
       const list = (model as Row)[kind]
       if (!Array.isArray(list)) continue
-      const max = kind === 'relations' ? 64 : 32
-      if (list.length > max) {
-        rejected += list.length - max
-        truncated = true
-      }
-      for (const value of list.slice(0, max)) {
+      // The response schema limits each model request. Consume every verified
+      // suggestion when many page responses have been combined.
+      for (const value of list) {
         if (!value || typeof value !== 'object') {
           rejected++
           continue
@@ -249,5 +241,5 @@ export function extractConcepts(l: string, v: { text: string; segments: Row[] },
     [...facts.values()].filter((f) => f.b).map((f) => JSON.stringify([f.segment, f.quote])),
   )
   const claims = [...facts.values()].filter((f) => f.b || !linked.has(JSON.stringify([f.segment, f.quote])))
-  return { facts: claims, rejected, truncated }
+  return { facts: claims, rejected }
 }

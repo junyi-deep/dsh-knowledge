@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react'
 import { Btn, Input, Menu } from '../ui'
+import {Processing} from './Processing'
 import PublishCenter from './PublishCenter'
 import { initialFiles, SkipReasons, SyncFiles, SyncStatus, type FileView } from './SyncFiles'
 
@@ -754,6 +755,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
   const [error, report] = useState('')
   const [pending, updates] = useState(0)
   const [detail, inspect] = useState<Target>()
+  const [processing,setProcessing]=useState<string>()
   const [publishing, setPublishing] = useState<string>()
   const [form, edit] = useState<Target>()
   const [selected, select] = useState<string[]>([])
@@ -1102,7 +1104,7 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
       key={item + context.id}
       title={heading}
       close={dismiss}
-      hidden={!!(prompt || form || bulk || publishing)}
+      hidden={!!(prompt || form || bulk || publishing || processing)}
       actions={
         <>
           <Btn
@@ -1185,6 +1187,9 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
             <div className="sync-cta">
               <Btn tip="查看该来源的原始资料" onClick={() => onFiles(context.id)}>
                 <Files /> 原始资料
+              </Btn>
+              <Btn tip="查看提取质量、处理图片和补建图谱" onClick={()=>setProcessing(context.id)}>
+                <FileCode2/> 提取与图片
               </Btn>
               <Btn tip="设置此来源的发布策略" onClick={() => setPublishing(context.id)}>
                 <Pencil /> 发布策略
@@ -1717,6 +1722,9 @@ function Manager({ libraryId, libraryName, call: remote, pickDirectory, notify, 
         </div>
       </div>
       {panel}
+      {processing&&<Subpage title={'提取与图片 · '+heading} className="sync-detail" close={()=>{setProcessing(undefined);load();if(context)void open('source',context,false,true)}}>
+        <div className="sync-body scroll"><Processing call={call} sourceId={processing} onOpen={onOpen}/></div>
+      </Subpage>}
       {publishing && (
         <PublishCenter libraryId={libraryId} call={call} notify={notify} open={onOpen}
           sourceId={publishing} close={() => setPublishing(undefined)} />

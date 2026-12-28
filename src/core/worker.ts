@@ -1,3 +1,4 @@
+import { Processing } from './processing.ts'
 import { KnowledgeMap } from './knowledge-map.ts'
 import { grantCall, initGrants, sessionPreflight } from './grants.ts'
 import { importCall, closeUploads, sweepUploads } from './imports.ts'
@@ -65,20 +66,46 @@ function open() {
   })
   initGrants(s)
   const publisher = new Publisher(catalog, (prompt) => request('model', prompt))
+  const processing = new Processing(catalog, sync, (value, signal) => {
+    const id = uid()
+    return new Promise((ok, fail) => {
+      const abort = () => {
+        pending.delete(id)
+        port.postMessage({ kind: 'abortVision', id })
+        fail(new Error('图片处理已取消'))
+      }
+      if (signal.aborted) return abort()
+      const clean = () => signal.removeEventListener('abort', abort)
+      pending.set(id, {
+        ok: (v) => {
+          clean()
+          ok(v)
+        },
+        fail: (e) => {
+          clean()
+          fail(e)
+        },
+      })
+      signal.addEventListener('abort', abort, { once: true })
+      port.postMessage({ kind: 'vision', value, id })
+    })
+  })
   const clients = connections(catalog, dir)
   const init = clients.start().then(() => {
     storage.finish()
     sync.start()
     engine.start()
     publisher.start()
+    processing.start()
     map.wake()
   })
-  return { s, db, catalog, sync, clients, engine, init }
+  return { s, db, catalog, sync, clients, engine, processing, init }
 }
-let { s, db, catalog, sync, clients, engine, init } = open()
+let { s, db, catalog, sync, clients, engine, processing, init } = open()
 async function stop() {
   catalog.publisher?.close()
   catalog.map?.stop()
+  await processing.stop()
   closeUploads()
   await Promise.all([sync.close(), engine.close(), clients.close()])
   s.close()
@@ -86,7 +113,7 @@ async function stop() {
 let moving: Promise<{ ok: boolean; warning?: string }> | undefined
 async function migrate(i: Row, signal: AbortSignal) {
   check(
-    !sync.busy() && !catalog.publisher?.busy() && requests.size === 1,
+    !sync.busy() && !processing.busy() && !catalog.publisher?.busy() && requests.size === 1,
     '有任务正在运行，请等待结束后再迁移',
   )
   const plan = storage.prepare(s, i)
@@ -97,7 +124,7 @@ async function migrate(i: Row, signal: AbortSignal) {
     signal.throwIfAborted()
     storage.move(plan)
   } finally {
-    ;({ s, db, catalog, sync, clients, engine, init } = open())
+    ;({ s, db, catalog, sync, clients, engine, processing, init } = open())
     await init
   }
   return { ok: true, warning: storage.warning || undefined }
@@ -240,7 +267,13 @@ function change(op: string, i: Row) {
     for (const h of hits) {
       const p = s.row(l, h.id)
       if (p.kind === 'doc')
-        refs.push({ doc: p.id, sourceRev: p.revision, quote: h.quote, locator: h.locator })
+        refs.push({
+          doc: p.id,
+          sourceRev: p.revision,
+          quote: h.quote,
+          locator: h.locator,
+          segment: h.segment,
+        })
       else if (!links.some((r) => r.target === p.id))
         links.push({ target: p.id, type: '参考', evidence: h.quote.slice(0, 600) })
     }
@@ -308,6 +341,35 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   const l = i.libraryId
   if (op === 'library.sequence') return { seq: s.lib(required(l)).seq }
   if (!['library.create', 'library.list', 'grant.check'].includes(op)) s.lib(required(l))
+  if (op.startsWith('media.')) return processing.call(op, i, signal)
+  if (op === 'source.ocr' || (op === 'import.retry' && i.ocr === true)) {
+    const doc = s.row(l, op === 'source.ocr' ? i.docId : i.id)
+    const q = JSON.parse(
+      s.one('SELECT meta FROM kb_extract WHERE libraryId=? AND id=? AND revision=?', l, doc.id, doc.revision)
+        ?.meta || '{}',
+    )
+    if (
+      !q.pageCount ||
+      q.emptyPages?.length > 32 ||
+      q.ocrPages?.length ||
+      q.visionPages?.length ||
+      q.sparsePages?.length ||
+      !doc.path.toLowerCase().endsWith('.pdf')
+    ) {
+      return processing.call(
+        'media.start',
+        {
+          libraryId: l,
+          sourceId: op === 'source.ocr' ? i.id : 'manual',
+          docId: doc.id,
+          mode: 'ocr',
+          revision: op === 'source.ocr' ? i.revision : doc.revision,
+          confirmed: i.confirmed,
+        },
+        signal,
+      )
+    }
+  }
   if (/^(source|schedule|run)\./.test(op)) return sync.call(op, i, signal)
   if (op.startsWith('index.')) return engine.call(op, i, signal)
   if (op.startsWith('import.')) return importCall(catalog, op, i, signal)

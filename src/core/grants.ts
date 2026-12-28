@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { Catalog } from './catalog.ts'
 import { retrievalTerms } from './retrieval.ts'
+import { positionRequested, readWindow } from './document-read.ts'
 import { type Actor, type Row, type Store, fail, guard, required, uid } from './store.ts'
 
 // Additional access is opt-in. Existing grants have no row here. Parent keys
@@ -23,7 +24,7 @@ export function initGrants(s: Store) {
   `)
 }
 const ids = z.array(z.string().min(1).max(512)).max(100).default([])
-const scope = z.strictObject({ docIds: ids, sourceIds: ids })
+const scope = z.strictObject({ docIds: ids, sourceIds: ids, deep: z.boolean().optional() })
 type Scope = z.infer<typeof scope>
 export function rawScope(s: Store, l: string, input: unknown) {
   if (input == null) return undefined
@@ -128,7 +129,11 @@ export function visibility(s: Store, g: Row) {
   return readable ? 'ready' : 'empty'
 }
 export function publicLocator(value: unknown) {
-  return typeof value === 'string' && /^第\s*\d+(?:\s*[-–—]\s*\d+)?\s*(?:页|段|行|节)$/.test(value.trim())
+  return typeof value === 'string' &&
+    value.length <= 80 &&
+    /^(?:第 *\d+(?: *[-–—] *\d+)? *(?:页|段|行|节)|图片 *\d+)(?: *· *(?:视觉解析|文字识别|模型转写))?(?: *· *待核对)?$/.test(
+      value.trim(),
+    )
     ? value.trim()
     : undefined
 }
@@ -142,7 +147,7 @@ export function publicUrl(value: unknown) {
 }
 
 // A reference is an opaque ticket to the excerpt already returned in this
-// session, never a document reader. Keep only recent citations in memory.
+// session. Expanding a ticket additionally requires an explicit deep grant.
 type Ticket = {
   actor: string
   libraryId: string
@@ -152,6 +157,7 @@ type Ticket = {
   quote: string
   locator?: string
   segment?: number
+  offset?: number
   kind: string
   local?: boolean
   turn?: string
@@ -174,6 +180,7 @@ function remember(s: Store, actor: Actor, g: Row, r: Row, kind: string, quote: s
     quote,
     locator: publicLocator(r.locator),
     segment: r.segment,
+    offset: r.offset,
     kind,
     local,
     turn: 'sessionId' in actor ? turns.get(s)?.get(actor.sessionId)?.id : undefined,
@@ -201,6 +208,9 @@ export function agentHit(s: Store, actor: Actor, g: Row, r: Row, kind: string) {
       revision: item.revision,
       name: item.title,
       locator,
+      segment: r.segment,
+      offset: r.offset,
+      deepRead: g.raw?.deep === true,
       quote,
       excerpt: quote,
     }
@@ -226,10 +236,61 @@ function resolveTicket(s: Store, actor: Actor, g: Row, ticket: string) {
   const row = eligible(s, g, t.id, t.revision)
   if (row && row.kind === t.kind) return { ...t, title: row.title }
 }
-export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string) {
+export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string, input: Row) {
   const hit = resolveTicket(s, actor, g, ticket)
   if (!hit || hit.local || hit.kind !== 'doc') return
   const { id, libraryId, title, revision, quote, locator } = hit
+  if (positionRequested(input)) {
+    if (g.raw?.deep !== true)
+      fail('此授权仅允许读取已命中片段。连续阅读须由用户在原文范围中单独开启。', 'READ_SCOPE')
+    const { chunks, ...navigation } = readWindow(
+      s,
+      ticket,
+      s.version(libraryId, id, revision),
+      hit.segment ?? 0,
+      input,
+    )
+    const records = recent.get(s)!
+    // A long sequential read can add many citations. Keep the anchor live
+    // without changing the turn in which the initial search occurred.
+    const anchor = records.get(ticket)!
+    records.delete(ticket)
+    records.set(ticket, anchor)
+    const sources = chunks.map((c) => ({
+      doc: id,
+      title,
+      locator: publicLocator(c.location) || '第 ' + ((c.segment ?? 0) + 1) + ' 段',
+      sourceRev: revision,
+      quote: c.quote,
+      segment: c.segment,
+      offset: c.offset,
+      stale: false,
+    }))
+    let text = ''
+    for (const [index, r] of sources.entries()) {
+      if (index && r.segment !== sources[index - 1].segment) text += '\n'
+      text += r.quote
+    }
+    if ('sessionId' in actor)
+      for (const r of [...sources].reverse())
+        if (r.quote.trim()) remember(s, actor, g, { ...r, id, revision }, 'doc', r.quote)
+    return {
+      page: {
+        kind: 'doc',
+        id: ticket,
+        docId: id,
+        libraryId,
+        name: title,
+        revision,
+        text,
+        tags: [],
+        category: '',
+      },
+      sources,
+      ...navigation,
+      needsReview: false,
+    }
+  }
   return {
     page: {
       kind: 'doc',
@@ -242,7 +303,18 @@ export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string) {
       tags: [],
       category: '',
     },
-    sources: [{ doc: id, title, locator, sourceRev: revision, quote, stale: false }],
+    sources: [
+      {
+        doc: id,
+        title,
+        locator,
+        segment: hit.segment,
+        offset: hit.offset,
+        sourceRev: revision,
+        quote,
+        stale: false,
+      },
+    ],
     needsReview: false,
   }
 }
@@ -410,7 +482,10 @@ export function grantCall(s: Store, op: string, i: Row) {
       if (
         !grant ||
         grant.visibility !== 'ready' ||
-        list.some((r) => r.libraryId === t.libraryId && r.id === t.id && r.quote === t.quote)
+        list.some(
+          (r) =>
+            r.libraryId === t.libraryId && r.id === t.id && r.segment === t.segment && r.quote === t.quote,
+        )
       )
         continue
       const hit = resolveTicket(s, actor, grant, ticket)
@@ -420,6 +495,7 @@ export function grantCall(s: Store, op: string, i: Row) {
           ticket,
           title: hit.title,
           locator: hit.locator,
+          segment: hit.segment,
           quote: hit.quote,
           libraryId: hit.libraryId,
         })
@@ -433,9 +509,13 @@ export function grantCall(s: Store, op: string, i: Row) {
     if (!hit) fail('引用已变化或授权已失效，请重新检索')
     const v = s.version(l, hit.id, hit.revision)
     const text = (v.segments?.[hit.segment ?? -1]?.text || v.text) as string
-    const start = text.indexOf(hit.quote)
+    const start =
+      hit.offset != null && text.startsWith(hit.quote, hit.offset) ? hit.offset : text.indexOf(hit.quote)
     if (start < 0) fail('未找到对应原句，请重新检索')
     return {
+      id: hit.id,
+      revision: hit.revision,
+      segment: hit.segment,
       title: hit.title,
       locator: hit.locator,
       quote: hit.quote,

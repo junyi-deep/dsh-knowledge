@@ -1,7 +1,9 @@
 import { Worker } from 'node:worker_threads'
 import { randomUUID } from 'node:crypto'
 import type { Actor, Row } from './store.ts'
+export type VisionInput = { provider: string; model: string; data: string }
 type Environment = {
+  askVision?: (input: VisionInput, signal: AbortSignal) => Promise<string>
   dir: string
   profile: string
   resolveCredential: (name: string) => Promise<string | undefined>
@@ -16,6 +18,7 @@ export async function createKnowledge(env: Environment) {
     string,
     { ok: (value: any) => void; fail: (err: Error) => void; signal?: AbortSignal }
   >()
+  const visionCalls = new Map<string, AbortController>()
   const lifetime = new AbortController()
   let stopped = false
   const stop = (err: Error) => {
@@ -28,6 +31,29 @@ export async function createKnowledge(env: Environment) {
   worker.on('exit', () => stop(new Error('知识库工作线程已停止')))
   worker.on('message', async (message) => {
     const { id, kind, value, error, code } = message
+    if (kind === 'abortVision') {
+      visionCalls.get(id)?.abort()
+      return
+    }
+    if (kind === 'vision') {
+      const ctrl = new AbortController()
+      visionCalls.set(id, ctrl)
+      try {
+        if (!env.askVision) throw Error()
+        const text = await env.askVision(value, AbortSignal.any([ctrl.signal, lifetime.signal]))
+        if (!stopped) worker.postMessage({ kind: 'answer', id, value: text })
+      } catch {
+        if (!stopped)
+          worker.postMessage({
+            kind: 'answer',
+            id,
+            error: '图片解析失败，请检查所选模型的图片输入能力、凭据和网络',
+          })
+      } finally {
+        visionCalls.delete(id)
+      }
+      return
+    }
     if (kind === 'credential' || kind === 'model') {
       try {
         const signal = pending.get(message.parent)?.signal

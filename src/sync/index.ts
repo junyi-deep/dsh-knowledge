@@ -9,7 +9,14 @@ import { checkedLocal, scan, skipReasons } from './files.ts'
 import { checkGit, pullGit, pullWiki, wikiProof } from './remote.ts'
 import { timing, upcoming } from './time.ts'
 import { storage } from './storage.ts'
-import { sourceFiles, runFiles, openDocument, inspectLocal, recognizeDocument } from './details.ts'
+import {
+  sourceFiles,
+  runFiles,
+  openDocument,
+  inspectLocal,
+  recognizeDocument,
+  checkedDocument,
+} from './details.ts'
 import { ocrStatus } from './ocr.ts'
 import { wordStatus } from './word.ts'
 import type { Mapping } from './collect.ts'
@@ -496,6 +503,8 @@ export function createSync(env: Environment) {
   }
   return {
     call,
+    checkedFile: (l: string, x: Row, signal: AbortSignal) => checkedDocument(db, env, l, x, signal),
+    bump: (l: string) => db.bump(l),
     busy: () => requests.size > 0 || runner.busy(),
     start: () => {
       if (!closed) runner.start()

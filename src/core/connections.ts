@@ -32,6 +32,11 @@ const errors = new Set([
   'STALE',
   'STORAGE',
   'NOT_FOUND',
+  'READ_CHAPTER',
+  'READ_POSITION',
+  'READ_CURSOR',
+  'READ_SCOPE',
+  'INPUT',
 ])
 
 export function connections(c: Catalog, home = c.s.dir) {

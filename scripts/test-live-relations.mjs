@@ -114,6 +114,8 @@ async function verify() {
   }, 'local indexing')
   assert.equal((await call('library.info', { libraryId })).pages, 0)
   assert.equal(data.conflicts, 2)
+  assert.equal(data.progress.percent, 100)
+  assert.equal((await call('concept.progress', { libraryId, sourceId: 'manual' })).documents, 3)
   await click('知识库')
   await button('查看知识图谱').waitFor()
   if (!(await page.locator('.k-switch').innerText()).includes(name)) {
@@ -174,6 +176,7 @@ async function verify() {
   await click('查看文档关系')
   await button('查看节点 支付规范').click()
   await button('打开资料 支付规范').waitFor()
+  await page.locator('.kr-coverage').filter({ hasText: '已分析全部可读正文' }).waitFor()
   const similar = page.locator('[data-relation^="similar:"]').first()
   await similar.focus()
   await page.keyboard.press('Enter')

@@ -1,3 +1,4 @@
+import { waitingForImage } from './upload'
 import { useState, useCallback, useEffect, useRef, useMemo, type ReactNode } from 'react'
 import {
   ArrowUp,
@@ -1047,7 +1048,7 @@ function Workspace(
                         {draft ? (
                           <Inbox />
                         ) : r.kind === 'doc' ? (
-                          status[r.status] ? (
+                          status[r.status] && !waitingForImage(r) ? (
                             <Inbox className="k-danger" />
                           ) : (
                             <Files />
@@ -1060,14 +1061,18 @@ function Workspace(
                           <span className="k-truncate">
                             {r.kind === 'doc' ? (
                               r.error ? (
-                                <span className="k-danger">{r.error}</span>
+                                <span className={waitingForImage(r) ? 'k-hint' : 'k-danger'}>{r.error}</span>
                               ) : (
                                 (r.source || '手动添加') +
                                 ' · ' +
                                 (r.indexing
                                   ? '正在建立索引'
                                   : r.status === 'available'
-                                    ? '可提问'
+                                    ? r.quality === 'partial'
+                                      ? '部分收录'
+                                      : r.quality === 'sparse'
+                                        ? '正文覆盖率过低'
+                                        : '可提问'
                                     : '原文不可用') +
                                 ' · ' +
                                 r.citations +
@@ -1079,7 +1084,11 @@ function Workspace(
                           </span>
                         </span>
                         {!!r.review && <span className="k-danger">待核对</span>}
-                        {status[r.status] && <span className="k-danger">{status[r.status]}</span>}
+                        {waitingForImage(r) ? (
+                          <span className="k-hint">待识别</span>
+                        ) : (
+                          status[r.status] && <span className="k-danger">{status[r.status]}</span>
+                        )}
                         {!!r.star && <Star fill="currentColor" />}
                         <span className="k-hint k-truncate k-tags">
                           {r.tags
@@ -1254,9 +1263,11 @@ function Workspace(
             notify(
               r.duplicate
                 ? '已收录，打开已有资料'
-                : r.status === 'error'
-                  ? '已保留原件，请检查提取失败原因'
-                  : '已加入本库',
+                : waitingForImage(r)
+                  ? '图片已保存，可在「提取与图片」识别或解析'
+                  : r.status === 'error'
+                    ? '已保留原件，请检查提取失败原因'
+                    : '已加入本库',
             )
           }}
           paste={() => modal('edit', { manual: true, folderId: rule.folderId, folder: rule.folderName })}
@@ -1444,7 +1455,7 @@ function Lookup({
       <div ref={list} className="k-list scroll k-hits">
         {value?.items.map((p: Row) => (
           <Btn
-            key={p.id}
+            key={[p.id, p.segment, p.offset].join(':')}
             className="k-result"
             tip={'查看 ' + p.name}
             onClick={() => {

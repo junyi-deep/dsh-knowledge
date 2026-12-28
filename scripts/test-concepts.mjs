@@ -15,6 +15,8 @@ try {
     stdin: {
       contents: `
       export * from './src/core/concepts.ts'
+      export * from './src/core/concept-index.ts'
+      export { KnowledgeMap } from './src/core/knowledge-map.ts'
       export { Store } from './src/core/store.ts'
       export { loadPaths } from './src/core/paths.ts'
       export { SyncStore } from './src/sync/store.ts'
@@ -30,6 +32,11 @@ try {
   const {
     Store,
     SyncStore,
+    KnowledgeMap,
+    advanceConcepts,
+    conceptInput,
+    conceptProgress,
+    pauseConcepts,
     loadPaths,
     initConcepts,
     indexConcepts,
@@ -208,12 +215,113 @@ try {
   s.run('INSERT INTO kb_concept_failures VALUES(?,?,?,?)', l, 'z', 'v1', '不可用')
   assert(!pendingConcepts(s, l).some((r) => r.id === 'z'))
   index('z')
-  put('large', '部署服务依赖队列。'.repeat(30000))
-  assert(index('large').truncated)
+  put('image', '图像网关依赖三层交换机。\n图像网关依赖可疑来源。')
+  const segments = [
+    { text: '图像网关依赖三层交换机。', location: '图片 1 · 视觉解析' },
+    { text: '图像网关依赖可疑来源。', location: '图片 1 · 待核对' },
+  ]
+  s.run('UPDATE kb_versions SET segments=? WHERE id=?', JSON.stringify(segments), 'image')
+  const visual = index('image', {
+    relations: [{ from: '图像网关', type: '依赖', to: '可疑来源', quote: segments[1].text, segment: 1 }],
+  })
+  assert.equal(visual.rejected, 1)
+  assert.equal(hits('图像网关')[0].locator, '图片 1 · 视觉解析')
+  assert.equal(hits('可疑来源').length, 0)
+  assert.equal(graph({ docId: 'image' }).edges.length, 1)
+  const carried = Array.from({ length: 240 }, (_, n) => 'Gateway' + n + ' uses Store' + n + '.')
+  const long = [
+    ...carried,
+    ...Array.from({ length: 160 }, (_, n) => '《实体代号' + n + '》'),
+    '《超过上限的概念》',
+    '部署服务依赖队列。'.repeat(30000),
+    ...Array.from({ length: 6500 }, (_, n) => '第 ' + n + ' 页'),
+    '不换行'.repeat(1364) + '《连续长行的概念》' + '无'.repeat(3700) + '。最末段使用稽核系统。',
+    '无'.repeat(4096) + '半句依赖虚构对象。完整句依赖真实对象。',
+    '尾章依赖最后一站。',
+  ].join('\n')
+  put('large', long)
+  const progress = (docId = 'large') => conceptProgress(s, l, { docId })
+  const firstInput = conceptInput(s, l, 'large', 'v1')
+  const step = () => advanceConcepts(s, firstInput, 0)
+  assert(!step().done)
+  assert.equal(progress().pending, 1)
+  assert.equal(progress().active.locator, '第 1 页')
+  const resumeFrom = progress().active.processed
+  assert(resumeFrom > 0)
+  const pause = (paused) => pauseConcepts(s, l, { sourceId: 'manual', paused })
+  pause(true)
+  assert(step().paused)
+  assert(!pendingConcepts(s, l).some((r) => r.id === 'large'))
+  assert.equal(progress().pausedCount, 1)
+  assert.equal(progress().pending, 0)
+  s.close()
+  s = open()
+  assert(conceptProgress(s, l, { sourceId: 'manual' }).paused)
+  assert.throws(() => pauseConcepts(s, other, { sourceId: 's1', paused: true }), /知识源不存在/)
+  pause(false)
+  assert.equal(progress().active.processed, resumeFrom)
+  const indexed = index('large')
+  assert.equal(indexed.truncated, false)
+  assert.equal(indexed.pending, false)
+  assert(indexed.edges > 240)
+  assert.equal(progress().percent, 100)
+  assert.equal(graph({ docId: 'large' }).files[0].locator, '第 ' + long.split('\n').length + ' 页')
+  assert.equal(graph({ query: '虚构对象', docId: 'large' }).nodes.length, 0)
+  for (const query of ['超过上限的概念', '连续长行的概念', '最末段', '真实对象', '最后一站', 'Store239']) {
+    assert(graph({ query, docId: 'large' }).nodes.length > 0, query)
+    assert(
+      hits(query, { docIds: ['large'] }).some((h) => h.id === 'large'),
+      query,
+    )
+    assert.equal(hits(query, { docIds: ['a'] }).length, 0, query)
+  }
+  assert(graph({ docId: 'large', limit: 5 }).truncated)
+  assert.equal(graph({ docId: 'large', limit: 5 }).clipped, 0)
+  console.log('断点恢复、按来源暂停、完整扫描长行和超过 6000 页的原文、尾部关系和隔离验证通过')
+  put('shift', '旧句使用旧数据。\n保留服务依赖稳定服务。\n归档系统。')
+  index('shift')
+  put('shift', '新句使用新数据。\n增加一页。\n保留服务依赖稳定服务。\n归档系统。', { rev: 'v2' })
+  assert(!graph({ docId: 'shift' }).edges.length)
+  index('shift', undefined, 'v2')
+  const moved = graph({ docId: 'shift' })
+  assert.equal(moved.files[0].reused, 2)
+  assert.equal(moved.files[0].pieces, 4)
+  assert.equal(moved.edges.find((e) => e.toName === '稳定服务').evidence[0].locator, '第 3 页')
+  assert.equal(graph({ query: '旧数据' }).nodes.length, 0)
+  // v0.6.0 had no coverage rows. Revisit even a legacy "complete" graph.
+  // Decisions for the same evidence survive this one-time backfill.
+  const edge = moved.edges[0]
+  act(edge.id, 'dismiss')
+  s.run("DELETE FROM kb_concept_progress WHERE libraryId=? AND doc='shift'", l)
+  assert.equal(progress('shift').pending, 1)
+  index('shift', undefined, 'v2')
+  assert.equal(
+    graph({ docId: 'shift', includeDismissed: true }).edges.find((x) => x.id === edge.id).status,
+    'dismissed',
+  )
+  console.log('复用未变化段落、页码重绑定、旧版图谱补建及核对决定保留通过')
   removeConcepts(s, l, 's1')
   assert.equal(graph({ docId: 'a' }).nodes.length, 0)
   assert.equal(pendingConcepts(s, l).length, 1)
-  console.log('模型引文、重启与幂等、别名、失败重试、上限和按来源移除验证通过')
+  const map = new KnowledgeMap(s)
+  const owner = (op, input = {}) => map.call('concept.' + op, { libraryId: l, ...input })
+  try {
+    owner('pause', { sourceId: 's1', paused: true })
+    assert.equal(owner('progress', { sourceId: 's1' }).pausedCount, 1)
+    assert.equal(owner('graph').pending, 0)
+    owner('pause', { sourceId: 's1', paused: false })
+    put('background', '初始。'.repeat(50000) + '陈旧服务依赖已撤回。')
+    for (let i = 0; i < 200 && !progress('background').active; i++) await new Promise((r) => setTimeout(r, 5))
+    assert(progress('background').active)
+    put('background', '最终服务依赖新模块。', { rev: 'v2' })
+    for (let i = 0; i < 200 && owner('progress').pending; i++) await new Promise((r) => setTimeout(r, 5))
+    assert.equal(owner('progress').percent, 100)
+    assert.equal(owner('graph', { docId: 'background' }).edges[0].toName, '新模块')
+    assert.equal(owner('progress').failed, 0)
+  } finally {
+    map.stop()
+  }
+  console.log('后台任务自动续跑、换版停止旧任务、模型引文、重启与幂等、别名、失败重试及移除验证通过')
 } finally {
   s?.close()
   rmSync(root, { recursive: true, force: true, maxRetries: 3 })
