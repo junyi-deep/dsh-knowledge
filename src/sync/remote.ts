@@ -1,6 +1,6 @@
 import { excludedPath } from './code.ts'
 import { access, mkdir, realpath, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
 import { constants } from 'node:fs'
 import { z } from 'zod'
 import { digest, type Config, type FetchContext, type Snapshot, type RecordData } from './types.ts'
@@ -67,7 +67,9 @@ export async function wikiProof(config: Config, signal: AbortSignal, privateRoot
       : isAbsolute(config.interpreter)
         ? [config.interpreter]
         : ['python3', 'bash', 'sh'].includes(config.interpreter)
-          ? pathEnv.split(':').map((p) => join(p, config.interpreter))
+          ? pathEnv
+              .split(delimiter)
+              .map((p) => join(p, config.interpreter + (process.platform === 'win32' ? '.exe' : '')))
           : []
   for (const file of candidates) {
     try {

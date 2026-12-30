@@ -103,6 +103,19 @@ try {
     })
   }
   assert.match(JSON.stringify(wire), /DocumentationSent915/)
+  const started = await call('index.rebuild', { background: true })
+  assert(started.rebuilding && started.activity.phase)
+  let state
+  for (let i = 0; i < 100; i++) {
+    state = await call('index.status')
+    if (!state.activity) break
+    await sleep(25)
+  }
+  assert(state.ready && !state.rebuilding)
+  assert.equal(state.indexed, 1)
+  assert(state.logs.some((entry) => entry.message.includes('已提交 1 个分块')))
+  assert.match(state.logs.at(-1).message, /重建完成/)
+  assert.doesNotMatch(JSON.stringify(state.logs), /DocumentationSent915|PRIVATE9981|synthetic-only/)
   const search = (query) => host.call('knowledge_search', { query }, actor)
   const hit = (await search('confidentialReserve')).results[0]
   assert.match(hit.quote, /PRIVATE9981/)

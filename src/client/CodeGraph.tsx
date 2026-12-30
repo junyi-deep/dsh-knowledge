@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Download, RefreshCw, Settings2 } from 'lucide-react'
 import { Btn } from '../ui'
 import { DownloadNetwork } from './Network'
-import { Save, useData, type Row, type Shared } from './common'
+import { Save, useData, useEngineStatus, type Row, type Shared } from './common'
 
 export function CodeProgress({
   call,
@@ -61,39 +61,13 @@ export function CodeGraphSettings({
   epoch,
   network,
 }: Pick<Shared, 'call' | 'epoch'> & { network: () => void }) {
-  const [cycle, tick] = useState(0)
-  const [local, update] = useState<Row>()
-  const [error, warn] = useState('')
-  const [checking, wait] = useState(false)
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>
-    const controller = new AbortController()
-    async function check() {
-      try {
-        const status = await call('codegraph.status', {}, controller.signal)
-        if (controller.signal.aborted) return
-        update(status)
-        warn('')
-        if (status.phase) timer = setTimeout(check, 850)
-      } catch (e: any) {
-        if (!controller.signal.aborted) warn(e.message || '检测失败，请重试。')
-      } finally {
-        if (!controller.signal.aborted) wait(false)
-      }
-    }
-    void check()
-    return () => {
-      clearTimeout(timer)
-      controller.abort()
-    }
-  }, [call, epoch, cycle])
+  const { value: local, error, checking, reload } = useEngineStatus(call, 'codegraph.status', epoch)
   async function install(cancel: boolean) {
     const status = await call(
       cancel ? 'codegraph.cancel' : 'codegraph.install',
       cancel ? {} : { confirmed: true },
     )
-    update(status)
-    tick((n) => n + 1)
+    reload(status)
   }
   return (
     <>
@@ -108,25 +82,26 @@ export function CodeGraphSettings({
           <strong role="status">
             {checking || (!local && !error)
               ? '正在检测本机 CodeGraph…'
-              : local?.available
-                ? (local.installed ? '插件已安装' : '已检测到本机组件') + ' · CodeGraph ' + local.version
-                : '未检测到可用的 CodeGraph'}
+              : local?.phase
+                ? '正在安装 CodeGraph，切换页面后将继续'
+                : local?.available
+                  ? (local.installed ? '插件已安装' : '已检测到本机组件') + ' · CodeGraph ' + local.version
+                  : '未检测到可用的 CodeGraph'}
           </strong>
           <Btn
             tip="重新检测本机 CodeGraph"
             disabled={checking || !!local?.phase}
             className="icon ml-auto"
-            onClick={() => {
-              wait(true)
-              tick((n) => n + 1)
-            }}
+            onClick={() => reload()}
           >
             <RefreshCw />
           </Btn>
         </div>
         {local && (
           <>
-            {local.folder && (!local.external || local.installed) && <p className="k-hint">{local.folder}</p>}
+            <p className="k-hint" style={{ overflowWrap: 'anywhere' }}>
+              {local.externalPath || local.folder}
+            </p>
             {!local.installed && !local.phase && (
               <p className="k-hint">
                 {local.available
@@ -174,7 +149,7 @@ export function CodeGraphSettings({
       </div>
       <div>
         <h3>当前知识库</h3>
-        <CodeProgress call={call} epoch={epoch + cycle} key={String(local?.available)} />
+        <CodeProgress call={call} epoch={epoch} key={String(local?.available)} />
         <p className="k-hint">
           在「知识源」添加本地目录或 Git
           仓库。选择「自动识别」或「仅源码」，确认源码范围后同步。已导入的文档来源可在编辑时调整。

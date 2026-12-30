@@ -9,6 +9,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as pause } from 'node:timers/promises'
 import { CodeGraphTool } from '../src/search/codegraph-tool.ts'
 import { NetworkPreferences } from '../src/search/download-network.ts'
+import { Worker } from 'node:worker_threads'
+import { once } from 'node:events'
 
 const live = process.argv.includes('--live')
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-codegraph-')))
@@ -66,6 +68,37 @@ async function exercise() {
 }
 
 try {
+  if (process.platform === 'win32') {
+    const bundle = join(dir, 'windows bundle')
+    const bin = join(bundle, 'bin')
+    mkdirSync(bin, { recursive: true })
+    for (const f of ['lib/dist/bin', 'lib/kernel']) mkdirSync(join(bundle, f), { recursive: true })
+    writeFileSync(
+      join(bundle, 'lib/package.json'),
+      JSON.stringify({ name: '@colbymchenry/codegraph', version: '1.6.1' }),
+    )
+    for (const file of [
+      'node.exe',
+      'lib/dist/bin/codegraph.js',
+      'lib/kernel/codegraph-kernel.node',
+      'bin/codegraph.cmd',
+      'bin/xerj.exe',
+    ])
+      writeFileSync(join(bundle, file), 'fixture, never execute')
+    const worker = new Worker(
+      `
+      const { parentPort } = require('node:worker_threads')
+      const { ManagedXerj } = require('./src/search/managed.ts')
+      const { CodeGraphTool } = require('./src/search/codegraph-tool.ts')
+      const xerj = new ManagedXerj(process.env.TEST_HOME)
+      const graph = new CodeGraphTool(process.env.TEST_HOME, xerj.network)
+      graph.status().then(s => parentPort.postMessage([xerj.status().externalPath,s.externalPath]))
+    `,
+      { eval: true, env: { TEST_HOME: dir, path: '"' + bin + '"', LOCALAPPDATA: dir, USERPROFILE: dir } },
+    )
+    const [found] = await once(worker, 'message')
+    assert.deepEqual(found, [join(bin, 'xerj.exe'), bundle])
+  }
   const previous = await tool.status()
   let installed = 0
   tool.afterInstall = () => installed++

@@ -14,7 +14,8 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
+import { environment, toolPaths } from '../shared/tool-paths.ts'
 import { promisify } from 'node:util'
 import type { NetworkPreferences } from './download-network.ts'
 import { downloadVerified, hash, privateDir } from './managed.ts'
@@ -59,20 +60,30 @@ function identify(dir: string) {
 // Discover the vendor bundle directly. Running arbitrary PATH shims can trigger
 // npm downloads, global upgrades and agent setup, even for a version check.
 function externalBundle() {
-  const local = win && process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'codegraph') : undefined
-  for (const root of [process.env.CODEGRAPH_INSTALL_DIR, local, join(homedir(), '.codegraph')]) {
+  const local = win
+    ? join(environment('LOCALAPPDATA') || join(homedir(), 'AppData', 'Local'), 'codegraph')
+    : undefined
+  for (const root of [environment('CODEGRAPH_INSTALL_DIR'), local, join(homedir(), '.codegraph')]) {
     if (!root || !isAbsolute(root)) continue
-    for (const dir of [join(root, 'current'), join(root, 'bundles', target + '-' + release)]) {
+    for (const dir of [
+      root,
+      join(root, 'current'),
+      join(root, bundle),
+      join(root, 'bundles', target + '-' + release),
+    ]) {
       const found = identify(dir)
       if (found) return found
     }
   }
-  for (const path of (process.env.PATH || '').split(delimiter).filter(isAbsolute)) {
-    const bin = join(path, win ? 'codegraph.cmd' : 'codegraph')
-    if (!existsSync(bin)) continue
+  for (const path of toolPaths()) {
+    const bin = (win ? ['codegraph.cmd', 'codegraph.exe', 'codegraph.ps1'] : ['codegraph'])
+      .map((name) => join(path, name))
+      .find((file) => existsSync(file))
+    if (!bin) continue
     try {
       const dir = dirname(realpathSync(bin))
       for (const base of [
+        dir,
         dirname(dir),
         join(dirname(dir), bundle),
         join(dir, 'node_modules', '@colbymchenry', bundle),
@@ -181,10 +192,11 @@ export class CodeGraphTool {
   }
   async status() {
     const installed = await this.installed()
-    const external = externalBundle()
+    const external = installed || this.job ? undefined : externalBundle()
     return {
       installed,
       external: !!external,
+      externalPath: external?.dir,
       available: installed || !!external,
       supported: !!digests[target] && existsSync(tar),
       running: this.active.size > 0,

@@ -195,6 +195,7 @@ let moving: Promise<{ ok: boolean; warning?: string }> | undefined
 async function migrate(i: Row, signal: AbortSignal) {
   check(
     !graph.busy() &&
+      !engine.installing() &&
       !(await tool.status()).phase &&
       !sync.busy() &&
       !processing.busy() &&

@@ -326,7 +326,8 @@ function install(paths: Paths, move: Move) {
       temp = join(stage, String(n))
     copyFileSync(source, temp, constants.COPYFILE_EXCL)
     chmodSync(temp, entry.mode || 0o600)
-    const fd = openSync(temp, 'r')
+    // FlushFileBuffers requires a writable handle on Windows.
+    const fd = openSync(temp, process.platform === 'win32' ? 'r+' : 'r')
     try {
       fsyncSync(fd)
     } finally {

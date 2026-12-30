@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import {
   mkdtempSync,
   rmSync,
+  unlinkSync,
   mkdirSync,
   writeFileSync,
   readFileSync,
@@ -15,7 +16,7 @@ import {
   readdirSync,
 } from 'node:fs'
 import { createServer } from 'node:http'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -443,7 +444,7 @@ async function git() {
   const first = doc(id, 'docs/a.md')
   assert.equal(doc(id, 'secret.txt'), undefined)
   renameSync(a, join(repo, 'docs', '更名.md'))
-  rmSync(b)
+  unlinkSync(b)
   publish()
   await run(id)
   assert.equal(doc(id, 'docs/更名.md').id, first.id)
@@ -530,7 +531,7 @@ async function storagePaths() {
   await waitFor(() => !sync.busy())
   assert.equal(readFileSync(join(redirected, 'sync', 'private.md'), 'utf8'), '不可导入')
   await sync.close()
-  rmSync(staging)
+  unlinkSync(staging)
   renameSync(redirected, staging)
   sync = createSync(host)
   sync.start()
@@ -577,8 +578,8 @@ async function storagePaths() {
   let crossings = 0
   try {
     fsPromises.link = async (from, to) => {
-      assert(from.startsWith(stage + '/'))
-      assert(to.startsWith(join(primary, 'raw', 'originals') + '/'))
+      assert(from.startsWith(stage + sep))
+      assert(to.startsWith(join(primary, 'raw', 'originals') + sep))
       crossings++
       throw Object.assign(new Error('different volumes'), { code: 'EXDEV' })
     }
@@ -619,7 +620,7 @@ async function storagePaths() {
   await run(gitId)
   assert.deepEqual(readdirSync(join(cacheDir, 'repos')), [gitId + '.git'])
   assert(!existsSync(join(dir, 'repos', gitId + '.git')))
-  assert(doc(gitId, 'docs/b.md').path.startsWith(primary + '/'))
+  assert(doc(gitId, 'docs/b.md').path.startsWith(primary + sep))
   const config = { name: '移动设备脚本', kind: 'wiki', location: join(root, 'fetch.mjs') }
   const wikiId = await source(config)
   service.once('request', () => {
@@ -635,7 +636,7 @@ async function storagePaths() {
   offline = false
   await run(wikiId)
   assert.equal(cursor(wikiId), '3')
-  assert(doc(wikiId, 'stable').path.startsWith(primary + '/'))
+  assert(doc(wikiId, 'stable').path.startsWith(primary + sep))
   assert.equal(readFileSync(oldFile, 'utf8'), '旧位置')
   await sync.close()
   sync = createSync(environment)

@@ -20,6 +20,8 @@ export type Chunk = { text: string; location: string }
 
 export class IndexError extends Error {}
 export function publicError(error: unknown) {
+  if (error instanceof Error && error.name === 'TimeoutError')
+    return 'XERJ 请求超时，请检查服务负载和网络连接'
   return error instanceof IndexError ? error.message : 'XERJ 请求失败，请检查服务、网络或凭据'
 }
 

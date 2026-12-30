@@ -126,6 +126,9 @@ export function state(db: DatabaseSync) {
         ...cfg,
         indexed: Number(indexed),
         pending: Number(pending),
+        retryAt: cfg.error
+          ? Number(db.prepare('SELECT retryAt FROM kb_xerj WHERE libraryId=?').get(libraryId)?.retryAt || 0)
+          : 0,
         rebuilding,
         ready: !!(running && cfg.enabled && cfg.includeRaw && active && !cfg.error),
       }

@@ -176,6 +176,44 @@ function plainText(html: string) {
     .replace(/&amp;/g, '&')
 }
 
+export function isMarkdown(format: string) {
+  return /^(mdx?|markdown)$/.test(format)
+}
+
+// Keep one source identity and revision. Scan large Markdown without making
+// an array of every line or passing a multi-megabyte line to the tokenizer.
+function largeMarkdown(text: string) {
+  const parts: { location: string; text: string }[] = []
+  const width = 16_384
+  let start = 0,
+    first = 1,
+    line = 1
+  function emit(end: number, last: number) {
+    const body = text.slice(start, end)
+    if (body.trim()) parts.push({ location: '第 ' + first + '–' + last + ' 行', text: body })
+    start = end
+    first = line
+  }
+  for (let pos = 0; pos < text.length; line++) {
+    const newline = text.indexOf('\n', pos)
+    const end = newline < 0 ? text.length : newline + 1
+    if (
+      pos > start &&
+      (end - start > width ||
+        (pos - start >= 2048 && (line - first >= 50 || /^#{1,6}\s/.test(text.slice(pos, pos + 7)))))
+    )
+      emit(pos, line - 1)
+    while (end - start > width) {
+      let cut = start + width
+      if (/[\uDC00-\uDFFF]/.test(text[cut])) cut--
+      emit(cut, line)
+    }
+    pos = end
+  }
+  emit(text.length, line - 1)
+  return parts
+}
+
 export async function extract(
   file: RecordData,
   bytes: Buffer,
@@ -253,8 +291,15 @@ export async function extract(
     }
     if (file.format === 'html' || file.format === 'htm') text = plainText(text)
     text = text.replace(/\r\n?/g, '\n')
+    const markdown = isMarkdown(file.format)
+    if (markdown && text.length > 4_000_000) {
+      ensure(bytes.length <= 100 * 1024 * 1024, 'Markdown 超过 100 MiB，请拆分文件')
+      ensure(!text.includes('\0'), '文件疑似包含二进制内容，请核对格式并转换为 UTF-8')
+      const segments = largeMarkdown(text)
+      ensure(segments.length, '没有可提取的文字，请检查原件是否为空或另存为文本')
+      return { text, segments }
+    }
     const lines = text.split('\n')
-    const markdown = ['md', 'mdx', 'markdown'].includes(file.format)
     for (let i = 0; i < lines.length;) {
       let last = i + 1
       while (last < lines.length && last - i < 50 && !(markdown && /^#{1,6}\s/.test(lines[last]))) last++

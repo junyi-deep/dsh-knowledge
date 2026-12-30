@@ -14,7 +14,9 @@ import {
   realpathSync,
 } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
-import { join, delimiter, isAbsolute } from 'node:path'
+import { join, isAbsolute } from 'node:path'
+import { homedir } from 'node:os'
+import { environment, toolPaths } from '../shared/tool-paths.ts'
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createServer } from 'node:net'
@@ -212,17 +214,27 @@ function room(dir: string, writing = false) {
     )
   return threshold
 }
-function onPath() {
-  return (process.env.PATH || '')
-    .split(delimiter)
-    .filter(isAbsolute)
-    .some((dir) => {
-      try {
-        return lstatSync(join(dir, executable)).isFile() || lstatSync(join(dir, executable)).isSymbolicLink()
-      } catch {
-        return false
-      }
-    })
+function externalXerj() {
+  const paths = toolPaths()
+  if (platform === 'win32') {
+    const local = environment('LOCALAPPDATA') || join(homedir(), 'AppData', 'Local')
+    for (const root of [
+      environment('XERJ_INSTALL_DIR'),
+      join(local, 'xerj'),
+      join(local, 'Programs', 'xerj'),
+      join(homedir(), '.xerj'),
+    ]) {
+      if (!root || !isAbsolute(root)) continue
+      paths.add(root)
+      paths.add(join(root, 'bin'))
+    }
+  }
+  for (const dir of paths) {
+    try {
+      const file = realpathSync(join(dir, executable))
+      if (lstatSync(file).isFile()) return file
+    } catch {}
+  }
 }
 type Connection = { url: string; key: string }
 export class ManagedXerj {
@@ -245,10 +257,16 @@ export class ManagedXerj {
     this.data = join(this.root, 'data')
   }
   status() {
-    const installed = existsSync(join(this.assets, 'verified.json'))
+    const installed = [
+      'verified.json',
+      executable,
+      ...Object.keys(models).map((name) => join('model', name)),
+    ].every((file) => lstatSync(join(this.assets, file), { throwIfNoEntry: false })?.isFile())
+    const externalPath = installed || this.job ? undefined : externalXerj()
     return {
       installed,
-      external: onPath(),
+      external: !!externalPath,
+      externalPath,
       supported: !!target && existsSync(tar),
       running: !!this.child && !!this.boot,
       version: release,
@@ -259,9 +277,10 @@ export class ManagedXerj {
       network: this.network.current(),
     }
   }
-  install() {
-    if (this.job || (this.status().installed && !this.error)) return this.status()
-    if (!this.status().supported) throw new IndexError('当前平台缺少可用安装包或系统 tar，请连接已有服务')
+  install(repair = false) {
+    const status = this.status()
+    if (this.job || (status.installed && !(repair && this.error))) return status
+    if (!status.supported) throw new IndexError('当前平台缺少可用安装包或系统 tar，请连接已有服务')
     if (this.child || this.boot) throw new IndexError('本机服务正在使用，暂时不能重新安装')
     this.error = ''
     this.phase = '准备下载'

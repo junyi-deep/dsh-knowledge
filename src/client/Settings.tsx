@@ -12,6 +12,7 @@ import {
   NameDialog,
   Paged,
   useData,
+  useEngineStatus,
   usePages,
   Filter,
   date,
@@ -452,31 +453,9 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
   )
 }
 function Engine({ call, epoch, refresh, notify, network }: Shared & { network: () => void }) {
-  const { value, error } = useData(call, 'index.status', {}, epoch)
+  const { value, error } = useEngineStatus(call, 'index.status', epoch)
   const [cfg, set] = useState<Row>({})
-  const [local, update] = useState<Row>()
-  const [problem, warn] = useState('')
-  const [reload, poll] = useState(0)
-  useEffect(() => {
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
-    const check = async () => {
-      try {
-        const status = await call('index.local', {}, controller.signal)
-        if (controller.signal.aborted) return
-        update(status)
-        warn('')
-        if (status.phase) timer = setTimeout(check, 850)
-      } catch (e: any) {
-        if (!controller.signal.aborted) warn(e.message)
-      }
-    }
-    void check()
-    return () => {
-      controller.abort()
-      clearTimeout(timer)
-    }
-  }, [call, epoch, reload])
+  const { value: local, error: problem, reload } = useEngineStatus(call, 'index.local', epoch)
   const config = { ...value, ...cfg }
   const managed = cfg.managed ?? (value?.managed || (!value?.enabled && !value?.credentialRef))
   const change = (managed: boolean) =>
@@ -488,8 +467,12 @@ function Engine({ call, epoch, refresh, notify, network }: Shared & { network: (
       credentialRef: value?.managed ? '' : value?.credentialRef,
     })
   const install = async (cancel: boolean) => {
-    update(await call(cancel ? 'index.cancel' : 'index.install', { confirmed: !cancel }))
-    poll((n) => n + 1)
+    reload(
+      await call(cancel ? 'index.cancel' : 'index.install', {
+        confirmed: !cancel,
+        repair: !!local?.installed,
+      }),
+    )
   }
   const save = async (op: string) => {
     if (op === 'index.config' && config.enabled && !config.includeRaw)
@@ -498,16 +481,17 @@ function Engine({ call, epoch, refresh, notify, network }: Shared & { network: (
       op,
       op === 'index.config'
         ? {
+            background: true,
             managed,
             enabled: !!config.enabled,
             includeRaw: !!config.includeRaw,
             ...(!managed ? { url: config.url, credentialRef: config.credentialRef } : {}),
           }
-        : {},
+        : { background: true },
     )
     set({})
     refresh()
-    notify(r.error || '索引状态已更新')
+    notify(r.activity ? '索引任务已在后台运行' : r.error || '索引状态已更新')
   }
   return (
     <>
@@ -521,7 +505,33 @@ function Engine({ call, epoch, refresh, notify, network }: Shared & { network: (
             {value.pending}
             {value.rebuilding ? ' · 重建中' : ''}
           </p>
-          {value.error && <p className="k-danger">{value.error}</p>}
+          {value.activity && (
+            <p role="status" className="k-hint">
+              {value.activity.phase} · 已处理 {value.activity.documents} 条记录 · 已提交{' '}
+              {value.activity.blocks} 个分块操作 · 用时{' '}
+              {Math.floor((Date.now() - value.activity.started) / 1000)} 秒 · 最近进展{' '}
+              {new Date(value.activity.updated).toLocaleTimeString()}
+              {value.rebuilding && '。校验完成后才会切换索引并更新排队数。'}
+            </p>
+          )}
+          {value.error && (
+            <p role="alert" className="k-danger">
+              {value.error}
+              {!value.activity &&
+                value.retryAt > Date.now() &&
+                ' · 下次重试 ' + new Date(value.retryAt).toLocaleTimeString()}
+            </p>
+          )}
+          {!!value.logs?.length && (
+            <details>
+              <summary>索引日志（最近 {value.logs.length} 条）</summary>
+              {value.logs.map((entry: Row, i: number) => (
+                <div key={i} className="k-hint">
+                  {new Date(entry.time).toLocaleTimeString()} · {entry.message}
+                </div>
+              ))}
+            </details>
+          )}
           <div className="k-inline">
             <Btn
               tip="使用插件管理的本机 XERJ"
@@ -552,13 +562,15 @@ function Engine({ call, epoch, refresh, notify, network }: Shared & { network: (
                   <>
                     {local.external && !local.installed && (
                       <p className="k-hint">
-                        检测到系统中的 XERJ，可以切换至「已有服务」。本机安装会使用独立副本。
+                        已检测到本机 XERJ · {local.externalPath}
+                        。如服务已启动，可切换至「已有服务」。插件管理的引擎与模型使用独立副本。
                       </p>
                     )}
                     {local.phase ? (
                       <div className="k-inline">
                         <span role="status">
-                          {local.phase} · {(local.bytes / 1048576).toFixed(1)} MiB
+                          后台安装中，切换页面后将继续 · {local.phase} · {(local.bytes / 1048576).toFixed(1)}{' '}
+                          MiB
                         </span>
                         <Save className="" tip="取消本次安装" run={() => install(true)}>
                           取消安装
@@ -569,7 +581,7 @@ function Engine({ call, epoch, refresh, notify, network }: Shared & { network: (
                     ) : (
                       <>
                         <strong>
-                          {local.installed ? '已安装' : '尚未安装'} · XERJ {local.version}
+                          {local.installed ? '插件已安装' : '插件独立副本未安装'} · XERJ {local.version}
                         </strong>
                         {!local.installed && (
                           <p className="k-hint">
@@ -580,12 +592,12 @@ function Engine({ call, epoch, refresh, notify, network }: Shared & { network: (
                         <p className="k-hint" style={{ overflowWrap: 'anywhere' }}>
                           {local.folder}
                         </p>
-                        {(!local.installed || (!local.running && value.error)) && (
+                        {(!local.installed || (!local.running && local.error)) && (
                           <div className="k-inline k-download-actions">
                             <DownloadNetwork settings={local.network} open={network} />
                             <Save tip="下载并校验 XERJ 与本机模型" run={() => install(false)}>
                               <Download />
-                              {local.installed ? '重新安装' : '一键安装'}
+                              {local.installed ? '重新安装' : local.external ? '安装独立副本' : '一键安装'}
                             </Save>
                           </div>
                         )}
@@ -649,11 +661,21 @@ function Engine({ call, epoch, refresh, notify, network }: Shared & { network: (
                 </Save>
                 {value.enabled && value.managed === managed && (
                   <>
-                    <Save className="" tip="重试未完成的索引任务" run={() => save('index.sync')}>
+                    <Save
+                      className=""
+                      disabled={!!value.activity}
+                      tip="重试未完成的索引任务"
+                      run={() => save('index.sync')}
+                    >
                       <RefreshCw />
                       同步
                     </Save>
-                    <Save className="" tip="新建索引，成功后切换" run={() => save('index.rebuild')}>
+                    <Save
+                      className=""
+                      disabled={!!value.activity}
+                      tip="新建索引，成功后切换"
+                      run={() => save('index.rebuild')}
+                    >
                       重建索引
                     </Save>
                   </>

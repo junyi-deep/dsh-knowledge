@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { mkdir, writeFile, link, copyFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { extract, readStable, skipReasons } from './files.ts'
+import { extract, isMarkdown, readStable, skipReasons } from './files.ts'
 import { ensure, SyncFailure } from './process.ts'
 import { digest, type Environment, type Item, type RecordData, type Snapshot, type Source } from './types.ts'
 import { parallel } from './parallel.ts'
@@ -236,7 +236,10 @@ export function compare(
       old.url === (file.url || '') &&
       old.identity === (file.identity || '') &&
       (!file.path || !!source.config.keep === (old.path !== file.path)) &&
-      !(decision?.retryErrors && old.status === 'error')
+      !(
+        old.status === 'error' &&
+        (decision?.retryErrors || (isMarkdown(file.format) && old.error?.startsWith('正文超过 400 万字符')))
+      )
     ) {
       unchanged++
       if (old.status === 'error') unchangedErrors++

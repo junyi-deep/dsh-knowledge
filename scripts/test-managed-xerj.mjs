@@ -72,6 +72,11 @@ try {
       ]) {
         availableGiB = free
         component.install()
+        if (free === 32) {
+          // Reading status on another tab and re-entering install must join the same job.
+          assert(component.status().phase)
+          assert(component.install().phase)
+        }
         while (component.status().phase) {
           signal.throwIfAborted()
           await pause(15)
@@ -82,7 +87,7 @@ try {
         assert.match(component.status().error, error)
         if (free === 2) assert.equal(requests, 0)
       }
-      assert.ok(requests > 0)
+      assert.equal(requests, 1)
     } finally {
       space.mock.restore()
       syncBuiltinESMExports()

@@ -57,7 +57,22 @@ export function createSearch(env: SearchEnvironment) {
   const s = state(env.db)
   const scopes = new Map<string, AbortController>()
   const tasks = new Map<string, Promise<void>>()
-  const building = new Set<string>()
+  type Activity = {
+    rebuilding: boolean
+    phase: string
+    started: number
+    updated: number
+    documents: number
+    blocks: number
+  }
+  const activity = new Map<string, Activity>()
+  const logs = new Map<string, { time: number; message: string }[]>()
+  function log(id: string, message: string) {
+    const entries = logs.get(id) || []
+    entries.push({ time: Date.now(), message })
+    if (entries.length > 20) entries.shift()
+    logs.set(id, entries)
+  }
   let timer: ReturnType<typeof setInterval> | undefined
 
   function scope(id: string, signal?: AbortSignal) {
@@ -101,8 +116,13 @@ export function createSearch(env: SearchEnvironment) {
     const ops: Operation[] = []
     const updates: { id: string; kind: Kind; progress: Progress }[] = []
     const { libraryId } = cfg
+    const current = activity.get(libraryId)!
     const flush = async () => {
-      if (ops.length) await client.write(ops.splice(0))
+      if (!ops.length) return
+      const batch = ops.splice(0)
+      await client.write(batch)
+      current.blocks += batch.length
+      current.updated = Date.now()
     }
     for (const { kind, id } of rows) {
       signal.throwIfAborted()
@@ -130,19 +150,30 @@ export function createSearch(env: SearchEnvironment) {
     for (const { id, kind, progress } of updates) {
       signal.throwIfAborted()
       s.record(libraryId, gen, kind, id, progress)
+      current.documents++
     }
+    log(libraryId, '已处理 ' + current.documents + ' 条记录，已提交 ' + current.blocks + ' 个分块操作')
   }
 
   async function synchronize(cfg: Config, rebuild: boolean, background: boolean, signal: AbortSignal) {
     const { libraryId } = cfg
     const gen = rebuild ? generation() : cfg.active
+    const current = activity.get(libraryId)!
+    const phase = (message: string) => {
+      current.phase = message
+      current.updated = Date.now()
+      log(libraryId, message)
+    }
     const kinds: Kind[] = ['doc']
+    phase(cfg.credentialRef === localRef ? '校验并连接本机 XERJ' : '连接 XERJ 服务')
     const client = await connect(cfg, signal)
+    phase('检查服务版本和索引后端')
     const version = await client.version()
     let through = rebuild ? s.high(libraryId) : 0
     try {
       if (rebuild) for (const kind of kinds) await client.create(indexName(gen, kind))
       const backend = await client.backend(indexName(gen, 'doc'))
+      phase(rebuild ? '分批写入新索引' : '同步变更')
       if (rebuild)
         for (const kind of kinds) {
           let cursor = ''
@@ -172,13 +203,16 @@ export function createSearch(env: SearchEnvironment) {
         signal.throwIfAborted()
         if (!rebuild && background) break
       }
-      if (rebuild)
+      if (rebuild) {
+        phase('核对分块数和抽样版本')
         for (const kind of kinds) {
           const { count, sample } = s.inventory(gen, kind)
           await client.verify(indexName(gen, kind), count, sample)
         }
+      }
       signal.throwIfAborted()
       s.finish(libraryId, gen, through, backend, version)
+      log(libraryId, rebuild ? '重建完成，已切换到新索引' : '同步完成')
     } catch (error) {
       if (rebuild) s.discard(gen)
       throw error
@@ -186,7 +220,12 @@ export function createSearch(env: SearchEnvironment) {
   }
 
   function status(id: string) {
-    return s.status(id, !!timer, building.has(id))
+    const current = activity.get(id)
+    return {
+      ...s.status(id, !!timer, !!current?.rebuilding),
+      activity: current && { ...current },
+      logs: logs.get(id)?.slice() || [],
+    }
   }
   async function run(id: string, force = false, background = false, signal?: AbortSignal) {
     const life = scope(id, signal)
@@ -198,13 +237,24 @@ export function createSearch(env: SearchEnvironment) {
     const cfg = s.get(id)
     if (!cfg.enabled || !cfg.includeRaw) throw new IndexError('请在设置中确认允许向 XERJ 发送原文')
     const full = force || !cfg.active
-    if (full) building.add(id)
+    activity.set(id, {
+      rebuilding: full,
+      phase: '',
+      started: Date.now(),
+      updated: Date.now(),
+      documents: 0,
+      blocks: 0,
+    })
     const task = synchronize(cfg, full, background, life)
       .catch((error) => {
-        if (!life.aborted) s.fail(id, publicError(error))
+        if (!life.aborted) {
+          const message = publicError(error)
+          log(id, activity.get(id)!.phase + '失败 · ' + message)
+          s.fail(id, message)
+        }
       })
       .finally(() => {
-        building.delete(id)
+        activity.delete(id)
         tasks.delete(id)
       })
     tasks.set(id, task)
@@ -244,7 +294,7 @@ export function createSearch(env: SearchEnvironment) {
       if (op === 'index.local') return env.managed.status()
       if (op === 'index.install') {
         if (input.confirmed !== true) throw new IndexError('请确认下载 XERJ 与本机模型')
-        return env.managed.install()
+        return env.managed.install(input.repair === true)
       }
       if (op === 'index.cancel') {
         env.managed.cancel()
@@ -264,6 +314,7 @@ export function createSearch(env: SearchEnvironment) {
         scopes.get(id)?.abort()
         scopes.delete(id)
         await tasks.get(id)
+        logs.delete(id)
         if (
           previous.credentialRef === localRef &&
           !env.db.prepare('SELECT 1 FROM kb_xerj WHERE enabled=1 AND credentialRef=? LIMIT 1').get(localRef)
@@ -274,7 +325,12 @@ export function createSearch(env: SearchEnvironment) {
     } else if (op !== 'index.rebuild' && op !== 'index.sync') {
       throw new IndexError('不支持的索引操作')
     }
-    await run(id, op === 'index.rebuild', false, signal)
+    // The settings panel can unmount while indexing. Keep its work attached
+    // to the library's lifetime, with the usual synchronous API for other callers.
+    if (input.background === true) {
+      if (!s.get(id).enabled) throw new IndexError('请先启用 XERJ')
+      if (!tasks.has(id)) void run(id, op === 'index.rebuild').catch(() => {})
+    } else await run(id, op === 'index.rebuild', false, signal)
     return status(id)
   }
 
@@ -390,5 +446,5 @@ export function createSearch(env: SearchEnvironment) {
     })
   }
 
-  return { start, close, enqueue: s.enqueue, call, search }
+  return { start, close, enqueue: s.enqueue, call, search, installing: () => !!env.managed?.status().phase }
 }

@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import { extract, formatOf, readStable } from '../sync/files.ts'
+import { extract, formatOf, isMarkdown, readStable } from '../sync/files.ts'
 import { isImage, type MediaQuality } from '../sync/media.ts'
 import { systemOpen } from '../sync/details.ts'
 import { SyncFailure } from '../sync/process.ts'
@@ -98,6 +98,7 @@ async function collect(
     if (
       prior.status === 'error' &&
       ((/^docx?$/.test(format) && prior.error?.startsWith('本机没有可用的 Word 提取器')) ||
+        (isMarkdown(format) && prior.error?.startsWith('正文超过 400 万字符')) ||
         (format === 'pdf' && prior.error?.startsWith('没有可提取的文字')) ||
         (isImage(format) && ocr))
     ) {

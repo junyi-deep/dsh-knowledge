@@ -70,6 +70,16 @@ try {
   assert.match((await search()).answer, /MEM-711/)
   assert.equal((await call('import.retry', { id })).duplicate, true)
   assert.equal((await details()).versions.length, 1)
+  const long = 'a'.repeat(16383) + '📚' + ' stored row\n'.repeat(334000) + '# 末节\nEND-72845'
+  const large = await upload('超长.md', Buffer.from(long))
+  assert.equal(large.status, 'available', large.error)
+  const doc = await call('item.get', { id: large.id })
+  assert.equal(doc.text, long)
+  assert.equal(doc.segments.map((s) => s.text).join(''), long)
+  assert(doc.segments.every((s) => s.text.length <= 16384 && s.text.isWellFormed()))
+  assert.match(doc.segments.at(-1).location, /334002 行$/)
+  assert.equal((await call('search', { query: 'END-72845' })).items[0].id, large.id)
+  assert.equal((await upload('副本.markdown', Buffer.from(long))).id, large.id)
   const canvas = createCanvas(1024, 420)
   const ctx = canvas.getContext('2d')
   ctx.fillStyle = 'white'

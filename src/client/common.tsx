@@ -50,6 +50,50 @@ export function useData(call: Call, op: string, params: Row, epoch = 0) {
   }, [call, key])
   return status.key === key ? status : { key }
 }
+// Poll the worker's existing job. Leaving a settings tab cancels only the read,
+// never the install or rebuild. Retain the last good sample on transient IPC failures.
+export function useEngineStatus(
+  call: Call,
+  op: 'index.status' | 'index.local' | 'codegraph.status',
+  epoch: number,
+) {
+  const [cycle, tick] = useState(0)
+  const [status, set] = useState<{ value?: Row; error?: string }>({})
+  const [checking, wait] = useState(true)
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    async function check() {
+      try {
+        const value = await call(op, {}, controller.signal)
+        if (controller.signal.aborted) return
+        set({ value })
+        const busy = value.phase || value.activity || value.pending || value.rebuilding
+        // A tab can reopen while the worker is still accepting the install.
+        if (busy || (op === 'index.status' ? value.enabled : !value.installed))
+          timer = setTimeout(check, busy ? 900 : value.error ? 2500 : 6000)
+      } catch (e: any) {
+        if (controller.signal.aborted) return
+        set((previous) => ({ ...previous, error: e.message || '检测失败，正在重试。' }))
+        timer = setTimeout(check, 2500)
+      } finally {
+        if (!controller.signal.aborted) wait(false)
+      }
+    }
+    void check()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [call, op, epoch, cycle])
+  function reload(value?: Row) {
+    if (value) set({ value })
+    else wait(true)
+    tick((n) => n + 1)
+  }
+  return { ...status, checking, reload }
+}
+
 function Pager({
   page,
   change,

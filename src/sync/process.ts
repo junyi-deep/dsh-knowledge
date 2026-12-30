@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process'
+import { delimiter, dirname, join } from 'node:path'
+import { systemPaths, environment } from '../shared/tool-paths.ts'
 
 export class SyncFailure extends Error {
   retry: boolean
@@ -10,13 +12,15 @@ export class SyncFailure extends Error {
 export const ensure = (ok: unknown, message: string) => {
   if (!ok) throw new SyncFailure(message)
 }
-export const pathEnv = [
-  process.execPath.slice(0, process.execPath.lastIndexOf('/')),
-  '/usr/bin',
-  '/bin',
-  '/usr/local/bin',
-  '/opt/homebrew/bin',
-].join(':')
+export const pathEnv = (
+  process.platform === 'win32'
+    ? [
+        dirname(process.execPath),
+        join(environment('SystemRoot') || 'C:\\Windows', 'System32'),
+        ...systemPaths(),
+      ]
+    : [dirname(process.execPath), '/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin']
+).join(delimiter)
 
 type Options = {
   signal: AbortSignal
