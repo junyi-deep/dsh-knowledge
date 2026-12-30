@@ -29,18 +29,13 @@ export async function importFile(
   libraryId: string,
   file: File,
   options?: {
-    folderId?: string
     ocr?: boolean
     signal?: AbortSignal
     onProgress?: (percent: number) => void
   },
 ): Promise<{ id: string; title: string; status: string; error?: string; duplicate?: boolean }> {
-  const { signal, folderId, onProgress } = options || {}
-  const { token } = await call(
-    'import.begin',
-    { libraryId, name: file.name, size: file.size, folderId },
-    signal,
-  )
+  const { signal, onProgress } = options || {}
+  const { token } = await call('import.begin', { libraryId, name: file.name, size: file.size }, signal)
   try {
     const step = 192 * 1024
     for (let offset = 0; offset < file.size; offset += step) {

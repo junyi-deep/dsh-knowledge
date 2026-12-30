@@ -1,5 +1,5 @@
 // npm pack --ignore-scripts --pack-destination /tmp
-// node scripts/test-live-dsh.mjs /tmp/dsh-knowledge-0.6.0.tgz
+// node scripts/test-live-dsh.mjs /tmp/dsh-knowledge.tgz
 // Optional live inference: DSH_TEST_GENERATOR="$PWD/scripts/dsh-generator.mjs"
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
@@ -122,21 +122,9 @@ async function call(op, input) {
 }
 async function seed(name, text) {
   const { id: libraryId } = await call('library.create', { name })
-  const { id: docId } = await call('doc.add', { libraryId, title: 'Synthetic source', text })
-  const { revision } = await call('item.get', { libraryId, id: docId })
-  const draft = await call('draft.create', {
-    libraryId,
-    title,
-    body: text,
-    refs: [{ doc: docId, sourceRev: revision, quote: text }],
-  })
-  const { pageId } = await call('draft.decide', {
-    libraryId,
-    id: draft.id,
-    expectedRevision: 1,
-    state: 'approved',
-  })
-  return { libraryId, pageId, docId }
+
+  const { id: docId } = await call('doc.add', { libraryId, title, text })
+  return { libraryId, docId }
 }
 function traces() {
   return diagnostics
@@ -169,8 +157,18 @@ async function turn(allowed) {
     .filter({ hasText: 'Preview Notice' })
     .getByRole('button', { name: 'Continue' })
   if (await notice.isVisible()) await notice.click()
-  await page.locator('[data-composer-input=true]').fill(question)
-  await page.getByRole('button', { name: 'Send message' }).click()
+  const composer = page.locator('[data-composer-input=true]')
+  const send = page.getByRole('button', { name: 'Send message' })
+  // Session activation and draft restoration are separate in DSH 0.4.
+  // Restore the synthetic question only if the new, empty draft replaced it.
+  await until(async () => {
+    const draft = await composer.evaluate((el) => el.value ?? el.innerText)
+    if (!draft.trim()) await composer.fill(question)
+    return (
+      (await send.isEnabled()) && (await composer.evaluate((el) => el.value ?? el.innerText)) === question
+    )
+  }, 'Waiting for the active composer to accept the question')
+  await send.click()
   const expected = allowed ? 'ORBIT-417' : live ? '无已授权知识库' : 'no knowledge access'
   await page
     .getByText(expected, { exact: false })
@@ -181,11 +179,7 @@ async function turn(allowed) {
   assert.ok(requests.every((r) => r.input.prompt === question))
   assert.ok(!JSON.stringify(requests).includes('PRIVATE-743'))
   if (allowed) {
-    assert.deepEqual(requests[0].input.tools.sort(), [
-      'knowledge_neighbors',
-      'knowledge_read',
-      'knowledge_search',
-    ])
+    assert.deepEqual(requests[0].input.tools.sort(), ['knowledge_read', 'knowledge_search'])
     assert.equal(requests[0].block.name, 'knowledge_search')
     assert.match(requests.at(-1).block.text, /ORBIT-417/)
     if (live) {
@@ -218,7 +212,7 @@ async function verify(indexURL) {
   const sessionId = await until(async () => (await call('session.list')).items[0]?.id, 'No primary session')
   const own = await seed('Synthetic office', evidence)
   const secondary = await seed('Synthetic private', 'PRIVATE-743')
-  const other = { libraryId: secondary.libraryId, pageId: secondary.pageId }
+  const other = { libraryId: secondary.libraryId, pageId: secondary.docId }
   writeFileSync(join(fixture.cwd, 'synthetic.json'), JSON.stringify({ own, other, sessionId }))
   const { libraryId, docId } = own
   await call('library.save', { libraryId, name: 'Synthetic office', expectedRevision: 1, model: true })
@@ -231,57 +225,69 @@ async function verify(indexURL) {
   }
   console.log('E06', reply.answer)
   const grant = (access, expectedRevision) =>
-    call('grant.set', { libraryId, sessionId, access, expectedRevision })
+    call('grant.set', {
+      libraryId,
+      sessionId,
+      raw: access === 'read' ? { all: true } : null,
+      expectedRevision,
+    })
   await grant('read', 0)
   await turn(true)
   const child = await check((x) => x.child)
   assert.equal(child.child, 'subagent')
   assert.deepEqual(child.visible, [])
   assert.equal(child.childDenied, true)
-  assert.deepEqual(child.denied, ['knowledge_search', 'knowledge_read', 'knowledge_neighbors'])
+  assert.deepEqual(child.denied, ['knowledge_search', 'knowledge_read'])
   assert.equal(await page.getByRole('button', { name: '管理当前会话的知识库权限' }).count(), 0)
-  const shortcut = page.getByRole('button', { name: '为当前会话添加资料', exact: true })
+  const shortcut = page.getByRole('button', { name: '配置当前会话的知识库', exact: true })
   assert.equal(await shortcut.count(), 1)
   await page.keyboard.press('Tab')
   await shortcut.focus()
-  const tip = page.getByRole('tooltip').filter({ hasText: '为当前会话添加资料' })
+  const tip = page.getByRole('tooltip').filter({ hasText: '配置当前会话的知识库' })
   await tip.waitFor({ timeout: 2000 })
   await page.keyboard.press('Escape')
   await shortcut.hover()
   await tip.waitFor({ timeout: 2000 })
   await shortcut.click()
-  await page.getByRole('button', { name: '管理会话与外部连接', exact: true }).click()
-  await page.getByText(sessionId, { exact: true }).first().waitFor()
-  await page.locator('[data-tip="切换知识库"]:visible').first().click()
-  await page.getByText('Synthetic private', { exact: true }).first().click()
-  await page.locator('.dsk-root').getByText('Synthetic private', { exact: true }).first().waitFor()
+
+  const selected = page.getByRole('checkbox', { name: 'Synthetic office', exact: true })
+  await selected.waitFor()
+  assert.equal(await selected.isChecked(), true)
+  await page.getByRole('checkbox', { name: 'Synthetic private', exact: true }).check()
+  await page.getByRole('button', { name: '取消更改', exact: true }).click()
   assert.equal((await call('grant.get', { libraryId: other.libraryId, sessionId })).access, 'off')
   await page.getByRole('dialog').last().waitFor({ state: 'hidden', timeout: 4000 })
   await page.getByRole('button', { name: 'New session', exact: true }).first().click({ timeout: 4000 })
+  await until(
+    async () => ((await call('session.list', { limit: 1 })).items[0]?.id || sessionId) !== sessionId,
+    'new session activation',
+  )
+  await page.locator('[data-composer-input=true]').waitFor()
   await turn(false)
   const first = await call('session.list', { limit: 1 })
   assert.ok(first.nextCursor)
   const next = await call('session.list', { limit: 1, cursor: first.nextCursor })
   assert.equal(next.items[0].id, sessionId)
   assert.notEqual(first.items[0].id, sessionId)
-  await grant('propose', 1)
-  const proposal = await trigger('propose')
-  assert.ok(proposal.proposed)
-  assert.ok(proposal.visible.includes('knowledge_propose'))
-  assert.equal((await call('draft.list', { libraryId })).items[0].origin, 'DSH 会话')
-  assert.equal((await call('item.get', { libraryId, id: own.pageId })).text, evidence)
-  // Add a second, empty authorized scope to delay completion after the real
-  // published page has been selected. Both grants must be removed to hide tools.
+
+  assert.equal((await call('item.get', { libraryId, id: own.docId })).text, evidence)
+  // A second, empty library delays retrieval while both grants are revoked.
   const { id: delayId } = await call('library.create', { name: 'Synthetic barrier' })
   const config = await call('index.config', {
     libraryId: delayId,
     url: indexURL,
+    includeRaw: true,
     enabled: true,
     credentialRef: 'DEEPSEEK_API_KEY',
   })
   if (config.error) throw new Error(config.error)
   const slowGrant = (access, expectedRevision) =>
-    call('grant.set', { libraryId: delayId, sessionId, access, expectedRevision })
+    call('grant.set', {
+      libraryId: delayId,
+      sessionId,
+      raw: access === 'read' ? { all: true } : null,
+      expectedRevision,
+    })
   await slowGrant('read', 0)
   const race = trigger('search')
   let reached = false
@@ -289,18 +295,18 @@ async function verify(indexURL) {
     reached = true
   })
   await until(() => reached, 'Suspended search was not reached', 11000)
-  await grant('off', 2)
+  await grant('off', 1)
   await slowGrant('off', 1)
   release.resolve()
   assert.ok((await race).revoked)
   const stale = await trigger('stale')
   assert.deepEqual(stale.visible, [])
   assert.ok(stale.refused)
-  console.log(
-    'E07',
-    JSON.stringify({ child, proposal: proposal.proposed, inFlightRevoked: true, stale: stale.refused }),
-  )
+  console.log('E07', JSON.stringify({ child, inFlightRevoked: true, stale: stale.refused }))
   await page.getByRole('button', { name: 'Plugins', exact: true }).click()
+  // In 0.4 the switch lives on the selected package's detail page.
+  if (fixture.version.startsWith('0.4.'))
+    await page.getByText('dsh-knowledge', { exact: true }).first().click()
   const toggle = page.getByRole('switch', { name: /^Enable (?:dsh-knowledge|Knowledge|知识库)$/i })
   await toggle.click()
   await entry.waitFor({ state: 'detached' })

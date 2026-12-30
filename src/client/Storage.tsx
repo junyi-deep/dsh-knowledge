@@ -278,16 +278,18 @@ function LibraryUsage({ libraries }: { libraries: Usage[] }) {
       </Btn>
       {expanded && (
         <>
-          {libraries.slice(current * 10, current * 10 + 10).map((item) => (
-            <div key={item.id} className="k-usage-line">
-              <span>{item.name}</span>
-              <span className={item.offline ? 'k-danger' : 'k-hint'}>
-                {item.offline ? '目录离线' : item.custom ? '独立目录' : '跟随全局'}
-              </span>
-              <span>{item.offline ? '—' : size(item.bytes)}</span>
-              <code>{item.path}</code>
-            </div>
-          ))}
+          <div className="k-settings-list scroll" key={current}>
+            {libraries.slice(current * 10, current * 10 + 10).map((item) => (
+              <div key={item.id} className="k-usage-line">
+                <span>{item.name}</span>
+                <span className={item.offline ? 'k-danger' : 'k-hint'}>
+                  {item.offline ? '目录离线' : item.custom ? '独立目录' : '跟随全局'}
+                </span>
+                <span>{item.offline ? '—' : size(item.bytes)}</span>
+                <code>{item.path}</code>
+              </div>
+            ))}
+          </div>
           {total > 1 && (
             <div className="k-pager">
               <Btn

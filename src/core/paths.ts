@@ -73,11 +73,13 @@ export class Paths {
   readonly root: string
   readonly cache: string
   readonly backup: string
-  constructor(
-    public home: string,
-    public config: Layout,
-    readonly originalHome = home,
-  ) {
+  home: string
+  config: Layout
+  readonly originalHome: string
+  constructor(home: string, config: Layout, originalHome = home) {
+    this.home = home
+    this.config = config
+    this.originalHome = originalHome
     this.root = config.root?.path || home
     this.cache = config.cache?.path || join(this.root, 'cache')
     this.backup = config.backup?.path || join(this.root, 'backups')

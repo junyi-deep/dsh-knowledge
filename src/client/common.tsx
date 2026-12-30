@@ -50,9 +50,71 @@ export function useData(call: Call, op: string, params: Row, epoch = 0) {
   }, [call, key])
   return status.key === key ? status : { key }
 }
+function Pager({
+  page,
+  change,
+  next,
+  pages,
+  error,
+}: {
+  page: number
+  change: (n: number) => void
+  next: boolean
+  pages?: number
+  error?: string
+}) {
+  return (
+    <div className="k-pager">
+      {error && <span role="alert">{error}</span>}
+      {(page > 0 || next) && (
+        <>
+          <Btn className="icon" tip="上一页" disabled={!page} onClick={() => change(page - 1)}>
+            <ChevronLeft />
+          </Btn>
+          <span aria-live="polite">
+            第 {page + 1} 页{pages ? ' / 共 ' + pages + ' 页' : ''}
+          </span>
+          <Btn className="icon" tip="下一页" disabled={!next} onClick={() => change(page + 1)}>
+            <ChevronRight />
+          </Btn>
+        </>
+      )}
+    </div>
+  )
+}
+
+// For lists returned as a complete snapshot, e.g. saved connections and backups.
+export function Paged<T>({
+  items,
+  size,
+  children,
+  className = 'k-settings-list',
+}: {
+  items: T[]
+  size: number
+  children: (row: T) => ReactNode
+  className?: string
+}) {
+  const [index, change] = useState(0)
+  const pages = Math.ceil(items.length / size)
+  const page = Math.max(0, Math.min(index, pages - 1))
+  if (!items.length) return null
+  return (
+    <>
+      <div className={className + ' scroll'} key={page}>
+        {items.slice(page * size, (page + 1) * size).map(children)}
+      </div>
+      <Pager page={page} change={change} next={page + 1 < pages} pages={pages} />
+    </>
+  )
+}
+
 export function usePages(call: Call, op: string, input: Row, epoch = 0) {
   const key = JSON.stringify([op, input, epoch])
   const [history, set] = useState<{ key: string; stack: Row[] }>({ key, stack: [] })
+  useEffect(() => {
+    if (history.key !== key) set({ key, stack: [] })
+  }, [history.key, key])
   const stack = key === history.key ? history.stack : []
   const params = stack.at(-1) || {}
   const { value, error } = useData(call, op, { ...input, ...params }, epoch)
@@ -62,55 +124,42 @@ export function usePages(call: Call, op: string, input: Row, epoch = 0) {
     : value?.more && last
       ? { after: last.name, lastId: last.id }
       : null
+  const page = stack.length
   const pager = (
-    <div className="k-pager">
-      {error && <span role="alert">{error}</span>}
-      {(stack.length > 0 || next) && (
-        <>
-          <Btn
-            className="icon"
-            tip="上一页"
-            disabled={!stack.length}
-            onClick={() => set({ key, stack: stack.slice(0, -1) })}
-          >
-            <ChevronLeft />
-          </Btn>
-          <span>第 {stack.length + 1} 页</span>
-          <Btn
-            className="icon"
-            tip="下一页"
-            disabled={!next}
-            onClick={() => set({ key, stack: [...stack, next!] })}
-          >
-            <ChevronRight />
-          </Btn>
-        </>
-      )}
-    </div>
+    <Pager
+      page={page}
+      error={error}
+      next={!!next}
+      pages={value?.total && input.limit ? Math.ceil(value.total / input.limit) : undefined}
+      change={(n) => set({ key, stack: n < page ? stack.slice(0, -1) : [...stack, next!] })}
+    />
   )
-  return { value, items: (value?.items || []) as Row[], pager, loading: !value && !error }
+  return { value, page, items: (value?.items || []) as Row[], pager, error, loading: !value && !error }
 }
 export function Filter({
   query,
   set,
   hint = '搜索',
+  disabled = false,
 }: {
   query: string
   set: (v: string) => void
   hint?: string
+  disabled?: boolean
 }) {
   return (
     <label className="k-filter">
       <Search />
       <Input
         aria-label={hint}
+        disabled={disabled}
         placeholder={hint}
         value={query}
         maxLength={256}
         onChange={(e) => set(e.target.value)}
       />
       {query && (
-        <Btn tip="清除搜索词" className="icon" onClick={() => set('')}>
+        <Btn tip="清除搜索词" disabled={disabled} className="icon" onClick={() => set('')}>
           <X />
         </Btn>
       )}
@@ -137,11 +186,11 @@ export function Choose({
   selected?: string[]
 }) {
   const [query, set] = useState('')
-  const { items, pager, loading } = usePages(call, op, { ...input, query, limit: 30 })
+  const { items, pager, loading, page } = usePages(call, op, { ...input, query, limit: 25 })
   return (
     <Modal title={title} close={close}>
       <Filter query={query} set={set} hint={'搜索' + title.replace(/选择|切换/, '')} />
-      <div className="k-choices scroll">
+      <div key={page} className="k-choices scroll">
         {items.map((r) => (
           <Btn className="nav" key={r.id} tip={r.path || r.name || r.title || r.id} onClick={() => select(r)}>
             <span className="k-truncate">{r.path || r.name || r.title || r.id}</span>
@@ -160,10 +209,12 @@ export function Save({
   children,
   tip,
   className = 'primary',
+  disabled = false,
 }: {
   run: () => Promise<void>
   children: ReactNode
   tip: string
+  disabled?: boolean
   className?: string
 }) {
   const [busy, set] = useState(false),
@@ -179,7 +230,7 @@ export function Save({
       <Btn
         tip={tip}
         className={className}
-        disabled={busy}
+        disabled={busy || disabled}
         onClick={async () => {
           if (lock.current) return
           lock.current = true

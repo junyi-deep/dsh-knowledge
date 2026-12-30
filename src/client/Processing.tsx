@@ -8,11 +8,12 @@ import {
   RotateCcw,
   Image as Photo,
   X,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   RefreshCw,
 } from 'lucide-react'
-import { Btn, Input } from '../ui'
+import { Btn, Input, Menu } from '../ui'
 import { type Row, type Call, useData, Filter, Save } from './common'
 
 const labels: Row = {
@@ -103,9 +104,15 @@ function Toggle({
     </label>
   )
 }
+const visionScopes: Record<string, string> = {
+  off: '不使用视觉模型',
+  missing: '图片和扫描页',
+  figures: '图片、扫描页和 PDF 插图页',
+}
+
 function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Call; update: () => void }) {
   const [draft, change] = useState(data.config),
-    [nonce, load] = useState(0)
+    [nonce, load] = useState(data.config.vision === 'off' ? 0 : 1)
   const [allow, confirm] = useState(false)
   const models = useData(call, nonce ? 'media.models' : '', {}, nonce)
   const amend = (x: Row) => {
@@ -115,6 +122,17 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
   const modelKey = (x: Row) => JSON.stringify([x.provider, x.model])
   const items: Row[] = models.value?.items || []
   const configured = !!draft.model && draft.vision !== 'off'
+  const choices: Row[] = items.map((m) => ({
+    ...m,
+    name:
+      m.label +
+      ' / ' +
+      m.model +
+      (items.some((other) => other !== m && other.label === m.label && other.model === m.model)
+        ? ' · ' + m.provider
+        : ''),
+  }))
+  const selected = choices.find((m) => modelKey(m) === modelKey(draft))
   const local = useData(call, 'source.ocrStatus', {})
   const dirty = JSON.stringify(draft) !== JSON.stringify(data.config)
   return (
@@ -125,22 +143,23 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
       </Toggle>
       <span className="k-hint">{local.value?.message || local.error}</span>
       <div className="k-proc-row">
-        <label>
-          图片理解
-          <select
-            aria-label="图片解析范围"
-            data-tip="选择允许解析的图片范围"
-            value={draft.vision}
-            onChange={(e) => {
-              amend({ vision: e.target.value })
-              if (e.target.value !== 'off') load((v) => v + 1)
-            }}
-          >
-            <option value="off">不使用视觉模型</option>
-            <option value="missing">独立图片和疑似扫描页</option>
-            <option value="figures">另含有插图的 PDF 页</option>
-          </select>
-        </label>
+        <span>图片理解</span>
+        <Menu
+          tip="图片解析范围"
+          className="k-proc-select"
+          items={Object.entries(visionScopes).map(([vision, label]) => ({
+            label,
+            selected: draft.vision === vision,
+            action: () => {
+              if (vision === draft.vision) return
+              amend(vision === 'off' ? { vision, autoVision: false } : { vision })
+              if (vision !== 'off' && !nonce) load(1)
+            },
+          }))}
+        >
+          <span className="k-truncate">{visionScopes[draft.vision]}</span>
+          <ChevronDown />
+        </Menu>
         {draft.vision !== 'off' && (
           <Btn tip="读取 DSH 中能接收图片的模型" onClick={() => load((v) => v + 1)}>
             <RefreshCw />
@@ -150,30 +169,36 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
       </div>
       {draft.vision !== 'off' && (
         <>
-          <label>
-            DSH 视觉模型
-            <select
-              data-tip="仅列出声明支持图片输入的模型"
-              aria-label="选择 DSH 视觉模型"
-              value={configured ? modelKey(draft) : ''}
-              onChange={(e) => {
-                const v = items.find((o) => modelKey(o) === e.target.value)
-                amend({ provider: v?.provider || '', model: v?.model || '' })
-              }}
+          <p className="k-hint">
+            {draft.vision === 'missing'
+              ? '仅处理独立图片，以及 PDF 中没有文字或疑似扫描的少字页。'
+              : '包括独立图片和扫描页，也处理已有正文的 PDF 插图页。同批按页去重。可手动指定漏检的插图页。'}
+            {draft.ocr &&
+              draft.autoVision &&
+              '本机识别和模型解析会分别执行，识别成功的页面也可能发送给模型。'}
+          </p>
+          <div className="k-proc-row">
+            <span>DSH 视觉模型</span>
+            <Menu
+              tip="选择 DSH 视觉模型"
+              className="k-proc-select"
+              items={[
+                { label: '请选择', selected: !configured, action: () => amend({ provider: '', model: '' }) },
+                ...choices.map((m) => ({
+                  label: m.name,
+                  selected: m === selected,
+                  action: () => {
+                    if (m !== selected) amend({ provider: m.provider, model: m.model })
+                  },
+                })),
+              ]}
             >
-              <option value="">请选择</option>
-              {configured && !items.some((v) => modelKey(v) === modelKey(draft)) && (
-                <option value={modelKey(draft)}>
-                  {draft.provider} · {draft.model}
-                </option>
-              )}
-              {items.map((v) => (
-                <option value={modelKey(v)} key={modelKey(v)}>
-                  {v.label} / {v.model}
-                </option>
-              ))}
-            </select>
-          </label>
+              <span className="k-truncate">
+                {configured ? selected?.name || draft.provider + ' · ' + draft.model : '请选择'}
+              </span>
+              <ChevronDown />
+            </Menu>
+          </div>
           {nonce > 0 && !items.length && (
             <p className="k-hint">
               {models.error ||
@@ -183,7 +208,7 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
             </p>
           )}
           <Toggle checked={draft.autoVision} set={(autoVision) => amend({ autoVision })}>
-            同步或手动导入后自动发送上述范围的图片
+            自动解析新增和更新的资料（关闭时需手动发起）
           </Toggle>
           <label>
             每天最多调用{' '}
@@ -198,10 +223,10 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
             次 · 今天已用 {data.usage} 次（UTC）
           </label>
           <p className="k-hint">
-            模型会收到单张图片或整页预览，DSH
-            可能保留附件，提供方可能收费。转写和图像解读将单独标注，并按该资料已有的会话、索引和发布设置使用。请对照原图核实。
+            模型接收单张图片或 PDF 整页预览，包含页面上的正文。DSH
+            可能保留附件，提供方可能收费。转写和图像解读将单独标注，并按该资料已有的会话和索引设置使用。请对照原图核实。
           </p>
-          {dirty && (
+          {dirty && configured && (
             <Toggle checked={allow} set={confirm}>
               授权当前来源按上述范围使用 {draft.provider} / {draft.model}
             </Toggle>
@@ -359,7 +384,13 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
       <details className="k-proc-policy" open={docId ? undefined : true}>
         <summary data-tip="设置此来源的本机识别与视觉模型">
           来源设置 · {data.config.ocr ? '自动识别' : '按需识别'} ·{' '}
-          {data.config.vision === 'off' ? '图片不发给模型' : data.config.model}
+          {data.config.vision === 'off'
+            ? '图片不发给模型'
+            : (data.config.autoVision ? '自动解析' : '手动解析') +
+              ' · ' +
+              visionScopes[data.config.vision] +
+              ' · ' +
+              data.config.model}
         </summary>
         <Policy
           key={sourceId + ':' + data.version}
@@ -410,11 +441,13 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
           </strong>
           <span>
             {confirm.mode === 'vision'
-              ? '将按已保存的范围向 ' +
+              ? (confirm.p && data.config.vision === 'figures'
+                  ? '即使未检测到插图，也会将指定的第 ' + confirm.p + ' 页完整预览发送给 '
+                  : '将按「' + visionScopes[data.config.vision] + '」范围把图片或整页预览发送给 ') +
                 data.config.provider +
                 ' / ' +
                 data.config.model +
-                ' 发送图片或完整页面，可能产生费用。'
+                '，可能产生费用。'
               : confirm.mode === 'audit'
                 ? '仅在本机重新检查文字层，不会重写已有正文。'
                 : confirm.mode === 'ocr'

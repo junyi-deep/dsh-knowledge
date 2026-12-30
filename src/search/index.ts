@@ -1,4 +1,7 @@
+import type { Retrieval } from '../shared/retrieval.ts'
+import { localRef, type ManagedXerj } from './managed.ts'
 import type { DatabaseSync } from 'node:sqlite'
+import { evidenceSupport, queryTerms } from '../core/retrieval.ts'
 import { generation, state, type Config, type Progress } from './state.ts'
 import {
   chunkId,
@@ -18,44 +21,29 @@ import {
 
 export type { IndexItem } from './xerj.ts'
 export interface SearchEnvironment {
+  managed?: ManagedXerj
   db: DatabaseSync
   dir: string
   resolveCredential(name: string): Promise<string | undefined>
-  getItem(libraryId: string, kind: Kind, id: string): IndexItem | undefined
-  listIds(libraryId: string, kind: Kind, after: string, limit: number): string[]
+  getItem(libraryId: string, kind: Kind, id: string, managed: boolean): IndexItem | undefined
+  listIds(libraryId: string, kind: Kind, after: string, limit: number, managed: boolean): string[]
 }
 export interface SearchArgs {
   libraryId: string
   query: string
   limit: number
   raw: boolean
+  beforeQuery?: () => void
+  settings?: Retrieval
   mode?: Mode
 }
 export interface Result {
   id: string
   kind: Kind
   revision: string
+  similarity?: number
   excerpt?: string
   location?: string
-}
-
-async function reconcile(client: Client, gen: string, id: string, item?: IndexItem) {
-  // A previous write might have reached XERJ just before a crash. Read the
-  // actual live out-edges instead of assuming local delivery receipts survived.
-  const current = await client.edges(gen, id, true)
-  const wanted = new Map<string, { target: string; type: string }>()
-  for (const edge of item?.links ?? []) {
-    if (edge.target && edge.type && edge.target !== id)
-      wanted.set(JSON.stringify([edge.target, edge.type]), edge)
-  }
-  if (wanted.size > 1000) throw new IndexError('单页关系超过 XERJ 一次可核对的上限')
-  for (const edge of current) {
-    if (edge.src !== 'page:' + id) continue
-    const key = JSON.stringify([edge.dst.slice(5), edge.type])
-    if (edge.evidence?.revision === item?.revision && wanted.delete(key)) continue
-    await client.retire(gen, edge)
-  }
-  if (item) for (const { target, type } of wanted.values()) await client.link(gen, item, target, type)
 }
 
 function signalFor(life: AbortSignal, signal?: AbortSignal) {
@@ -63,25 +51,6 @@ function signalFor(life: AbortSignal, signal?: AbortSignal) {
 }
 function clamp(n: number) {
   return Math.max(1, Math.min(100, Math.trunc(n) || 10))
-}
-
-// MiniLM treats many Chinese characters as unknown tokens. Promote adjacent
-// matches over isolated characters, while retaining fragmented paraphrases.
-function support(query: string, mode: Mode, backend: string) {
-  const q = query.normalize('NFKC').toLowerCase()
-  if (mode === 'semantic' || backend === 'proxy') return () => 0
-  if (/^[a-z0-9_.:-]*\d[a-z0-9_.:-]*$/.test(q) && /[-_:]/.test(q))
-    return (body: string) => (body.toLowerCase().includes(q) ? 1 : -1)
-  const pairs = new Set([...q.matchAll(/(?=(\p{Script=Han}{2}))/gu)].map((m) => m[1]))
-  if (pairs.size < 2) return () => 0
-  const han = new Set(q.match(/\p{Script=Han}/gu))
-  const tokens = q.match(/[a-z0-9]{2,}/g) ?? []
-  return (body: string) => {
-    const content = body.normalize('NFKC').toLowerCase()
-    const count = [...pairs, ...tokens].filter((t) => content.includes(t)).length
-    if (count) return count
-    return [...han].filter((t) => content.includes(t)).length >= Math.min(4, han.size) ? 0 : -1
-  }
 }
 
 export function createSearch(env: SearchEnvironment) {
@@ -98,6 +67,12 @@ export function createSearch(env: SearchEnvironment) {
   }
   async function connect(cfg: Config, signal: AbortSignal, read = false) {
     signal.throwIfAborted()
+    if (cfg.credentialRef === localRef) {
+      if (!env.managed) throw new IndexError('请在库设置中启用本机 XERJ')
+      const { url, key } = await env.managed.connect(signal)
+      signal.throwIfAborted()
+      return xerj(url, key, signal, read ? 5000 : 30000)
+    }
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)])
     const key = await new Promise<string | undefined>((resolve) => {
       const abort = () => resolve(undefined)
@@ -111,8 +86,8 @@ export function createSearch(env: SearchEnvironment) {
     if (!key?.trim()) throw new IndexError('未找到 XERJ 凭据，请检查宿主凭据名称')
     return xerj(endpoint(cfg.url), key.trim(), signal, read ? 5000 : 30000)
   }
-  function live(libraryId: string, kind: Kind, id: string) {
-    const item = env.getItem(libraryId, kind, id)
+  function live(libraryId: string, kind: Kind, id: string, cfg: Config) {
+    const item = env.getItem(libraryId, kind, id, cfg.credentialRef === localRef)
     if (item && !item.deleted && item.libraryId === libraryId && item.kind === kind && item.id === id)
       return item
   }
@@ -124,23 +99,22 @@ export function createSearch(env: SearchEnvironment) {
     signal: AbortSignal,
   ) {
     const ops: Operation[] = []
-    const updates: { id: string; kind: Kind; item?: IndexItem; graph: boolean; progress: Progress }[] = []
+    const updates: { id: string; kind: Kind; progress: Progress }[] = []
     const { libraryId } = cfg
     const flush = async () => {
       if (ops.length) await client.write(ops.splice(0))
     }
     for (const { kind, id } of rows) {
       signal.throwIfAborted()
-      if (kind === 'doc' && !cfg.includeRaw) continue
-      const item = live(libraryId, kind, id)
+      if (kind !== 'doc' || !cfg.includeRaw) continue
+      const item = live(libraryId, kind, id, cfg)
       const old = s.progress(gen, kind, id)
       const pieces = item ? chunks(item) : []
       const parts = pieces.length
       const width = Math.max(parts, old?.parts ?? 0)
-      const graph = kind === 'page' && !!(old?.links || item?.links?.length)
       // Keep the largest attempted width even if a bulk only partially commits.
       // A subsequent shorter revision must delete every possible trailing part.
-      s.record(libraryId, gen, kind, id, { revision: '', parts: width, links: +graph })
+      s.record(libraryId, gen, kind, id, { revision: '', parts: width, links: 0 })
       for (let i = 0; i < width; i++) {
         const data = item && i < parts ? document(item, i, pieces[i]) : undefined
         ops.push({ index: indexName(gen, kind), id: chunkId(id, i), data })
@@ -149,14 +123,11 @@ export function createSearch(env: SearchEnvironment) {
       updates.push({
         kind,
         id,
-        item,
-        graph,
-        progress: { revision: item?.revision ?? '', parts, links: item?.links?.length ?? 0 },
+        progress: { revision: item?.revision ?? '', parts, links: 0 },
       })
     }
     await flush()
-    for (const { id, kind, item, graph, progress } of updates) {
-      if (graph) await reconcile(client, gen, id, item)
+    for (const { id, kind, progress } of updates) {
       signal.throwIfAborted()
       s.record(libraryId, gen, kind, id, progress)
     }
@@ -165,21 +136,19 @@ export function createSearch(env: SearchEnvironment) {
   async function synchronize(cfg: Config, rebuild: boolean, background: boolean, signal: AbortSignal) {
     const { libraryId } = cfg
     const gen = rebuild ? generation() : cfg.active
-    const kinds: Kind[] = cfg.includeRaw ? ['page', 'doc'] : ['page']
+    const kinds: Kind[] = ['doc']
     const client = await connect(cfg, signal)
     const version = await client.version()
     let through = rebuild ? s.high(libraryId) : 0
     try {
       if (rebuild) for (const kind of kinds) await client.create(indexName(gen, kind))
-      const backend = await client.backend(indexName(gen, 'page'))
-      if (cfg.includeRaw && (await client.backend(indexName(gen, 'doc'))) !== backend)
-        throw new IndexError('原文和发布页使用了不同的向量后端，请重建索引')
+      const backend = await client.backend(indexName(gen, 'doc'))
       if (rebuild)
         for (const kind of kinds) {
           let cursor = ''
           for (;;) {
             signal.throwIfAborted()
-            const ids = env.listIds(libraryId, kind, cursor, 24)
+            const ids = env.listIds(libraryId, kind, cursor, 24, cfg.credentialRef === localRef)
             if (!ids.length) break
             if (ids.at(-1) === cursor) throw new IndexError('正文清单未向前翻页')
             await project(
@@ -227,7 +196,7 @@ export function createSearch(env: SearchEnvironment) {
       life.throwIfAborted()
     }
     const cfg = s.get(id)
-    if (!cfg.enabled) throw new IndexError('此库尚未启用 XERJ')
+    if (!cfg.enabled || !cfg.includeRaw) throw new IndexError('请在设置中确认允许向 XERJ 发送原文')
     const full = force || !cfg.active
     if (full) building.add(id)
     const task = synchronize(cfg, full, background, life)
@@ -258,19 +227,48 @@ export function createSearch(env: SearchEnvironment) {
     timer = undefined
     for (const controller of scopes.values()) controller.abort()
     scopes.clear()
-    await Promise.allSettled([...tasks.values()])
+    await Promise.allSettled([...tasks.values(), env.managed?.close()])
   }
   async function call(op: string, input: any, signal?: AbortSignal) {
     signal?.throwIfAborted()
     const id = input?.libraryId
     if (typeof id !== 'string' || !id) throw new IndexError('请选择知识库')
-    if (op === 'index.status') return status(id)
+    if (op === 'index.status') return { ...status(id), managed: s.get(id).credentialRef === localRef }
+    if (env.managed) {
+      if (op === 'network.get') return env.managed.network.detail()
+      if (op === 'network.set') {
+        if (env.managed.status().phase)
+          throw new IndexError('正在下载组件，请等待安装完成或取消下载后再修改网络设置。')
+        return env.managed.network.save(input)
+      }
+      if (op === 'index.local') return env.managed.status()
+      if (op === 'index.install') {
+        if (input.confirmed !== true) throw new IndexError('请确认下载 XERJ 与本机模型')
+        return env.managed.install()
+      }
+      if (op === 'index.cancel') {
+        env.managed.cancel()
+        return env.managed.status()
+      }
+    }
     if (op === 'index.config') {
-      const changed = s.configure(s.get(id), input)
+      if (input.managed === true) {
+        if (input.enabled === true && !env.managed?.status().installed)
+          throw new IndexError('请先安装本机组件')
+        input = { ...input, url: 'http://127.0.0.1:9200', credentialRef: localRef }
+      } else if (input.enabled && String(input.credentialRef || '').trim() === localRef)
+        throw new IndexError('此凭据名仅用于本机托管组件')
+      const previous = s.get(id)
+      const changed = s.configure(previous, input)
       if (changed) {
         scopes.get(id)?.abort()
         scopes.delete(id)
         await tasks.get(id)
+        if (
+          previous.credentialRef === localRef &&
+          !env.db.prepare('SELECT 1 FROM kb_xerj WHERE enabled=1 AND credentialRef=? LIMIT 1').get(localRef)
+        )
+          await env.managed?.idle()
       }
       if (!timer || !s.get(id).enabled) return status(id)
     } else if (op !== 'index.rebuild' && op !== 'index.sync') {
@@ -303,18 +301,20 @@ export function createSearch(env: SearchEnvironment) {
   }
 
   async function search(args: SearchArgs, signal?: AbortSignal): Promise<Result[]> {
-    const { libraryId, raw } = args
+    const { libraryId } = args
     const limit = clamp(args.limit)
     const text = args.query.trim().slice(0, 1000)
     if (!text) return []
-    const kind: Kind = raw ? 'doc' : 'page'
-    if (raw && !s.get(libraryId).includeRaw) throw new IndexError('此库未启用 XERJ 原文检索')
+    const kind: Kind = 'doc'
+    if (!s.get(libraryId).includeRaw) throw new IndexError('此库未启用 XERJ 原文检索')
     return read(libraryId, signal, async (client, cfg) => {
       const mode = cfg.backend === 'lexical' ? 'keyword' : (args.mode ?? 'hybrid')
       const index = indexName(cfg.active, kind)
-      const hits = await client.find(index, text, Math.min(200, Math.max(20, limit * 3)), mode)
-      const score = support(text, mode, cfg.backend)
-      const results = new Map<string, { hit: Result; rank: number }>()
+      const size = args.settings?.candidates ?? Math.min(200, Math.max(20, limit * 3))
+      args.beforeQuery?.()
+      const hits = await client.find(index, text, size, mode, args.settings)
+      const score = evidenceSupport(text, cfg.backend === 'proxy' ? 'proxy' : 'builtin')
+      const results = new Map<string, { hit: Result; rank: number; key: string; revision: string }>()
       for (const [position, hit] of hits.entries()) {
         if (hit?._index !== index || !hit._source) continue
         const { key: id, revision, part } = hit._source
@@ -329,55 +329,66 @@ export function createSearch(env: SearchEnvironment) {
         if (!progress?.revision || progress.revision !== revision || part >= progress.parts) continue
         // Fetch the authorized revision again. The remote engine controls rank
         // but never supplies an excerpt or a source locator to the caller.
-        const item = live(libraryId, kind, id)
+        const item = live(libraryId, kind, id, cfg)
         if (!item || item.revision !== revision) {
           s.enqueue(item ?? { libraryId, kind, id, revision, title: '', text: '', deleted: true })
           continue
         }
         const chunk = chunks(item)[part]
         if (!chunk) continue
-        const matches = score(item.title + '\n' + chunk.text)
+        const matches = score?.(item.title + '\n' + chunk.text) ?? 0
         if (matches < 0) continue
-        const rank = position - Math.min(3, matches) * 3
+        const rank = mode === 'semantic' ? position : position - Math.min(3, matches) * 3
         const old = results.get(id)
         if (!old || rank < old.rank)
           results.set(id, {
             rank,
-            hit: { id, kind, revision, excerpt: chunk.text, location: chunk.location || undefined },
+            key: hit._id,
+            revision,
+            hit: {
+              ...(mode === 'semantic' && cfg.backend === 'neural' && Number.isFinite(hit._score)
+                ? { similarity: hit._score }
+                : {}),
+              id,
+              kind,
+              revision: item.sourceRevision || revision,
+              excerpt: chunk.text,
+              location: chunk.location || undefined,
+            },
           })
         if (results.size >= limit && position >= limit + 9) break
       }
-      return [...results.values()]
-        .sort((a, b) => a.rank - b.rank)
-        .slice(0, limit)
-        .map((r) => r.hit)
+      const selected = [...results.values()].sort((a, b) => a.rank - b.rank).slice(0, limit)
+      // RRF always has a first place, even for an unrelated question. Only
+      // check the same query again for unsupported English paraphrases on
+      // neural indexes. Never add new candidates from this second lookup.
+      if (
+        mode === 'hybrid' &&
+        args.settings?.filter &&
+        cfg.backend === 'neural' &&
+        selected.length &&
+        /^[\x20-\x7e]+$/.test(text)
+      ) {
+        const terms = queryTerms(text.toLowerCase())
+        const first = selected[0].hit.excerpt?.toLowerCase() || ''
+        if (terms.length >= 2 && !terms.some((t) => first.includes(t))) {
+          args.beforeQuery?.()
+          try {
+            const check = await client.find(index, text, Math.min(10, size), 'semantic')
+            for (const ref of check) {
+              if (ref?._index !== index || !Number.isFinite(ref._score)) continue
+              const r = results.get(ref._source?.key)
+              if (r && ref._id === r.key && ref._source.revision === r.revision) r.hit.similarity = ref._score
+            }
+          } catch {
+            signal?.throwIfAborted()
+            // A failed cross-check supplies no additional relevance signal.
+          }
+        }
+      }
+      return selected.map((r) => r.hit)
     })
   }
 
-  async function neighbors(
-    args: { libraryId: string; pageId: string; limit: number },
-    signal?: AbortSignal,
-  ): Promise<string[]> {
-    const { libraryId, pageId } = args
-    return read(libraryId, signal, async (client, cfg) => {
-      const edges = await client.edges(cfg.active, pageId)
-      const root = live(libraryId, 'page', pageId)
-      if (!root) return []
-      const result = new Set<string>()
-      for (const edge of edges) {
-        const src = edge.src.slice(5),
-          dst = edge.dst.slice(5)
-        if (src === dst || !(src === pageId || dst === pageId)) continue
-        const id = src === pageId ? dst : src
-        const other = live(libraryId, 'page', id)
-        if (!other) continue
-        const source = src === pageId ? root : other
-        if (source.revision !== edge.evidence?.revision) continue
-        if (source.links?.some((l) => l.target === dst && l.type === edge.type)) result.add(id)
-        if (result.size >= clamp(args.limit)) break
-      }
-      return [...result]
-    })
-  }
-  return { start, close, enqueue: s.enqueue, call, search, neighbors }
+  return { start, close, enqueue: s.enqueue, call, search }
 }

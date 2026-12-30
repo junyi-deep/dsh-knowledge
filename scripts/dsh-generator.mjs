@@ -40,15 +40,13 @@ function task() {
   }
   if (input.kind !== 'agent' || input.prompt !== question)
     throw new Error('Synthetic evaluation prompt required')
-  const tools = z
-    .array(z.enum(['knowledge_search', 'knowledge_read', 'knowledge_neighbors', 'knowledge_propose']))
-    .parse(input.tools)
+  const tools = z.array(z.enum(['knowledge_search', 'knowledge_read'])).parse(input.tools)
   return [
     'Decide the next action for a knowledge-base assistant. No external actions are available.',
     'If a lookup is needed, return ONLY one JSON object in this format without markdown: ' +
-      '{"type":"tool_use","name":"knowledge_search","input":{"query":"page title"}} or ' +
+      '{"type":"tool_use","name":"knowledge_search","input":{"query":"document title"}} or ' +
       '{"type":"tool_use","name":"knowledge_read","input":{"libraryId":"...","pageId":"..."}}.',
-    'Use search for a page title and read the exact matching page to verify the source before giving an answer.',
+    'Use search for a document title and read the exact matching document to verify the source before giving an answer.',
     'Use only listed tools. If no tools are available respond exactly 无已授权知识库. If a verified quotation is available, answer in Chinese and cite [1].',
     JSON.stringify({ question, tools, results: input.results.map(redact) }),
   ].join('\n')

@@ -13,6 +13,8 @@ import { fail, type Row, type Store } from './store.ts'
 export class KnowledgeMap {
   private timer?: ReturnType<typeof setTimeout>
   private input?: ConceptInput
+  private cursor = 0
+  private lastGraph?: { key: string; changes: number; version: number; result: Row }
   constructor(private s: Store) {
     s.tx(() => initConcepts(s))
   }
@@ -21,10 +23,18 @@ export class KnowledgeMap {
     this.timer = setTimeout(() => {
       this.timer = undefined
       try {
-        const rows = this.input ? [this.input] : pendingConcepts(this.s, undefined, 12)
+        // Walk the catalog once per pass. At the end, wrap to pick up any
+        // earlier revisions that changed or resumed while we were working.
+        let rows = this.input ? [this.input] : pendingConcepts(this.s, undefined, 12, this.cursor)
+        if (!rows.length && this.cursor) {
+          this.cursor = 0
+          rows = pendingConcepts(this.s, undefined, 12)
+        }
         if (!rows.length) return
         const deadline = Date.now() + 14
-        for (const { libraryId: l, id, revision } of rows) {
+        for (const row of rows) {
+          const { libraryId: l, id, revision } = row
+          if ('sequence' in row) this.cursor = row.sequence
           try {
             const input = this.input ?? conceptInput(this.s, l, id, revision)
             const step = advanceConcepts(this.s, input, deadline)
@@ -53,8 +63,10 @@ export class KnowledgeMap {
     clearTimeout(this.timer)
     this.timer = undefined
     this.input = undefined
+    this.cursor = 0
+    this.lastGraph = undefined
   }
-  hits(l: string, q: string, n: number, scope?: { docIds?: string[]; sourceIds?: string[] }): Row[] {
+  hits(l: string, q: string, n: number, scope?: import('./grants.ts').DocumentScope): Row[] {
     return conceptHits(this.s, l, q, n, scope)
   }
   call(op: string, i: Row) {
@@ -79,9 +91,24 @@ export class KnowledgeMap {
     }
     if (op === 'concept.resolve') return s.tx(() => conceptCall(s, op, i))
     if (op !== 'concept.graph') fail('未知图谱操作')
+    // Cache only the most recent settled owner viewport. Both our own
+    // writes and commits from another connection invalidate it. Session and
+    // MCP retrieval always use hits() with the live permission checks.
+    const { requestId, ...params } = i
+    const key = JSON.stringify(params)
+    const { changes } = s.one('SELECT total_changes() AS changes')!
+    const version = s.one('PRAGMA data_version')!.data_version
+    if (
+      this.lastGraph?.key === key &&
+      this.lastGraph.changes === changes &&
+      this.lastGraph.version === version
+    )
+      return this.lastGraph.result
     const data = conceptCall(s, op, i)
     const { pending, failed } = data.progress
+    const result = { ...data, pending, failed }
+    this.lastGraph = pending ? undefined : { key, changes, version, result }
     if (pending) this.wake()
-    return { ...data, pending, failed }
+    return result
   }
 }

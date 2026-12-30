@@ -18,7 +18,7 @@ export async function createKnowledge(env: Environment) {
     string,
     { ok: (value: any) => void; fail: (err: Error) => void; signal?: AbortSignal }
   >()
-  const visionCalls = new Map<string, AbortController>()
+  const modelCalls = new Map<string, AbortController>()
   const lifetime = new AbortController()
   let stopped = false
   const stop = (err: Error) => {
@@ -31,26 +31,29 @@ export async function createKnowledge(env: Environment) {
   worker.on('exit', () => stop(new Error('知识库工作线程已停止')))
   worker.on('message', async (message) => {
     const { id, kind, value, error, code } = message
-    if (kind === 'abortVision') {
-      visionCalls.get(id)?.abort()
+    if (kind === 'abortModel') {
+      modelCalls.get(id)?.abort()
       return
     }
-    if (kind === 'vision') {
+    if (kind === 'vision' || kind === 'rerank') {
       const ctrl = new AbortController()
-      visionCalls.set(id, ctrl)
+      modelCalls.set(id, ctrl)
       try {
-        if (!env.askVision) throw Error()
-        const text = await env.askVision(value, AbortSignal.any([ctrl.signal, lifetime.signal]))
+        const signal = AbortSignal.any([ctrl.signal, lifetime.signal])
+        const text =
+          kind === 'vision' ? await env.askVision?.(value, signal) : await env.askModel?.(value, signal)
+        if (!text) throw Error()
         if (!stopped) worker.postMessage({ kind: 'answer', id, value: text })
       } catch {
         if (!stopped)
           worker.postMessage({
             kind: 'answer',
             id,
-            error: '图片解析失败，请检查所选模型的图片输入能力、凭据和网络',
+            error:
+              kind === 'vision' ? '图片解析失败，请检查所选模型的图片输入能力、凭据和网络' : '模型重排失败',
           })
       } finally {
-        visionCalls.delete(id)
+        modelCalls.delete(id)
       }
       return
     }

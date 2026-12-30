@@ -1,16 +1,17 @@
+import type { Retrieval } from '../shared/retrieval.ts'
 import { createHash } from 'node:crypto'
 
-export type Kind = 'page' | 'doc'
+export type Kind = 'doc'
 export interface IndexItem {
   libraryId: string
   kind: Kind
   id: string
   revision: string
+  sourceRevision?: string
   title: string
   text: string
   deleted?: boolean
   segments?: { location: string; text: string }[]
-  links?: { target: string; type: string }[]
 }
 
 export type Backend = 'lexical' | 'neural' | 'proxy' | 'unknown'
@@ -37,7 +38,7 @@ export function endpoint(input: unknown): string {
   return url.origin
 }
 
-// Each generation has its own page index, optional document index and brain.
+// Each generation has its own document index.
 // Only these generated names can reach the request path.
 export function indexName(gen: string, kind: Kind) {
   return gen + '-' + kind
@@ -72,14 +73,6 @@ export function document(item: IndexItem, part: number, chunk: Chunk) {
 }
 
 export type Operation = { index: string; id: string; data?: ReturnType<typeof document> }
-export type Edge = {
-  src: string
-  dst: string
-  type: string
-  edge_id: string
-  evidence?: { revision?: string }
-}
-
 function check(status: number) {
   if (status === 401 || status === 403) throw new IndexError('XERJ 鉴权失败，请检查凭据和索引权限')
   if (status === 429) throw new IndexError('XERJ 暂停写入或限流，请检查磁盘余量和服务负载')
@@ -181,20 +174,22 @@ export function xerj(url: string, key: string, signal: AbortSignal, timeout = 30
       )
         throw new IndexError('重建校验失败，抽样版本不一致')
     },
-    async find(index: string, text: string, size: number, mode: Mode) {
+    async find(index: string, text: string, size: number, mode: Mode, settings?: Retrieval) {
       const keyword = { match: { body: text } }
       const semantic = { semantic: { field: 'body', query: text, k: size } }
       const hybrid = {
         hybrid: {
           queries: [
-            { query: keyword, weight: 2 },
-            { query: semantic, weight: 1 },
+            { query: keyword, weight: settings?.keywordWeight ?? 2 },
+            { query: semantic, weight: settings?.semanticWeight ?? 1 },
           ],
         },
       }
       const query = mode === 'keyword' ? keyword : mode === 'semantic' ? semantic : hybrid
+      const minimum = settings?.[`${mode}Score`]
       const result = await request('/' + index + '/_search', 'POST', {
         size,
+        ...(minimum == null ? {} : { min_score: minimum }),
         _source: ['key', 'revision', 'part'],
         query,
       })
@@ -202,44 +197,10 @@ export function xerj(url: string, key: string, signal: AbortSignal, timeout = 30
         throw new IndexError('XERJ 检索未完成')
       return result.hits.hits as Array<{
         _index: string
+        _score?: number
         _id: string
         _source: { key: string; revision: string; part: number }
       }>
-    },
-    async edges(brain: string, id: string, out = false): Promise<Edge[]> {
-      const qs = new URLSearchParams({
-        node: 'page:' + id,
-        hops: '1',
-        direction: out ? 'out' : 'both',
-        limit: '1000',
-      })
-      const result = await request('/_graph/' + brain + '/ego?' + qs, 'GET', undefined, true)
-      if (!result) return []
-      if (result.brain !== brain || !Array.isArray(result.edges)) throw new IndexError('XERJ 图谱响应无效')
-      if (out && result.not_shown?.edges_clipped) throw new IndexError('单页出边超过 XERJ 增量核对上限')
-      return result.edges.filter(
-        (e: any) =>
-          e.invalid_at == null &&
-          e.hop === 1 &&
-          typeof e.src === 'string' &&
-          typeof e.dst === 'string' &&
-          typeof e.type === 'string' &&
-          e.src.startsWith('page:') &&
-          e.dst.startsWith('page:') &&
-          /^[0-9a-f]{32}$/.test(e.edge_id),
-      )
-    },
-    async retire(brain: string, edge: Edge) {
-      await request('/_graph/' + brain + '/link/' + edge.edge_id, 'DELETE', undefined, true)
-    },
-    async link(brain: string, item: IndexItem, target: string, type: string) {
-      const data = await request('/_graph/' + brain + '/link', 'POST', {
-        src: 'page:' + item.id,
-        dst: 'page:' + target,
-        type,
-        evidence: { source: item.id, revision: item.revision },
-      })
-      if (!data.edge_id) throw new IndexError('XERJ 未确认关系写入')
     },
   }
 }

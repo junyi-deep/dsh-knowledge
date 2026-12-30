@@ -27,7 +27,7 @@ const sheet = postcss.parse(
       'src/client/knowledge.css',
       'src/client/sync.css',
       'src/client/grants.css',
-      'src/client/publish.css',
+      'src/client/tags.css',
       'src/client/reading.css',
       'src/client/processing.css',
       'src/client/relations.css',

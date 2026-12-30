@@ -26,7 +26,6 @@ type Transfer = {
   name: string
   size: number
   offset: number
-  folderId: string
   timer: NodeJS.Timeout
 }
 const uploads = new Map<string, Transfer>()
@@ -69,7 +68,7 @@ function duplicate(s: Store, l: string, hash: string) {
 async function collect(
   catalog: Catalog,
   l: string,
-  t: { name: string; dir: string; folderId: string },
+  t: { name: string; dir: string },
   file: string,
   signal: AbortSignal,
   previous?: Row,
@@ -89,7 +88,6 @@ async function collect(
     title: t.name,
     revision: uid(),
     path,
-    folderId: t.folderId,
     text: '',
     status: 'available',
   }
@@ -107,7 +105,7 @@ async function collect(
       return collect(
         catalog,
         l,
-        { ...t, name: row.title, folderId: row.folderId },
+        { ...t, name: row.title },
         path,
         signal,
         {
@@ -140,7 +138,6 @@ async function collect(
   }
   signal.throwIfAborted()
   s.lib(l)
-  s.folder(l, t.folderId)
   if (previous) check(s.row(l, id).version === previous.version, '资料已更改，请刷新后重试')
   const target = original(s, l, hash, format)
   if (!existsSync(target)) {
@@ -193,15 +190,7 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
       )
     const dir = temp(s)
     try {
-      return await collect(
-        catalog,
-        l,
-        { name: row.title, dir, folderId: row.folderId },
-        path,
-        signal,
-        { ...row, ...meta },
-        ocr,
-      )
+      return await collect(catalog, l, { name: row.title, dir }, path, signal, { ...row, ...meta }, ocr)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -214,15 +203,12 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
     )
     check(Number.isSafeInteger(i.size) && i.size > 0 && i.size <= max, '请选择非空文件，单份最大 100 MB')
     check(uploads.size < 8, '导入任务过多，请稍后再试')
-    const folderId = i.folderId || ''
-    s.folder(l, folderId)
     const token = uid()
     uploads.set(token, {
       libraryId: l,
       dir: temp(s),
       name,
       size: i.size,
-      folderId,
       offset: 0,
       timer: setTimeout(() => discard(token), 300000).unref(),
     })

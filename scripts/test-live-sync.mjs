@@ -1,4 +1,4 @@
-// macOS DSH Tauri 0.3.0-rc.4. Run after building and packing the local plugin:
+// macOS DSH Tauri. Run after building and packing the local plugin:
 // node scripts/test-live-sync.mjs /absolute/path/to/dsh-knowledge-0.6.0.tgz
 // The isolated host owns the timer. The panel opens only after the cron test.
 import assert from 'node:assert/strict'
@@ -534,6 +534,14 @@ async function diagnosticsTest(base) {
   await latest()
   await page.locator('.sync-detail').getByText('完成，有异常', { exact: true }).first().waitFor()
   await page.getByText('可用 1', { exact: true }).waitFor()
+  const overview = page.locator('.sync-overview')
+  assert(await overview.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+  assert.equal(await button('展开运行信息').getAttribute('aria-expanded'), 'false')
+  await tooltip('展开跳过原因')
+  await page.keyboard.press('Enter')
+  await overview.locator('.sync-reasons').getByText(/BMP/).waitFor()
+  assert(await overview.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+  await click('收起跳过原因')
   await click('查看本次提取失败的文件')
   const error = page.locator('.sync-change .sync-error').first()
   await error.locator('svg').waitFor()

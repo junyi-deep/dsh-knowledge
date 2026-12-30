@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
-import { BookOpen, Database, FileText, Maximize, Minus, Minimize, Plus, Scan } from 'lucide-react'
+import { Database, FileText, FileCode2, Maximize, Minus, Minimize, Plus, Scan } from 'lucide-react'
 import { Btn } from '../ui'
 import { arrange, type Network, type Point, type Vertex } from './relation-map'
 
@@ -14,7 +14,7 @@ const origin = { x: 0, y: 0 }
 const clamp = (z: number) => Math.min(4, Math.max(0.45, z))
 const color = (n: Vertex) => (n.kind === 'concept' && (n.docs || 0) > 1 ? 'shared' : n.kind)
 function radius(n: Vertex) {
-  return n.kind === 'concept'
+  return n.kind === 'concept' || n.kind === 'symbol'
     ? Math.min(20, 8 + Math.sqrt(n.degree + (n.docs || 1)) * 2.1)
     : n.kind === 'source'
       ? 19
@@ -245,7 +245,13 @@ export default function RelationCanvas({ graph, active, select, full, focus }: P
         </svg>
         {nodes.map((n) => {
           const Icon =
-            n.kind === 'source' ? Database : n.kind === 'doc' ? FileText : n.kind === 'page' ? BookOpen : null
+            n.kind === 'source'
+              ? Database
+              : n.kind === 'doc'
+                ? FileText
+                : n.kind === 'code'
+                  ? FileCode2
+                  : null
           return (
             <Btn
               key={n.id}

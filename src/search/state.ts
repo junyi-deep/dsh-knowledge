@@ -1,3 +1,4 @@
+import { localRef } from './managed.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { randomBytes } from 'node:crypto'
 import { endpoint, IndexError, type Backend, type IndexItem, type Kind } from './xerj.ts'
@@ -92,9 +93,10 @@ export function state(db: DatabaseSync) {
       const enabled = input.enabled === true
       const url = endpoint(input.url ?? current.url)
       const ref = String(input.credentialRef ?? current.credentialRef).trim()
-      if ((enabled || ref) && !/^[a-z_][a-z0-9_]{0,127}$/i.test(ref))
+      if (ref !== localRef && (enabled || ref) && !/^[a-z_][a-z0-9_]{0,127}$/i.test(ref))
         throw new IndexError('请使用宿主的 XERJ 凭据名称，请勿粘贴密钥')
       const raw = enabled && input.includeRaw === true
+      if (enabled && !raw) throw new IndexError('请确认允许向 XERJ 发送原文')
       if (
         enabled &&
         current.enabled &&
@@ -115,28 +117,30 @@ export function state(db: DatabaseSync) {
     status(libraryId: string, running: boolean, rebuilding: boolean) {
       const { active, ...cfg } = get(libraryId)
       const indexed = db
-        .prepare("SELECT COUNT(*) n FROM kb_xerj_docs WHERE gen=? AND revision<>''")
+        .prepare("SELECT COUNT(*) n FROM kb_xerj_docs WHERE gen=? AND kind='doc' AND revision<>''")
         .get(active)!.n
-      const pending = db.prepare('SELECT COUNT(*) n FROM kb_xerj_queue WHERE libraryId=?').get(libraryId)!.n
+      const pending = db
+        .prepare("SELECT COUNT(*) n FROM kb_xerj_queue WHERE libraryId=? AND kind='doc'")
+        .get(libraryId)!.n
       return {
         ...cfg,
         indexed: Number(indexed),
         pending: Number(pending),
         rebuilding,
-        ready: !!(running && cfg.enabled && active && !cfg.error),
+        ready: !!(running && cfg.enabled && cfg.includeRaw && active && !cfg.error),
       }
     },
     enqueue(item: IndexItem) {
       // Runs synchronously in the catalog transaction. The latest mutation wins.
       db.prepare(
         `INSERT OR REPLACE INTO kb_xerj_queue(libraryId,kind,id,revision,deleted)
-        SELECT libraryId,?,?,?,? FROM kb_xerj WHERE libraryId=? AND enabled=1 AND (?='page' OR includeRaw=1)`,
+        SELECT libraryId,?,?,?,? FROM kb_xerj WHERE libraryId=? AND enabled=1 AND includeRaw=1 AND ?='doc'`,
       ).run(item.kind, item.id, item.revision, +!!item.deleted, item.libraryId, item.kind)
     },
     due() {
       return db
         .prepare(
-          `SELECT libraryId FROM kb_xerj x WHERE enabled=1 AND retryAt<=? AND
+          `SELECT libraryId FROM kb_xerj x WHERE enabled=1 AND includeRaw=1 AND retryAt<=? AND
         (active='' OR error<>'' OR EXISTS(SELECT 1 FROM kb_xerj_queue q WHERE q.libraryId=x.libraryId))`,
         )
         .all(Date.now())

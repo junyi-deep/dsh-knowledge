@@ -878,10 +878,6 @@ h3 svg {
 .last svg {
   width: 14px;
 }
-.star {
-  fill: #ecad42;
-  stroke: #ecad42;
-}
 .profile .nav {
   flex: 1;
 }

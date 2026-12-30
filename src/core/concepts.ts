@@ -1,4 +1,5 @@
-import { normalize } from './concept-extract.ts'
+import { scopeFilter, type DocumentScope as Scope } from './grants.ts'
+import { conceptId, normalize } from './concept-extract.ts'
 import { advanceConcepts, conceptInput, conceptProgress, initCoverage } from './concept-index.ts'
 import { fail, pageSize, required, type Row, type Store } from './store.ts'
 
@@ -21,26 +22,29 @@ export function initConcepts(s: Store) {
     CREATE INDEX IF NOT EXISTS kb_concept_right ON kb_concept_claims(libraryId,b);
     CREATE INDEX IF NOT EXISTS kb_concept_family ON kb_concept_claims(libraryId,family,id);
     CREATE INDEX IF NOT EXISTS kb_concept_edge ON kb_concept_claims(libraryId,id);
+    CREATE INDEX IF NOT EXISTS kb_concept_terms ON kb_concept_claims(libraryId,ka,kb,type);
     CREATE TABLE IF NOT EXISTS kb_concept_failures(
       libraryId TEXT, doc TEXT, rev TEXT, reason TEXT,
       PRIMARY KEY(libraryId,doc,rev));
   `)
   initCoverage(s)
 }
-const current = (d: string) => `${d}.kind='doc' AND ${d}.status='available' AND ${d}.review=0`
-export function pendingConcepts(s: Store, libraryId?: string, limit = 10) {
+const current = (d: string) =>
+  `${d}.kind='doc' AND ${d}.status='available' AND ${d}.review=0 AND NOT EXISTS (SELECT 1 FROM kb_code_files cf WHERE cf.libraryId=${d}.libraryId AND cf.id=${d}.id)`
+export function pendingConcepts(s: Store, libraryId?: string, limit = 10, after = 0) {
   return s.all(
-    `SELECT d.libraryId,d.id,d.revision,d.sourceId FROM kb_items d
+    `SELECT d.rowid AS sequence,d.libraryId,d.id,d.revision,d.sourceId FROM kb_items d
     JOIN kb_libraries l ON d.libraryId=l.id AND l.deleted=0
-    WHERE ${current('d')} AND (?='' OR d.libraryId=?)
+    WHERE d.rowid>? AND ${current('d')} AND (?='' OR d.libraryId=?)
     AND NOT EXISTS (SELECT 1 FROM kb_concept_progress r WHERE r.libraryId=d.libraryId AND r.doc=d.id AND r.rev=d.revision AND r.processed=r.total)
     AND NOT EXISTS (SELECT 1 FROM kb_concept_paused a WHERE a.libraryId=d.libraryId AND a.sourceId=d.sourceId)
     AND NOT EXISTS (SELECT 1 FROM kb_concept_failures f WHERE f.libraryId=d.libraryId AND f.doc=d.id AND f.rev=d.revision)
-    LIMIT ?`,
+    ORDER BY d.rowid LIMIT ?`,
+    after,
     libraryId || '',
     libraryId || '',
     pageSize(limit),
-  ) as { libraryId: string; id: string; revision: string; sourceId: string }[]
+  ) as { libraryId: string; id: string; revision: string; sourceId: string; sequence: number }[]
 }
 export function removeConcepts(s: Store, l: string, sourceId: string) {
   s.tx(() => {
@@ -75,7 +79,6 @@ export function indexConcepts(s: Store, l: string, id: string, rev: string, mode
   }
 }
 
-type Scope = { docIds?: string[]; sourceIds?: string[] }
 type Query = {
   where?: string
   args?: Record<string, string>
@@ -86,33 +89,40 @@ type Query = {
   includeDismissed?: boolean
   conflictsOnly?: boolean
 }
-const authorized = (d: string, scope?: Scope) =>
-  scope === undefined
-    ? '1'
-    : `${d}.doc IN (SELECT value FROM json_each($docs) UNION ALL
-       SELECT i.id FROM kb_items i JOIN sync_sources src
-         ON i.libraryId=src.libraryId AND i.sourceId=src.id AND src.deleted=0
-       WHERE i.libraryId=$library AND i.sourceId IN (SELECT value FROM json_each($sources)))`
-
 // Apply the access filter to BOTH sides of a contradiction before evaluating it.
 // E.g., the existence of a restricted disagreement must not change the results
 // for a reader with access only to the original document.
 function factRows(s: Store, l: string, q: Query = {}): Iterable<Row> {
-  const limited = q.scope !== undefined
+  const bindings: Record<string, string> = {}
+  const authorized = (alias: string) => {
+    if (!q.scope) return '1'
+    const filter = scopeFilter(alias, q.scope)
+    let j = 0
+    return filter.sql.replaceAll('?', () => {
+      const name = '$scope' + j
+      bindings[name] = filter.args[j++]
+      return name
+    })
+  }
+  // Two strict ranges let the family index jump over every duplicate of
+  // the same claim. A shared fact can appear in thousands of documents.
+  const competing = (op: '<' | '>') => `SELECT 1 FROM kb_concept_claims r
+       JOIN kb_items x ON x.libraryId=r.libraryId AND x.id=r.doc AND x.revision=r.rev
+       WHERE r.libraryId=c.libraryId AND r.family=c.family AND r.id${op}c.id
+       AND r.decision<>'dismiss' AND ${current('x')} AND ${authorized('x')}`
   const decision = `CASE WHEN c.decision='dismiss' THEN 'dismissed'
       WHEN c.decision='confirm' THEN 'confirmed'
-      WHEN c.family<>'' AND EXISTS(
-       SELECT 1 FROM kb_concept_claims r
-       JOIN kb_items x ON x.libraryId=r.libraryId AND x.id=r.doc AND x.revision=r.rev
-       WHERE r.libraryId=c.libraryId AND r.family=c.family AND r.id<>c.id
-       AND r.decision<>'dismiss' AND ${current('x')} AND ${authorized('r', q.scope)})
+      WHEN c.family<>'' AND EXISTS(${competing('<')} UNION ALL ${competing('>')})
        THEN 'conflict' ELSE 'active' END`
+  // Keep the outer lookup on the primary rowid. Otherwise SQLite may scan
+  // all claims in the library to test membership in a handful of rowids.
+  const narrow = !!(q.args?.$ids || q.args?.$q || q.args?.$needle)
   return s.db
     .prepare(
       `SELECT ${q.brief ? 'c.doc,c.id,c.a,c.b,c.fromName,c.toName' : 'c.*,d.title,d.sourceId'},${decision} AS state
-    FROM kb_concept_claims c
-    JOIN kb_items d ON c.libraryId=d.libraryId AND c.doc=d.id AND c.rev=d.revision
-    WHERE c.libraryId=$library AND ${current('d')} AND ${authorized('c', q.scope)}
+    FROM kb_concept_claims c ${narrow ? 'NOT INDEXED' : ''}
+    ${narrow ? 'CROSS' : ''} JOIN kb_items d ON c.libraryId=d.libraryId AND c.doc=d.id AND c.rev=d.revision
+    WHERE c.libraryId=$library AND ${current('d')} AND ${authorized('d')}
       AND (${q.where || '1'}) ${q.includeDismissed ? '' : "AND c.decision<>'dismiss'"}
       ${q.conflictsOnly ? "AND state='conflict'" : ''}
     ${q.prioritize ? 'ORDER BY ' + q.prioritize : ''}
@@ -122,16 +132,20 @@ function factRows(s: Store, l: string, q: Query = {}): Iterable<Row> {
       $library: l,
       $take: q.take ?? 6001,
       ...q.args,
-      ...(limited
-        ? { $docs: JSON.stringify(q.scope?.docIds || []), $sources: JSON.stringify(q.scope?.sourceIds || []) }
-        : {}),
+      ...bindings,
     })
 }
 function facts(s: Store, l: string, q: Query = {}): Row[] {
   return [...factRows(s, l, q)]
 }
 const adjacent = (ids: string[]) => ({
-  where: 'c.a IN (SELECT value FROM json_each($ids)) OR c.b IN (SELECT value FROM json_each($ids))',
+  // Probe both endpoint indexes separately. On a large library a single OR
+  // can devolve into a scan of every claim sharing the library prefix.
+  where: `c.rowid IN (
+    SELECT rowid FROM kb_concept_claims WHERE libraryId=$library AND a IN (SELECT value FROM json_each($ids))
+    UNION ALL
+    SELECT rowid FROM kb_concept_claims WHERE libraryId=$library AND b IN (SELECT value FROM json_each($ids))
+  )`,
   args: { $ids: JSON.stringify(ids) },
 })
 const permitted = (r: Row) => r.state === 'active' || r.state === 'confirmed'
@@ -148,7 +162,6 @@ type Evidence = ReturnType<typeof point>
 const identities = (r: Row) => (r.b ? [r.a, r.b] : [r.a])
 
 export function conceptHits(s: Store, l: string, query: string, limit: number, scope?: Scope): Row[] {
-  if (scope !== undefined && !scope?.docIds?.length && !scope?.sourceIds?.length) return []
   s.lib(l)
   s.paths.require('library', l)
   const needle = normalize(query.slice(0, 512))
@@ -168,11 +181,39 @@ export function conceptHits(s: Store, l: string, query: string, limit: number, s
   }
   // A frequent mention may occur thousands of times in one book. Apply
   // the result limit to distinct, authorized documents after testing the key.
+  // Probe the existing endpoint indexes for short questions. Keep the exact
+  // label test below, including its Latin word boundaries. Never enumerate
+  // quadratically many candidates for a long prompt.
+  const candidates = new Set<string>()
+  if (needle.length <= 48) {
+    for (let start = 0; start < needle.length; start++) {
+      if (
+        /\s|[\uDC00-\uDFFF]/.test(needle[start]) ||
+        (start && /[a-z0-9]/.test(needle[start]) && /[a-z0-9]/.test(needle[start - 1]))
+      )
+        continue
+      for (let end = start + 1; end <= needle.length; end++) {
+        if (
+          /\s|[\uD800-\uDBFF]/.test(needle[end - 1]) ||
+          (end < needle.length && /[a-z0-9]/.test(needle[end - 1]) && /[a-z0-9]/.test(needle[end]))
+        )
+          continue
+        if (end - start > 1 || needle.length === 1) candidates.add(needle.slice(start, end))
+      }
+    }
+  }
+  const seeds = candidates.size
+    ? adjacent([...candidates].map((key) => conceptId(l, key)))
+    : {
+        where: `c.rowid IN (SELECT rowid FROM kb_concept_claims WHERE libraryId=$library AND
+      (instr($needle,ka)>0 OR (kb<>'' AND instr($needle,kb)>0)))`,
+        args: {},
+      }
   const first = factRows(s, l, {
     scope,
     take: -1,
-    where: "instr($needle,c.ka)>0 OR (c.b<>'' AND instr($needle,c.kb)>0)",
-    args: { $needle: needle },
+    where: seeds.where,
+    args: { ...seeds.args, $needle: needle },
     prioritize: "(c.ka=$needle OR c.kb=$needle) DESC,(c.b<>'') DESC",
   })
   const seen = new Set<string>(),
@@ -263,12 +304,9 @@ function filesAndNeighbors(s: Store, l: string, rows: Row[], i: Row, limit: numb
        instr(lower(d.title),?) OR instr(lower(coalesce(src.name,'手动添加')),?)
        OR EXISTS(SELECT 1 FROM kb_concept_claims c WHERE c.libraryId=d.libraryId AND c.doc=d.id
           AND c.rev=d.revision AND c.decision<>'dismiss' AND (instr(c.ka,?) OR instr(c.kb,?)))
-       OR EXISTS(SELECT 1 FROM kb_refs r JOIN kb_items p ON p.libraryId=r.libraryId AND p.id=r.page AND p.revision=r.revision
-          WHERE r.libraryId=d.libraryId AND r.doc=d.id AND r.sourceRev=d.revision
-          AND p.kind='page' AND p.status='available' AND p.review=0 AND instr(lower(p.title),?)))
+       )
        ORDER BY d.updated DESC,d.id LIMIT ?`,
       l,
-      documentQuery,
       documentQuery,
       documentQuery,
       documentQuery,
@@ -342,20 +380,10 @@ function filesAndNeighbors(s: Store, l: string, rows: Row[], i: Row, limit: numb
       if (!names.has(key)) names.set(key, key === r.a ? r.fromName : r.toName)
     }
   }
-  const pages = s.all(
-    `SELECT DISTINCT r.doc,p.id,p.title FROM kb_refs r
-    JOIN kb_items p ON p.libraryId=r.libraryId AND p.id=r.page AND p.revision=r.revision
-    JOIN kb_items d ON d.libraryId=r.libraryId AND d.id=r.doc AND d.revision=r.sourceRev
-    WHERE r.libraryId=? AND p.kind='page' AND p.status='available' AND p.review=0
-      AND r.doc IN (SELECT value FROM json_each(?)) LIMIT 501`,
-    l,
-    selectedIds,
-  )
   const files = selected.map((d) => ({
     ...d,
     conceptCount: mentions.get(d.id)?.size || 0,
     concepts: [...(mentions.get(d.id)?.keys() || [])].slice(0, 60).map((id) => names.get(id)!),
-    pages: pages.filter((p) => p.doc === d.id).map(({ id, title }) => ({ id, title })),
   }))
   // Document similarity is Jaccard overlap, not a factual relation.
   const pairs: Row[] = []
@@ -402,7 +430,7 @@ function filesAndNeighbors(s: Store, l: string, rows: Row[], i: Row, limit: numb
   return {
     files,
     similar,
-    partial: show.length > similar.length || docs.length > limit || pages.length > 500,
+    partial: show.length > similar.length || docs.length > limit,
   }
 }
 
@@ -440,9 +468,17 @@ function graph(s: Store, l: string, i: Row) {
       rows.push(...read(more.where, more.args).filter((r) => !seen.has(r.doc + '|' + r.id)))
     }
   } else if (query)
-    rows = read('instr(c.ka,$q) OR instr(c.kb,$q) OR instr(c.type,$q) OR instr(lower(d.title),$q)', {
-      $q: query,
-    })
+    rows = read(
+      `c.rowid IN (
+      SELECT rowid FROM kb_concept_claims WHERE libraryId=$library AND (instr(ka,$q) OR instr(kb,$q) OR instr(type,$q))
+      UNION ALL
+      SELECT rowid FROM kb_concept_claims WHERE libraryId=$library AND doc IN
+        (SELECT id FROM kb_items WHERE libraryId=$library AND instr(lower(title),$q))
+    )`,
+      {
+        $q: query,
+      },
+    )
   else rows = read('1', {})
   const clipped = rows.length > 6000
   if (clipped) rows = rows.slice(0, 6000)

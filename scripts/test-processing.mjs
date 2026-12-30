@@ -15,9 +15,13 @@ ctx.fillStyle = 'black'
 ctx.font = '54px Arial'
 ctx.fillText('CableOrbit 009', 50, 160)
 const png = canvas.toBuffer('image/png')
-function raster(n) {
+function raster(n, withText = false) {
   const image = canvas.toBuffer('image/jpeg').toString('latin1')
-  const content = 'q 740 0 0 300 0 0 cm /F Do Q'
+  const content =
+    'q 740 0 0 300 0 0 cm /F Do Q' +
+    (withText
+      ? '\nBT /TypeA 16 Tf 40 50 Td (This is a long text layer containing more than forty letters with a diagram below.) Tj ET'
+      : '')
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count ' +
@@ -32,7 +36,7 @@ function raster(n) {
       '\nendstream',
     '<< /Length ' + content.length + ' >>\nstream\n' + content + '\nendstream',
     ...Array(n).fill(
-      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 740 300] /Resources << /XObject << /F 3 0 R >> >> /Contents 4 0 R >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 740 300] /Resources << /XObject << /F 3 0 R >> /Font << /TypeA << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents 4 0 R >>',
     ),
   ]
   let pdf = '%PDF-1.5\n'
@@ -177,6 +181,50 @@ try {
   })
   await poll(legacy.id, 'done')
   assert.equal((await call('item.get', { id: legacy.id })).status, 'available')
+  // A page with an ordinary text layer and no raster illustration is out of
+  // scope in both batch modes. Only the broader mode admits an explicit page.
+  const textOnly = await call('item.get', { id: legacy.id })
+  const modern = await upload('纯文字.pdf', Buffer.concat([readFileSync(textOnly.path), Buffer.from('\n')]))
+  const request = {
+    ...task,
+    docId: modern.id,
+    revision: (await call('item.get', { id: modern.id })).revision,
+    allowImages: true,
+  }
+  const prior = attempts
+  await call('media.save', {
+    sourceId,
+    version: 2,
+    config: { ...config, autoVision: false, vision: 'missing' },
+    allowImages: true,
+  })
+  const illustrated = await upload('插图和正文.pdf', raster(1, true))
+  const item = await call('item.get', { id: illustrated.id })
+  assert.deepEqual(item.extraction.imagePages, [1])
+  assert.deepEqual(item.extraction.sparsePages, [])
+  const diagram = { ...request, docId: illustrated.id, revision: item.revision }
+  assert.equal((await call('media.start', { ...diagram, version: 3 })).count, 0)
+  await assert.rejects(call('media.start', { ...diagram, version: 3, page: 1 }), /不包含该页/)
+  await assert.rejects(call('media.start', { ...request, version: 3, page: 1 }), /不包含该页/)
+  assert.equal((await call('media.start', { ...request, version: 3 })).count, 0)
+  await call('media.save', {
+    sourceId,
+    version: 3,
+    config: { ...config, autoVision: false },
+    allowImages: true,
+  })
+  assert.equal((await call('media.start', { ...request, version: 4 })).count, 0)
+  assert.equal(attempts, prior)
+  await call('media.start', { ...request, version: 4, page: 1 })
+  await poll(modern.id, 'done')
+  assert.equal(attempts, prior + 1)
+  assert.equal((await call('media.start', { ...diagram, version: 4 })).count, 1)
+  await poll(illustrated.id, 'done')
+  assert.equal(attempts, prior + 2)
+  const next = await call('item.get', { id: illustrated.id })
+  assert.equal((await call('media.start', { ...diagram, revision: next.revision, version: 4 })).count, 0)
+  await call('media.save', { sourceId, version: 4, config: { vision: 'off', autoVision: true } })
+  assert.equal((await call('media.policy', { sourceId })).config.autoVision, false)
   console.log(
     'Legacy audit, repair, image consent, visual citations, page selection, automatic vision, retry, pause, restart, revocation passed',
   )

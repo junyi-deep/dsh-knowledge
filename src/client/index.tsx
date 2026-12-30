@@ -6,13 +6,13 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId, PanelInfo, UsePanelInfo } from '@deepseek-ai/dsh-client-ui-layout/client'
-import { useState, useId, useEffect, useRef, useSyncExternalStore, type ComponentProps } from 'react'
+import { useState, useId, useEffect, useLayoutEffect, useRef, type ComponentProps } from 'react'
 import { createPortal } from 'react-dom'
 import { Library, LibraryBig } from 'lucide-react'
 import { bundleName, contribution, type KnowledgeRemote } from '../shared/remote'
 import Panel from './Panel'
 import { install } from '../tooltip.js'
-import { ConversationDock, ConversationGrant } from './Grant'
+import { ConversationGrant } from './Grant'
 
 export const name = 'dsh-knowledge-client'
 export const inject = ['remote', 'slots', 'layout', 'uiWorkspace']
@@ -27,31 +27,38 @@ function caller(remote: KnowledgeRemote) {
     return reply.data
   }
 }
-type Target = { sessionId: string; sessionLibraryId?: string }
 type Props = Pick<ComponentProps<typeof Panel>, 'call' | 'pickDirectory'> & {
   usePanelInfo: UsePanelInfo
-  target: () => Target | undefined
-  subscribe: (notify: () => void) => () => void
 }
-function Seat({ usePanelInfo, target, subscribe, ...props }: Props) {
+function Seat({ usePanelInfo, ...props }: Props) {
   const active = usePanelInfo((state: PanelInfo) => state.activePanelId === panelId)
-  const selection = useSyncExternalStore(subscribe, target)
   return (
     <div hidden={!active} style={{ height: '100%', minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
-      <Panel {...props} active={active} {...selection} />
+      <Panel {...props} active={active} />
     </div>
   )
 }
 function Tip({ anchor, id, label }: { anchor: DOMRect; id?: string; label: string }) {
+  const bubble = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const tip = bubble.current
+    if (!tip) return
+    const { width, height } = tip.getBoundingClientRect()
+    const left = anchor.left + (anchor.width - width) / 2
+    const top = anchor.top - height - 6
+    tip.style.left = Math.max(6, Math.min(left, window.innerWidth - width - 6)) + 'px'
+    tip.style.top =
+      Math.max(6, Math.min(top >= 6 ? top : anchor.bottom + 6, window.innerHeight - height - 6)) + 'px'
+  }, [anchor, label])
   return createPortal(
     <span
+      ref={bubble}
       id={id}
       role="tooltip"
       style={{
         position: 'fixed',
         zIndex: 2147483646,
-        top: Math.min(anchor.bottom + 6, window.innerHeight - 40),
-        left: Math.max(6, Math.min(anchor.left + anchor.width / 2 - 82, window.innerWidth - 190)),
+        maxWidth: 'calc(100vw - 12px)',
         color: 'white',
         background: '#262626',
         padding: '6px 10px',
@@ -108,27 +115,34 @@ function Mark({ size }: SidebarPanelIconOwnerProps) {
     </>
   )
 }
-function Access({
-  sessionId,
-  open,
-  call,
-}: {
-  sessionId: string
-  open: (id: string, libraryId?: string) => void
-  call: Props['call']
-}) {
-  const [dialog, show] = useState(false)
-  useEffect(() => show(false), [sessionId])
+function Access({ sessionId, call }: { sessionId: string; call: Props['call'] }) {
+  const [dialog, show] = useState<string>()
+  useEffect(() => {
+    show(undefined)
+    setAnchor(undefined)
+  }, [sessionId])
   const id = useId()
   const [anchor, setAnchor] = useState<DOMRect>()
-  const label = '为当前会话添加资料'
+  const label = '配置当前会话的知识库'
   return (
     <>
       <button
         type="button"
         aria-label={label}
+        data-tip={label}
+        aria-haspopup="dialog"
+        aria-expanded={!!dialog && dialog === sessionId}
         aria-describedby={anchor ? id : undefined}
         style={{
+          // This DSH slot lives outside .dsk-root. Native button chrome would
+          // shrink the icon inside the 28px control. Keep the focus outline.
+          appearance: 'none',
+          WebkitAppearance: 'none',
+          boxSizing: 'border-box',
+          border: 0,
+          padding: 0,
+          margin: 0,
+          boxShadow: 'none',
           display: 'inline-flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -136,9 +150,11 @@ function Access({
           width: 28,
           flexShrink: 0,
           cursor: 'pointer',
-          borderRadius: 7,
-          background: anchor ? 'color-mix(in srgb,currentColor 8%,transparent)' : 'transparent',
-          color: 'inherit',
+          borderRadius: 'var(--dsw-radius-sm, 7px)',
+          background: anchor
+            ? 'var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent))'
+            : 'transparent',
+          color: 'var(--dsw-alias-label-secondary, inherit)',
         }}
         onPointerEnter={(e) => {
           if (e.pointerType === 'mouse') setAnchor(e.currentTarget.getBoundingClientRect())
@@ -153,19 +169,14 @@ function Access({
         }}
         onClick={() => {
           setAnchor(undefined)
-          show(true)
+          show(sessionId)
         }}
       >
         <LibraryBig size={17} aria-hidden />
         {anchor && <Tip anchor={anchor} id={id} label={label} />}
       </button>
-      {dialog && (
-        <ConversationGrant
-          sessionId={sessionId}
-          call={call}
-          close={() => show(false)}
-          manage={(libraryId) => open(sessionId, libraryId)}
-        />
+      {!!dialog && dialog === sessionId && (
+        <ConversationGrant sessionId={sessionId} call={call} close={() => show(undefined)} />
       )}
     </>
   )
@@ -179,31 +190,14 @@ export async function apply(ctx: Context) {
     return () => tips.dispose()
   })
   ctx.inject(['remote.knowledge'], (scope) => {
-    let session: Target | undefined
-    const listeners = new Set<() => void>()
-    const open = (id: string | undefined, libraryId?: string) => {
-      session = id ? { sessionId: id, sessionLibraryId: libraryId } : undefined
-      for (const notify of listeners) notify()
-      if (id) scope.layout.selectPanel(panelId)
-    }
     const call = caller(scope.remote.knowledge)
     const seat = {
       call,
       pickDirectory: async () => (await scope.uiWorkspace.pickDirectory()) ?? undefined,
-      target: () => session,
-      subscribe: (notify: () => void) => {
-        listeners.add(notify)
-        return () => {
-          listeners.delete(notify)
-        }
-      },
     }
-    scope.slots.inject('main', function* () {
-      yield scope.slots.register({ name: 'main', key: panelId, inject: () => seat }, Seat)
-      yield scope.layout.panelInfo.subscribe(() => {
-        if (session && scope.layout.panelInfo.getSnapshot().activePanelId !== panelId) open(undefined)
-      })
-    })
+    scope.slots.inject('main', () =>
+      scope.slots.register({ name: 'main', key: panelId, inject: () => seat }, Seat),
+    )
     scope.slots.inject('sidebar.panellist', () =>
       scope.slots.register(
         {
@@ -221,15 +215,9 @@ export async function apply(ctx: Context) {
           name: 'conversation.input.left',
           id: bundleName,
           order: 12,
-          inject: () => ({ open, call }),
+          inject: () => ({ call }),
         },
         Access,
-      ),
-    )
-    scope.slots.inject('conversation.input.dock', () =>
-      scope.slots.register(
-        { name: 'conversation.input.dock', id: bundleName, order: 6, inject: () => ({ call }) },
-        ConversationDock,
       ),
     )
   })

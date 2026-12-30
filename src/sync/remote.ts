@@ -1,3 +1,4 @@
+import { excludedPath } from './code.ts'
 import { access, mkdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { constants } from 'node:fs'
@@ -225,6 +226,7 @@ export function checkGit(c: Config) {
 
 export async function pullGit({
   source,
+  runId,
   signal,
   credential,
   cachePath,
@@ -337,7 +339,10 @@ export async function pullGit({
           ? '非普通文件'
           : origin && isPrivate(privateRoots, join(origin, key))
             ? '插件内部目录'
-            : rejection(c, key.slice(prefix.length)) ||
+            : excludedPath(key) ||
+              (prefix && prefix.split('/').some((p) => p.startsWith('.'))
+                ? '隐藏文件或目录'
+                : rejection(c, key.slice(prefix.length))) ||
               (Number(size) > c.maxMB * 1024 * 1024 ? '超过 ' + c.maxMB + ' MiB' : '')
     if (reason) {
       skippedItems.push({ kind: '跳过', to: key, reason })
@@ -348,6 +353,7 @@ export async function pullGit({
     rows.push({
       key,
       hash: old || '',
+      size: Number(size),
       format: formatOf(key),
       identity: oid,
       title: basename(key),
@@ -361,20 +367,28 @@ export async function pullGit({
   if (!preview) {
     const requested = rows.filter((r) => !r.hash)
     // Read immutable blobs, never check out files or apply repository filters.
-    const sizes = new Map<string, number>()
-    for (const line of listing) {
-      const [, , oid, size] = line.split('\t', 1)[0].split(/\s+/)
-      if (oid) sizes.set(oid, Number(size))
-    }
-    let total = 0
-    for (const row of requested) total += sizes.get(row.identity!)!
-    ensure(total <= 128 * 1024 * 1024, '本批 Git 变更超过 128 MiB，请按子目录拆分来源')
-    if (requested.length) {
-      const input = requested.map((row) => row.identity + '\n').join('')
-      const response = await git(['cat-file', '--batch'], total + requested.length * 128, false, input)
-      let offset = 0
-      for (const row of requested) {
-        const size = sizes.get(row.identity!)!
+    // Keep one bounded batch in memory. Stage larger imports in the
+    // private run directory so cancellation and commit share cleanup.
+    const spill = runId && requested.reduce((n, r) => n + r.size!, 0) > 8 * 1024 * 1024
+    if (spill) await mkdir(cachePath('staging', runId!), { recursive: true, mode: 0o700 })
+    let cursor = 0
+    while (cursor < requested.length) {
+      const first = cursor
+      let total = 0
+      while (
+        cursor < requested.length &&
+        cursor - first < 1024 &&
+        (cursor === first || total + requested[cursor].size! <= 8 * 1024 * 1024)
+      ) {
+        total += requested[cursor++].size!
+      }
+      const batch = requested.slice(first, cursor)
+      const input = batch.map((row) => row.identity + '\n').join('')
+      const response = await git(['cat-file', '--batch'], total + batch.length * 128, false, input)
+      let offset = 0,
+        ordinal = first
+      for (const row of batch) {
+        const size = row.size!
         const header = response.indexOf(10, offset)
         ensure(
           response.toString('ascii', offset, header) === row.identity + ' blob ' + size,
@@ -383,6 +397,12 @@ export async function pullGit({
         row.bytes = response.subarray(header + 1, header + 1 + size)
         ensure(row.bytes.length === size, 'Git 正文不完整')
         row.hash = digest(row.bytes)
+        if (spill) {
+          const path = join(cachePath('staging', runId!), 'git-' + ordinal++)
+          await writeFile(path, row.bytes, { signal, flag: 'wx', mode: 0o600 })
+          row.staged = { path, size }
+          delete row.bytes
+        }
         offset = header + 2 + size
       }
     }

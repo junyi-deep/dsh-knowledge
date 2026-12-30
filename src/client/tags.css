@@ -1,0 +1,92 @@
+.modal.k-tag-dialog {
+  width: min(572px, calc(100vw - 24px));
+  gap: 12px;
+}
+.k-tag-dialog > .description {
+  font-size: 13px;
+  color: var(--muted);
+  margin: -4px 0 0;
+}
+.modal > .k-tag-body {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 90px;
+  max-height: min(53dvh, 440px);
+  padding: 1px 5px 1px 1px;
+  gap: 12px;
+  font-size: 13px;
+}
+.k-tag-body > * {
+  flex-shrink: 0;
+}
+.k-tag-body p {
+  margin: 0;
+}
+.k-tag-input > input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+}
+.k-tag-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.k-tag-options:not(:first-child) {
+  margin-top: 5px;
+}
+.k-tag-body .btn.k-tag-pick {
+  height: 27px;
+  max-width: 100%;
+  font-size: 12px;
+  padding: 0 9px;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+}
+.k-tag-pick.btn svg {
+  width: 13px;
+  height: 13px;
+}
+.k-tag-body .btn.k-tag-pick[aria-pressed='true'] {
+  background: var(--fg);
+  color: var(--bg);
+  border-color: var(--fg);
+}
+.k-tag-toolbar {
+  flex-wrap: wrap;
+}
+.k-tag-toolbar .k-filter {
+  flex: 1 1 125px;
+}
+.k-tag-list > section + section {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.k-tag-list strong {
+  font-weight: 550;
+  display: block;
+  overflow-wrap: anywhere;
+}
+.k-tag-dialog footer {
+  display: flex;
+  align-items: center;
+}
+.k-tag-dialog footer > span {
+  margin-right: auto;
+}
+.k-tag-dialog footer > .btn.primary {
+  margin-left: 0;
+}
+.k-tag-dialog .k-pager {
+  margin: -4px 0;
+}
+@media (max-width: 430px) {
+  .k-tag-dialog .k-filter {
+    flex-basis: 100%;
+  }
+  .k-tag-dialog footer > span {
+    flex-basis: 100%;
+  }
+}

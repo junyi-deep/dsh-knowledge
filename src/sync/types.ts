@@ -12,10 +12,13 @@ export const configuration = z.strictObject({
   name: line.min(1).max(100),
   kind: z.enum(['local', 'wiki', 'git']),
   location: line.min(1),
-  folderId: line.max(128).default(''),
+  content: z.enum(['docs', 'code', 'auto']).default('docs'),
+  codeGraph: z.boolean().default(true),
+  codeSemantic: z.boolean().default(false),
   include: line.default(''),
   exclude: line.default(''),
   recursive: z.boolean().default(true),
+  trustTextPath: z.boolean().default(true),
   maxMB: z.int().min(1).max(100).default(10),
   keep: z.boolean().default(false),
   branch: line.max(160).default('main'),
@@ -46,7 +49,6 @@ export type Item = {
   location: string
   text: string
   revision: string
-  folderId?: string
   description?: string
   tags?: string[]
   url?: string
@@ -57,7 +59,17 @@ export type Item = {
   emptyPages?: number[]
   ocrPages?: number[]
   segments?: Array<{ location: string; text: string }>
+  code?: {
+    path: string
+    language: string
+    remote: string
+    sourceId: string
+    graph: boolean
+    semantic: boolean
+  }
+  preparedVersion?: PreparedVersion
 }
+export type PreparedVersion = { verify: () => string; discard: () => Promise<void> }
 export type Environment = {
   db: DatabaseSync
   dir: string
@@ -68,7 +80,14 @@ export type Environment = {
   openFile?: (file: string, signal: AbortSignal) => Promise<void>
   hasLibrary: (id: string) => boolean
   resolveCredential: (ref: string) => Promise<string | undefined>
+  sourceCommitted?: (source: Source, cursor?: string) => void
+  sourceEdited?: (source: Source, previous: Source) => void
+  // Both hooks are required before reusing an ID after an atomic save.
+  // Guards contain opaque fingerprints only for IDs with protected metadata.
+  continuityPath?: (libraryId: string, id: string, revision: string) => string | undefined
+  continuityGuards?: (libraryId: string, ids: string[]) => ReadonlyMap<string, string>
   ingest: (item: Item) => void
+  prepareVersion?: (item: Item, signal: AbortSignal) => Promise<PreparedVersion>
 }
 export type RecordData = {
   key: string
@@ -79,12 +98,14 @@ export type RecordData = {
   remote?: string
   hash: string
   bytes?: Buffer
+  size?: number
   staged?: { path: string; size: number }
   url?: string
   format: string
   removed?: boolean
   previous?: string
   uncertain?: boolean
+  continues?: boolean
   tags?: string[]
   reason?: string
 }

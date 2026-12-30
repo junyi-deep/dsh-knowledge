@@ -1,5 +1,6 @@
 import type { Row } from './store.ts'
 import { publicLocator } from './grants.ts'
+import { focusedTerms, evidenceSupport, queryTerms } from './retrieval.ts'
 
 const stop = new Set(
   '什么 怎么 如何 哪些 我们 为什么 可以 需要 多少 一下 请问 多久 是不是 有没有 几点 帮我 告诉 里面 这份 这个 文档 资料 根据 关于 请问 请你 说明 是否 回答 what how the when does where'.split(
@@ -28,7 +29,9 @@ export function keywords(question: string) {
       }
     }
   }
-  return [...new Set(tokens)].sort((a, b) => b.length - a.length).slice(0, 8)
+  return focusedTerms(question, [...new Set(tokens)])
+    .sort((a, b) => b.length - a.length)
+    .slice(0, 8)
 }
 
 type Hint = { excerpt?: string; location?: string; rank: number; semantic: boolean }
@@ -40,13 +43,14 @@ type Passage = {
   excerpt: string
   score: number
   hops?: number
+  semanticMatch?: boolean
 }
 
 // Use local, versioned text for every quotation. XERJ supplies a chunk hint
 // and the scoped graph supplies an evidence location. Rank both against the
 // same exact local text, including the end of very long individual pages.
 export function rankPassages(
-  v: { text: string; segments: Row[] },
+  v: { title?: string; text: string; segments: Row[] },
   q: string,
   limit: number,
   remote?: Hint,
@@ -54,7 +58,20 @@ export function rankPassages(
   localMatch = !remote && !edge,
 ) {
   const query = q.toLowerCase().trim()
-  const terms = [...new Set([query, ...query.split(/\s+/).slice(0, 10), ...keywords(q)])].filter(Boolean)
+  const terms = [
+    ...new Set([
+      query,
+      ...focusedTerms(query, query.split(/\s+/).slice(0, 10)),
+      ...keywords(q),
+      ...queryTerms(query),
+    ]),
+  ].filter(Boolean)
+  // Keyword fallback can supply a document independently of the remote
+  // result. Reject a weak field-only match there too, including when offline.
+  if (!remote) {
+    const supported = evidenceSupport(query, 'local')
+    if (supported && supported((v.title || '') + '\n' + v.text) < 0) return []
+  }
   const segments = v.segments.length ? v.segments : [{ text: v.text, location: '第 1 段' }]
   const best: Passage[] = []
   const chunk = remote?.excerpt?.trim()
@@ -116,6 +133,7 @@ export function rankPassages(
         quote,
         excerpt: quote,
         ...(hops ? { hops } : {}),
+        ...(remote?.semantic && includesPosition(external) ? { semanticMatch: true } : {}),
       }
       fallback ??= passage
       if (!score || (best.length === limit && best[limit - 1].score >= score)) continue

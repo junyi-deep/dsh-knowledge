@@ -28,13 +28,13 @@ export class LocalIndex {
       this.pending.delete(id)
       // Offline drives retain their durable queue. A query retries and surfaces the error.
       try {
-        this.read(id, () => {})
+        this.read(id, () => {}, true)
       } catch {}
       const next = this.pending.values().next().value
       if (next) this.schedule(next)
     })
   }
-  read<T>(l: string, fn: (table: string, fts: boolean) => T) {
+  read<T>(l: string, fn: (table: string, fts: boolean) => T, background = false) {
     const s = this.store
     const folder = s.paths.require('library', l)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
@@ -50,6 +50,14 @@ export class LocalIndex {
       const reset = old?.token !== key
       let fts = !!old?.fts
       if (reset || s.one('SELECT 1 FROM kb_dirty WHERE libraryId=? LIMIT 1', l)) {
+        // Persist the complete rebuild list before replacing the attached
+        // index. A restart between the two commits can only repeat work.
+        if (reset)
+          s.run(
+            "INSERT OR IGNORE INTO kb_dirty SELECT libraryId,id FROM kb_items WHERE libraryId=? AND kind='doc'",
+            l,
+          )
+        const completed: string[] = []
         s.tx(() => {
           if (reset) {
             s.db.exec(
@@ -68,12 +76,32 @@ export class LocalIndex {
             s.run('INSERT INTO lookup.state VALUES(?,?)', key, +fts)
             s.db.exec('CREATE TABLE lookup.refs(id TEXT PRIMARY KEY,r INTEGER)')
           }
-          const selection = reset ? '' : 'AND p.id IN (SELECT id FROM kb_dirty WHERE libraryId=p.libraryId)'
-          const rows = s.db.prepare(`SELECT p.id,p.title,p.status,v.file FROM kb_items p JOIN kb_versions v
-       ON v.libraryId=p.libraryId AND v.id=p.id AND v.revision=p.revision WHERE p.libraryId=? ${selection}`)
-          for (const r of rows.iterate(l)) this.update(fts, r)
+          // Drive the lookup by pending IDs. A correlated IN over the entire
+          // library can otherwise rescan the dirty list once per document.
+          const rows = s.db.prepare(`SELECT q.id,p.title,p.status,v.file FROM kb_dirty q
+            LEFT JOIN kb_items p ON p.libraryId=q.libraryId AND p.id=q.id AND p.kind='doc'
+            LEFT JOIN kb_versions v ON v.libraryId=p.libraryId AND v.id=p.id AND v.revision=p.revision
+            WHERE q.libraryId=? ORDER BY q.id LIMIT ?`)
+          const deadline = Date.now() + 12
+          for (const r of rows.iterate(l, background ? 128 : -1)) {
+            this.update(fts, r)
+            if (background) {
+              completed.push(String(r.id))
+              if (Date.now() >= deadline) break
+            }
+          }
         })
-        s.run('DELETE FROM kb_dirty WHERE libraryId=?', l)
+        if (background) {
+          s.run(
+            'DELETE FROM kb_dirty WHERE libraryId=? AND id IN (SELECT value FROM json_each(?))',
+            l,
+            JSON.stringify(completed),
+          )
+          if (s.one('SELECT 1 FROM kb_dirty WHERE libraryId=? LIMIT 1', l)) this.pending.add(l)
+        } else {
+          // An explicit search must also find the tail of a just-synced batch.
+          s.run('DELETE FROM kb_dirty WHERE libraryId=?', l)
+        }
       }
       return fn(fts ? 'lookup.kb_fts' : 'lookup.kb_terms', fts)
     } finally {

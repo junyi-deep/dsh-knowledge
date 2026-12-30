@@ -15,6 +15,8 @@ export type Fact = {
 }
 
 export const normalize = (s: string) => s.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ')
+export const conceptId = (libraryId: string, normalized: string) =>
+  hash(JSON.stringify([libraryId, normalized])).slice(0, 32)
 const unusable =
   /^(?:我|我们|本文|本章|本节|它|它们|这个|那个|其中|什么|如何|是否|以下|包括|例如|this|it|he|she|we|they|the|and|for|with|that|http|https|www)$/iu
 function label(text: string) {
@@ -148,8 +150,8 @@ export function extractConcepts(
       kb = normalize(toName)
     if (!ka || (type && (!kb || ka === kb)) || (!type && (ka.length < 2 || /^[\d.]+$/u.test(ka))))
       return false
-    const a = hash(JSON.stringify([l, ka])).slice(0, 32)
-    const b = kb && hash(JSON.stringify([l, kb])).slice(0, 32)
+    const a = conceptId(l, ka)
+    const b = kb && conceptId(l, kb)
     const id = hash(JSON.stringify([a, type, b]))
     if (facts.has(id)) return true
     const key = type.replace(/^不/u, '')

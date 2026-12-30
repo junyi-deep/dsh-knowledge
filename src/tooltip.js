@@ -198,7 +198,16 @@ export function install(scope = '') {
     if (event.target === visibleFor || event.target === pendingFor) dismiss()
   })
   listen(document, 'pointerdown', dismiss, true)
-  listen(document, 'click', dismiss, true)
+  listen(
+    document,
+    'click',
+    (event) => {
+      dismiss()
+      const trigger = operation(event.target)
+      if (trigger?.hasAttribute('data-help')) show(trigger)
+    },
+    true,
+  )
   listen(
     document,
     'keydown',

@@ -1,0 +1,116 @@
+.demo {
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+}
+.demo header,
+.demo-tools,
+.demo footer {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.demo header {
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.demo footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 8px 22px;
+  border-top: 1px solid var(--line);
+}
+.demo small,
+.demo footer,
+.demo blockquote,
+.demo-list p {
+  font-size: 12px;
+  color: var(--muted);
+}
+.demo-work {
+  display: grid;
+  grid-template-columns: clamp(310px, 30%, 410px) 1fr;
+  min-height: 0;
+}
+.demo section {
+  padding: 18px 12px;
+  display: flex;
+  flex-direction: column;
+  background: var(--rail);
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  gap: 6px;
+}
+.demo section .k-filter {
+  background: var(--bg);
+}
+.demo-tools strong,
+.demo-list p {
+  padding-left: 8px;
+  font-size: 13px;
+}
+.demo-list .demo-doc {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  height: auto;
+  padding: 10px;
+  align-items: baseline;
+  gap: 11px;
+}
+.demo-doc svg {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.demo-doc small {
+  display: block;
+  margin-top: 4px;
+}
+.demo-doc[aria-current] {
+  background: var(--sel);
+}
+.demo article {
+  width: min(100%, 800px);
+  padding: clamp(24px, 5vw, 66px);
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+}
+.demo h1 {
+  font-size: 25px;
+  font-weight: 600;
+  margin: 12px 0 4px;
+}
+.demo article p,
+.demo blockquote {
+  font-size: 15px;
+  line-height: 1.85;
+  white-space: pre-wrap;
+  margin-top: 24px;
+}
+.demo blockquote {
+  border-left: 3px solid var(--line);
+  padding-left: 12px;
+}
+@media (max-width: 720px) {
+  .demo-work {
+    grid-template-columns: 100%;
+    grid-template-rows: min(38dvh, 292px) 1fr;
+  }
+  .demo section {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    border-right: 0;
+  }
+  .demo header,
+  .demo footer {
+    padding: 8px;
+    gap: 3px;
+  }
+  .demo article {
+    padding: 14px 22px;
+  }
+  .demo article p {
+    margin-top: 12px;
+  }
+}

@@ -41,8 +41,8 @@ try {
   const { id: libraryId } = await call('library.create', { name: 'A' })
   const { id: other } = await call('library.create', { name: 'B' })
   const op = (action, data = {}) => call(action, { libraryId, ...data })
-  const { id: foreign } = await call('folder.save', { libraryId: other, name: 'B only' })
-  const read = (await op('connection.create', { name: 'legacy' })).items[0]
+  const { id: foreign } = await call('doc.add', { libraryId: other, title: 'B only', text: 'B only' })
+  const read = (await op('connection.create', { name: 'legacy', raw: { all: true } })).items[0]
   assert.equal(read.expires, null)
   assert.equal(read.status, 'active')
   const old = descriptor(read.file)
@@ -60,7 +60,7 @@ try {
   assert.equal((await op('connection.list')).items[0].expires, null)
   assert.equal((await raw(old, 'knowledge_capabilities')).data.access, 'read')
   await assert.rejects(op('connection.create', { name: 'bad', access: 'admin' }))
-  const input = { title: '独立记录', body: 'Cedar-100' }
+  const input = { title: '独立记录', text: 'Cedar-100' }
   for (const method of [
     'knowledge_add',
     'knowledge_propose',
@@ -73,10 +73,10 @@ try {
   }
   await denied(raw(old, 'knowledge_add', input, { access: 'manage' }))
   await denied(raw(old, 'knowledge_add', { ...input, access: 'manage' }))
-  const created = await op('connection.create', { name: 'editor', access: 'manage' })
+  const created = await op('connection.create', { name: 'editor', access: 'manage', raw: { all: true } })
   const manager = descriptor(created.items.find((r) => r.id === created.createdId).file)
-  async function issue(name) {
-    const response = await op('connection.create', { name, access: 'manage' })
+  async function issue(name, raw = { all: true }) {
+    const response = await op('connection.create', { name, access: 'manage', raw })
     const row = response.items.find((item) => item.id === response.createdId)
     return { ...descriptor(row.file), file: row.file }
   }
@@ -125,51 +125,62 @@ try {
   await denied(raw(manager, 'knowledge_delete', { pageId: other }))
   for (const bad of [
     { folderId: foreign },
-    { body: ' ' },
+    { text: ' ' },
     { tags: [''] },
     { title: 'unexpected', path: '/tmp/ignored' },
     { source: { title: 'Invalid', text: 'evidence', url: 'file:///example' } },
     { source: { title: 'Invalid', text: 'evidence', quote: 'absent' } },
     { source: { title: 'Invalid', text: 'evidence', url: 'https://user:pass@example.org/' } },
     { links: [{ target: foreign, type: '参考' }] },
-    { body: 'x'.repeat(100001) },
+    { text: 'x'.repeat(100001) },
   ])
     await denied(add({ ...input, ...bad }))
   assert.equal((await op('library.info')).docs, 0)
-  assert.equal((await op('library.info')).pages, 0)
-  await op('grant.set', { sessionId: 'session', access: 'propose', expectedRevision: 0 })
+  await op('grant.set', { sessionId: 'session', raw: { all: true }, expectedRevision: 0 })
   await assert.rejects(call('knowledge_add', { libraryId, ...input }, { sessionId: 'session' }))
   await assert.rejects(call('knowledge_add', { libraryId, ...input }, { clientId: old.id }))
   const [a, b] = await Promise.all([add(input), add(input)])
-  assert.ok(a.data?.pageId)
-  assert.equal(a.data.pageId, b.data.pageId)
+
+  assert.ok(a.data?.docId, JSON.stringify(a))
+  assert.equal(a.data.docId, b.data.docId)
   assert.equal([a, b].filter((r) => r.data.replayed).length, 1)
   const data = {
     title: '文档',
-    body: '多行 Markdown 文本\n'.repeat(5000),
+    text: '多行 Markdown 文本\n'.repeat(5000) + '集成测试 REG718',
     requestId: 'article-001',
     tags: ['研发', '复盘'],
-    links: [{ target: a.data.pageId, type: '参照', evidence: '同一项目' }],
-    source: {
-      title: '项目纪要',
-      url: 'https://example.org/minutes',
-      text: '会议纪要，按需复核。',
-      quote: '按需复核',
-    },
   }
   const result = await add(data)
-  assert.equal(result.data?.state, 'published')
-  await denied(add({ ...data, body: 'different' }))
-  const { pageId } = result.data
-  const detail = (await raw(old, 'knowledge_read', { pageId })).data
-  assert.equal(detail.page.text, data.body.trim())
-  assert.equal(detail.sources[0].url, data.source.url)
-  assert.equal(detail.sources[0].quote, data.source.quote)
-  assert.equal((await raw(old, 'knowledge_neighbors', { pageId })).data.results[0].id, a.data.pageId)
-  const approved = await op('draft.list', { state: 'approved' })
-  assert(approved.items.every((d) => d.origin === 'MCP · editor'))
-  assert.equal((await op('library.info')).pages, 2)
-  assert.equal((await op('library.info')).docs, 1)
+  assert.equal(result.data?.state, 'added', JSON.stringify(result))
+  await denied(add({ ...data, text: 'different' }))
+  const { docId } = result.data
+  await denied(raw(old, 'knowledge_read', { pageId: docId }))
+  const hits = (await raw(old, 'knowledge_search', { query: 'REG718' })).data.results
+  assert.equal(hits.length, 1)
+  const { pageId } = hits[0]
+  assert.equal(hits[0].docId, docId)
+  assert.equal(hits[0].deepRead, true)
+  assert.match((await raw(old, 'knowledge_read', { pageId, segment: 0 })).data.page.text, /Markdown/)
+  await denied(raw(manager, 'knowledge_read', { pageId }))
+  const tags = (await op('tag.list')).items.filter((t) => data.tags.includes(t.name))
+  assert.equal(tags.length, 2)
+  const single = await issue('标签授权', { tagIds: [tags[0].id] })
+  const multiple = await issue('多标签授权', { tagIds: tags.map((t) => t.id) })
+  assert.deepEqual((await raw(single, 'knowledge_capabilities')).data.allowedTags, [tags[0].name])
+  await denied(raw(single, 'knowledge_add', { ...input, tags: [tags[1].name] }))
+  await denied(raw(multiple, 'knowledge_add', { ...input, tags: ['新标签'] }))
+  await denied(raw(multiple, 'knowledge_add', input))
+  const inherited = await raw(single, 'knowledge_add', { ...input, text: 'TAG031' })
+  assert.equal(inherited.data.state, 'added')
+  assert.deepEqual((await op('item.get', { id: inherited.data.docId })).userTags, [tags[0].name])
+  assert.equal((await raw(single, 'knowledge_search', { query: 'Cedar-100' })).data.total, 0)
+  const fresh = await raw(multiple, 'knowledge_add', { ...input, text: 'TAG042', tags: [tags[1].name] })
+  assert.equal(fresh.data.state, 'added')
+  assert.equal((await raw(single, 'knowledge_search', { query: 'TAG042' })).data.total, 0)
+  assert.equal((await raw(multiple, 'knowledge_search', { query: 'TAG042' })).data.total, 1)
+  await op('item.change', { id: inherited.data.docId, tags: [], expectedRevision: 1 })
+  await denied(raw(single, 'knowledge_add', { ...input, text: 'TAG031' }))
+  assert.equal((await op('library.info')).docs, 4)
   const backup = await op('backup.create')
   const v3 = await op('backup.create')
   const v3File = join(v3.dir, 'catalog.sqlite')
@@ -186,7 +197,7 @@ try {
   assert.equal((await add(data)).data.replayed, true)
   await denied(raw(expired, 'knowledge_capabilities'))
   await denied(raw(revoked, 'knowledge_capabilities'))
-  assert.equal((await op('library.info')).pages, 2)
+  assert.equal((await op('library.info')).docs, 4)
   const expire = new DatabaseSync(file)
   expire.prepare('UPDATE kb_clients SET expires=0 WHERE id=?').run(manager.id)
   expire.close()
@@ -199,14 +210,14 @@ try {
     await host.close()
     host = await start()
     assert.equal((await op('connection.list')).items.length, 0)
-    assert.equal((await op('library.info')).pages, 2)
+    assert.equal((await op('library.info')).docs, 4)
     assert(existsSync(read.file))
     await denied(raw(old, 'knowledge_read', { pageId }))
     await denied(add(data))
   }
   const restored = new DatabaseSync(file, { readOnly: true })
   assert.equal(restored.prepare('SELECT count(*) n FROM kb_mcp_requests').get().n, 0)
-  assert.equal(restored.prepare('PRAGMA user_version').get().user_version, 5)
+  assert.equal(restored.prepare('PRAGMA user_version').get().user_version, 7)
   restored.close()
   console.log('MCP host OK · v2/v3 upgrade, permanent access, expired and revoked credentials, v3/v5 restore')
 } finally {

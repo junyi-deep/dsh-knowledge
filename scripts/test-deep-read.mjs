@@ -101,7 +101,9 @@ try {
   ])
   record('outside.pdf', [{ location: '第 3 页', text: 'SENSITIVE-CODE-8' }])
   const session = { sessionId: 'alpha' }
-  const select = { docIds: ['manual.pdf', 'diagram.png', 'handbook.md'] }
+  for (const id of ['manual.pdf', 'diagram.png', 'handbook.md']) s.setTags(libraryId, id, ['已选手册'])
+  const tag = s.one('SELECT id FROM kb_tags WHERE libraryId=? AND label=?', libraryId, '已选手册')
+  const select = { tagIds: [tag.id] }
   const grant = (expectedRevision, raw, actor = session) =>
     grantCall(s, 'grant.set', { ...actor, libraryId, access: 'off', expectedRevision, raw })
   const search = (query, actor = session) => c.agent('knowledge_search', { libraryId, query }, actor)
@@ -109,10 +111,10 @@ try {
     c.agent('knowledge_read', { libraryId, pageId, ...extra }, actor)
   grant(0, select)
   const old = (await search('ROOT411')).results[0]
-  assert.equal(old.deepRead, false)
+  assert.equal(old.deepRead, true)
   assert.equal((await read(old.pageId)).page.text, old.quote)
-  await assert.rejects(read(old.pageId, { page: 3 }), { code: 'READ_SCOPE' })
-  const deep = { ...select, deep: true }
+  assert.match((await read(old.pageId, { page: 3 })).page.text, /ROOT411-b/)
+  const deep = select
   grant(1, deep)
   await assert.rejects(read(old.pageId, { context: 0 }))
   await assert.rejects(read(old.pageId))
@@ -190,6 +192,16 @@ try {
   )
   assert.equal((await search('unrelated998')).results.length, 0)
   s.run("UPDATE kb_xerj SET backend='neural' WHERE libraryId=?", libraryId)
+  const defaults = c.tax('retrieval.get', { libraryId }).settings
+  const save = (patch) =>
+    c.tax('retrieval.save', {
+      libraryId,
+      expectedRevision: c.tax('retrieval.get', { libraryId }).version,
+      settings: { ...defaults, ...patch },
+    })
+  // A neural rank by itself no longer passes the default relevance check.
+  assert.equal((await search('unrelated998')).results.length, 0)
+  save({ filter: false })
   assert.deepEqual(
     (await search('unrelated998')).results.map((r) => r.segment),
     [0],
@@ -209,6 +221,12 @@ try {
     hops: 2,
   }
   c.map = { hits: () => [expanded, { ...expanded, id: 'outside.pdf', quote: 'SENSITIVE-CODE-8' }], wake() {} }
+  save({})
+  assert.deepEqual(
+    (await search('SCOPE19')).results.map((h) => h.docId),
+    ['diagram.png'],
+  )
+  save({ level: 'loose', minimum: 20 })
   const fusion = await search('SCOPE19')
   assert.deepEqual(
     fusion.results.map((h) => h.docId),
@@ -217,6 +235,7 @@ try {
   assert.equal(fusion.results[1].hops, 2)
   assert.equal(fusion.results[1].quote, '图注 A')
   assert(!JSON.stringify(fusion).includes('SENSITIVE'))
+  save({})
   suggestions = []
   c.map = undefined
   grant(2)

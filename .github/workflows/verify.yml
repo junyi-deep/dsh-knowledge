@@ -37,5 +37,6 @@ jobs:
       - run: git diff --exit-code -- lib prototype examples
       - run: pnpm test
       - run: pnpm test:core
+      - run: pnpm test:network
       - run: node scripts/test-word.mjs
       - run: npm pack --ignore-scripts --dry-run

@@ -1,33 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
-import {
-  ArrowRight,
-  BookOpen,
-  Clipboard,
-  Database,
-  FilePlus2,
-  FileText,
-  FlaskConical,
-  Upload,
-  X,
-} from 'lucide-react'
+import { ArrowRight, Clipboard, Database, FilePlus2, FileText, FlaskConical, Upload, X } from 'lucide-react'
 import { Btn, Modal } from '../ui'
-import { type Call, type Row, Save, useData, usePages, Filter } from './common'
+import { type Call, type Row, Save, useData } from './common'
 import { fileTypes, importFile, waitingForImage, hasMedia, autoImageNotice, checkImagePolicy } from './upload'
 
 type UploadProps = {
   call: Call
   lib?: Row
-  folder?: string
   files?: File[]
   close: () => void
   done: (l: string, r: Row) => void
   paste?: () => void
   source?: () => void
 }
-export function Intake({ call, lib, folder, files = [], close, done, paste, source }: UploadProps) {
+export function Intake({ call, lib, files = [], close, done, paste, source }: UploadProps) {
   const [ocr, recognize] = useState(false)
   const [batch, pick] = useState(files)
-  const { value: policy } = useData(call, lib ? 'publish.policy' : '', { sourceId: 'manual' })
   const [epoch, reload] = useState(0)
   const media = useData(
     call,
@@ -72,7 +60,6 @@ export function Intake({ call, lib, folder, files = [], close, done, paste, sour
         try {
           const r = await importFile(call, l, file, {
             ocr: ocr && /\.(jpe?g|png|webp)$/i.test(file.name),
-            folderId: folder,
             signal: c.signal,
             onProgress: progress,
           })
@@ -107,13 +94,6 @@ export function Intake({ call, lib, folder, files = [], close, done, paste, sour
       {autoImageNotice(media.value) && (
         <p className="k-scope-alert" role="status">
           {autoImageNotice(media.value)}
-        </p>
-      )}
-      {policy?.enabled && (
-        <p className="k-hint">
-          本库已开启「{policy.config.mode === 'auto' ? '自动发布' : '整理后审核'}」。新内容将交给 DSH
-          默认模型，
-          {policy.config.mode === 'auto' ? '审核规则通过后对本库获准读者可见。' : '整理后进入待处理。'}
         </p>
       )}
       {rows.length ? (
@@ -256,86 +236,6 @@ export function Intake({ call, lib, folder, files = [], close, done, paste, sour
   )
 }
 
-export function EvidenceGraph({
-  call,
-  epoch,
-  open,
-  source,
-}: {
-  call: Call
-  epoch: number
-  open: (r: Row) => void
-  source: (id: string) => void
-}) {
-  const [query, type] = useState(''),
-    [selected, select] = useState('')
-  const { items, pager, loading } = usePages(call, 'browse.list', { query, kind: 'doc', limit: 16 }, epoch)
-  const current = items.find((r) => r.id === selected) || items[0]
-  const { value } = useData(call, current ? 'item.get' : '', { id: current?.id }, epoch)
-  return (
-    <div className="k-evidence-map scroll">
-      <Filter query={query} set={type} hint="搜索资料关系" />
-      {current ? (
-        <>
-          <div className="k-branch">
-            <Btn tip="查看同一来源收录的资料" onClick={() => source(current.sourceId)}>
-              <Database />
-              {current.source || '手动添加'}
-            </Btn>
-            <Btn
-              tip={'查看来源与「' + current.title + '」的收录记录'}
-              className="k-edge"
-              onClick={() => open(current)}
-            >
-              收录
-            </Btn>
-            <Btn tip={'打开资料 ' + current.title} className="k-node" onClick={() => open(current)}>
-              <FileText />
-              <span className="k-truncate">{current.title}</span>
-            </Btn>
-            {value?.citedBy.map((r: Row, i: number) => (
-              <div key={i} className="k-leaf">
-                <Btn
-                  className="k-edge"
-                  tip="查看被引用的原文和版本"
-                  onClick={() =>
-                    open({ id: current.id, revision: r.sourceRev, quote: r.quote, locator: r.locator })
-                  }
-                >
-                  引用 · {r.locator}
-                </Btn>
-                <Btn tip={'查看知识主题 ' + r.title} onClick={() => open(r)}>
-                  <BookOpen />
-                  {r.title}
-                </Btn>
-                <blockquote>{r.quote}</blockquote>
-              </div>
-            ))}
-            {value && !value.citedBy.length && <p className="k-hint">尚无知识主题引用，可直接问原文。</p>}
-          </div>
-          <h3>切换中心资料</h3>
-          {items.map((r) => (
-            <Btn
-              className="nav"
-              key={r.id}
-              tip={'展开关系 ' + r.title}
-              aria-pressed={current.id === r.id}
-              onClick={() => select(r.id)}
-            >
-              <FileText />
-              <span className="k-truncate">{r.title}</span>
-              <small>{r.citations} 次引用</small>
-            </Btn>
-          ))}
-        </>
-      ) : (
-        <p className="k-hint">{loading ? '正在读取…' : '没有匹配资料'}</p>
-      )}
-      {pager}
-    </div>
-  )
-}
-
 export function RetryImports({
   call,
   rows,
@@ -409,7 +309,7 @@ export function RetryImports({
           </p>
           {!!sources.length && (
             <p className="k-hint">
-              同步会检查这些来源的全部文件，沿用识别、图片解析和发布设置，可能运行拉取脚本或向已授权模型发送资料。
+              同步会检查这些来源的全部文件，沿用识别和图片解析设置，可能运行拉取脚本或向已授权模型发送资料。
             </p>
           )}
           <div className="k-filequeue scroll">

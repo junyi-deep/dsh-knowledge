@@ -21,54 +21,35 @@ try {
   assert.equal((await api.call('library.create', { name: '主库', requestId })).id, libraryId)
   await assert.rejects(api.call('library.create', { name: '改名', requestId }))
   const call = (op, i = {}, a) => api.call(op, { libraryId, ...i }, a)
-  const { id: f } = await call('folder.save', { name: '开发' })
-  const { id: sub } = await call('folder.save', { name: '手册', parentId: f })
-  await assert.rejects(call('folder.save', { id: f, parentId: sub, name: '错误', expectedRevision: 1 }))
   const { id: doc } = await call('doc.add', {
     title: '操作手册',
     text: 'ORBIT-417 是演练口令。',
     tags: ['FAQ'],
-    folderId: sub,
   })
-  const { revision: sourceRev } = await call('item.get', { id: doc })
-  const refs = [{ doc, sourceRev, quote: 'ORBIT-417' }]
-  const create = async (data) =>
-    (
-      await call('draft.create', {
-        title: '操作手册',
-        body: '演练口令为 ORBIT-417',
-        folderId: sub,
-        refs,
-        ...data,
-      })
-    ).id
-  const publish = async (id) =>
-    (await call('draft.decide', { id, expectedRevision: 1, state: 'approved' })).pageId
-  await assert.rejects(create({ refs: [{ doc, sourceRev, quote: 'not a quote' }] }))
-  const draft = await create()
   const actor = { sessionId: 'A' }
+  for (const op of [
+    'folder.list',
+    'draft.create',
+    'draft.decide',
+    'page.revert',
+    'publish.list',
+    'topic.list',
+  ])
+    await assert.rejects(call(op))
   await assert.rejects(call('knowledge_search', { query: 'ORBIT' }, actor))
-  await call('grant.set', { ...actor, access: 'propose', expectedRevision: 0 })
-  assert.equal((await call('knowledge_search', { query: 'ORBIT' }, actor)).total, 0)
-  const pageId = await publish(draft)
-  assert.equal((await call('knowledge_search', { query: 'ORBIT' }, actor)).results[0].id, pageId)
+  await call('grant.set', { ...actor, raw: { all: true }, expectedRevision: 0 })
+  const { pageId } = (await call('knowledge_search', { query: 'ORBIT' }, actor)).results[0]
+  assert.ok(pageId && pageId !== doc)
   await assert.rejects(call('knowledge_read', { pageId, libraryId: other }, actor))
   await assert.rejects(call('knowledge_read', { pageId: doc }, actor))
-  await assert.rejects(call('draft.decide', { id: draft, expectedRevision: 2, state: 'rejected' }, actor))
-  const page2 = await publish(
-    await create({
-      title: '流程',
-      body: '第二篇',
-      links: [{ target: pageId, type: '参考', evidence: '手册' }],
-    }),
-  )
-  assert.equal((await call('graph')).edges.length, 1)
-  assert.equal((await call('knowledge_neighbors', { pageId }, actor)).results[0].id, page2)
-  assert.equal((await call('browse.list', { folderId: f })).items.length, 2)
+  assert.match(JSON.stringify(await call('knowledge_read', { pageId }, actor)), /ORBIT-417/)
+  await assert.rejects(call('knowledge_propose', { pageId }, actor))
+  await assert.rejects(call('knowledge_neighbors', { pageId }, actor))
+  await call('doc.add', { title: '流程', text: '第二篇' })
   const args = { limit: 1 }
   const a = await call('browse.list', args)
   assert.notEqual((await call('browse.list', { ...args, cursor: a.nextCursor })).items[0].id, a.items[0].id)
-  await call('item.change', { id: pageId, expectedRevision: 1, tags: ['FAQ', '指南'], star: true })
+  await call('item.change', { id: doc, expectedRevision: 1, tags: ['FAQ', '指南'] })
   await assert.rejects(call('browse.list', { ...args, cursor: a.nextCursor }), /刷新/)
   const tags = (await call('tag.list')).items
   const old = tags.find((t) => t.label === 'FAQ'),
@@ -77,16 +58,16 @@ try {
   await call('tag.merge', { id: old.id, target: dest.id, expectedRevision: 1 })
   assert.equal((await call('collection.list')).items[0].rule.tags[0], dest.id)
   assert.equal((await call('browse.list', { query: 'FAQ' })).items.length, 1)
-  const prop = await call('knowledge_propose', { pageId, baseVersion: 2, body: '新提议' }, actor)
-  await call('item.change', { id: pageId, expectedRevision: 2, star: false })
-  await assert.rejects(publish(prop.id), /修改/)
-  await call('draft.decide', { id: prop.id, expectedRevision: 1, state: 'rejected' })
-  const update = await create({ pageId, baseVersion: 3, body: '重新整理' })
-  const first = (await call('item.get', { id: pageId })).revision
-  await publish(update)
-  const back = await call('page.revert', { id: pageId, revision: first, expectedRevision: 4 })
-  await publish(back.id)
-  assert.match((await call('item.get', { id: pageId })).text, /ORBIT/)
+  const current = await call('item.get', { id: doc })
+  assert(!('star' in current))
+  await assert.rejects(call('item.change', { id: doc, expectedRevision: current.version, star: true }))
+  await assert.rejects(call('browse.list', { state: 'star' }))
+  await call('item.change', { id: doc, expectedRevision: current.version, summary: '演练口令说明' })
+  await assert.rejects(
+    call('item.change', { id: doc, expectedRevision: current.version, summary: '旧版说明' }),
+  )
+  assert.equal((await call('item.get', { id: doc })).summary, '演练口令说明')
+  assert.match(current.text, /ORBIT/)
   assert.equal((await call('model.ask', { question: '口令' })).mode, 'extract')
   await call('library.save', { name: '主库', model: true, expectedRevision: 1 })
   assert.equal((await call('model.ask', { docId: doc, question: '演练' })).mode, 'model')
@@ -105,8 +86,8 @@ try {
   await assert.rejects(call('knowledge_search', { query: '演练' }, actor))
   assert.equal((await call('library.info')).model, 0)
   assert.equal((await call('browse.list')).items.length, 2)
-  assert.match((await call('item.get', { id: pageId })).text, /ORBIT/)
-  console.log('Core OK · identity, scope, review, graph, restore, conflict, revocation, rollback')
+  assert.match((await call('item.get', { id: doc })).text, /ORBIT/)
+  console.log('Core OK · identity, scope, search, tags, restore, conflict, revocation, rollback')
 } finally {
   await api.close()
   rmSync(dir, { recursive: true, force: true })

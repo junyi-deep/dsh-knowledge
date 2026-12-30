@@ -26,7 +26,7 @@ function manifest(dir: string, id: string, check = false) {
         !/^libraries[\\/][a-f0-9-]{36}[\\/](wiki|excerpts)[\\/][a-f0-9]{64}[\\/][a-f0-9]{64}\.md$/.test(
           file,
         ) &&
-        !/^libraries\/[a-f0-9-]{36}\/raw\/originals\/[a-f0-9]{64}\.(pdf|docx?|txt|mdx?|markdown|csv|rst|html?)$/.test(
+        !/^libraries\/[a-f0-9-]{36}\/raw\/originals\/[a-f0-9]{64}\.(pdf|docx?|txt|mdx?|markdown|csv|rst|html?|png|jpe?g|webp)$/.test(
           file,
         )
       )
@@ -77,7 +77,7 @@ export function recover(paths: Paths) {
   try {
     if (
       db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok' ||
-      ![1, 2, 3, 4, 5].includes(Number(db.prepare('pragma user_version').get()?.user_version))
+      ![1, 2, 3, 4, 5, 6, 7].includes(Number(db.prepare('pragma user_version').get()?.user_version))
     )
       fail('备份版本或完整性不符合要求')
     db.exec(`PRAGMA foreign_keys=ON;
@@ -90,6 +90,10 @@ export function recover(paths: Paths) {
    UPDATE sync_schedules SET enabled=0,nextAt=NULL;
    UPDATE sync_runs SET status='canceled' WHERE status IN ('queued','running');
    COMMIT;`)
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='kb_retrieval'").get())
+      db.exec(
+        "UPDATE kb_retrieval SET settings=json_set(settings,'$.rerank',json('false')),version=version+1",
+      )
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='kb_media_policy'").get())
       db.exec('DELETE FROM kb_media_policy; DELETE FROM kb_media_jobs; DELETE FROM kb_media_steps;')
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='kb_pub_policy'").get())

@@ -4,6 +4,8 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   mkdirSync,
+  lstatSync,
+  type BigIntStats,
   renameSync,
   writeFileSync,
   readFileSync,
@@ -11,7 +13,9 @@ import {
   copyFileSync,
   chmodSync,
 } from 'node:fs'
-import { join, resolve, relative, sep } from 'node:path'
+import { join, resolve, relative, sep, dirname } from 'node:path'
+import { mkdir, open, unlink } from 'node:fs/promises'
+import type { Item, PreparedVersion } from '../sync/types.ts'
 
 export type Row = Record<string, any>
 export type Actor = { sessionId: string } | { clientId: string }
@@ -41,34 +45,22 @@ const schema = `
 CREATE TABLE IF NOT EXISTS kb_libraries(
  id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,version INTEGER NOT NULL DEFAULT 1,seq INTEGER DEFAULT 1,created INTEGER NOT NULL,deleted INTEGER DEFAULT 0,
  model INTEGER DEFAULT 0,rules TEXT DEFAULT '',budget INTEGER DEFAULT 6000);
-CREATE TABLE IF NOT EXISTS kb_folders(id TEXT PRIMARY KEY,libraryId TEXT NOT NULL REFERENCES kb_libraries(id),parentId TEXT NOT NULL DEFAULT '',name TEXT NOT NULL,version INTEGER DEFAULT 1,UNIQUE(libraryId,parentId,name));
-CREATE TABLE IF NOT EXISTS kb_ancestors(libraryId TEXT,ancestor TEXT,child TEXT,PRIMARY KEY(libraryId,ancestor,child)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS kb_child ON kb_ancestors(libraryId,child);
+CREATE TABLE IF NOT EXISTS kb_retrieval(libraryId TEXT PRIMARY KEY REFERENCES kb_libraries(id),version INTEGER NOT NULL,settings TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kb_items(
- id TEXT NOT NULL,libraryId TEXT NOT NULL REFERENCES kb_libraries(id),kind TEXT CHECK(kind IN ('page','doc')),title TEXT NOT NULL,folderId TEXT NOT NULL DEFAULT '',
+ id TEXT NOT NULL,libraryId TEXT NOT NULL REFERENCES kb_libraries(id),kind TEXT CHECK(kind='doc'),title TEXT NOT NULL,
  sourceId TEXT DEFAULT '',revision TEXT NOT NULL,version INTEGER DEFAULT 1,updated INTEGER,status TEXT DEFAULT 'available',star INTEGER DEFAULT 0,
  location TEXT DEFAULT '',path TEXT DEFAULT '',url TEXT DEFAULT '',summary TEXT DEFAULT '',error TEXT DEFAULT '',review INTEGER DEFAULT 0,PRIMARY KEY(libraryId,id));
 CREATE INDEX IF NOT EXISTS kb_list ON kb_items(libraryId,kind,status,updated DESC,id DESC);
-CREATE INDEX IF NOT EXISTS kb_dir ON kb_items(libraryId,folderId,updated DESC,id DESC);
 CREATE INDEX IF NOT EXISTS kb_src ON kb_items(libraryId,sourceId,updated DESC,id DESC);
 CREATE TABLE IF NOT EXISTS kb_descriptions(libraryId TEXT,id TEXT,summary TEXT, PRIMARY KEY(libraryId,id));
 CREATE TABLE IF NOT EXISTS kb_versions(libraryId TEXT,id TEXT,revision TEXT,file TEXT,location TEXT,url TEXT,segments TEXT,ts INTEGER,title TEXT,path TEXT,
  PRIMARY KEY(libraryId,id,revision), FOREIGN KEY(libraryId,id) REFERENCES kb_items(libraryId,id));
 CREATE TABLE IF NOT EXISTS kb_tags(id TEXT PRIMARY KEY,libraryId TEXT,label TEXT,pin INTEGER DEFAULT 0,version INTEGER DEFAULT 1,UNIQUE(libraryId,label));
+CREATE INDEX IF NOT EXISTS kb_tag_sidebar ON kb_tags(libraryId,-pin,label,id);
 CREATE TABLE IF NOT EXISTS kb_alias(libraryId TEXT,label TEXT,tag TEXT REFERENCES kb_tags(id),PRIMARY KEY(libraryId,label));
 CREATE TABLE IF NOT EXISTS kb_marks(libraryId TEXT,item TEXT,tag TEXT REFERENCES kb_tags(id),origin TEXT,PRIMARY KEY(libraryId,item,tag,origin),FOREIGN KEY(libraryId,item) REFERENCES kb_items(libraryId,id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS kb_tag_items ON kb_marks(libraryId,tag,item);
 CREATE TABLE IF NOT EXISTS kb_rules(id TEXT PRIMARY KEY,libraryId TEXT,name TEXT,rule TEXT,version INTEGER DEFAULT 1,UNIQUE(libraryId,name));
-CREATE TABLE IF NOT EXISTS kb_refs(libraryId TEXT,page TEXT,revision TEXT,doc TEXT,sourceRev TEXT,locator TEXT,quote TEXT,
- FOREIGN KEY(libraryId,page,revision) REFERENCES kb_versions(libraryId,id,revision), FOREIGN KEY(libraryId,doc,sourceRev) REFERENCES kb_versions(libraryId,id,revision));
-CREATE INDEX IF NOT EXISTS kb_ref_doc ON kb_refs(libraryId,doc,sourceRev);
-CREATE INDEX IF NOT EXISTS kb_ref_page ON kb_refs(libraryId,page,revision);
-CREATE TABLE IF NOT EXISTS kb_edges(libraryId TEXT,page TEXT,revision TEXT,target TEXT,type TEXT,evidence TEXT,PRIMARY KEY(libraryId,page,revision,target),
- FOREIGN KEY(libraryId,page,revision) REFERENCES kb_versions(libraryId,id,revision),FOREIGN KEY(libraryId,target) REFERENCES kb_items(libraryId,id));
-CREATE INDEX IF NOT EXISTS kb_edges_in ON kb_edges(libraryId,target);
-CREATE TABLE IF NOT EXISTS kb_drafts(id TEXT PRIMARY KEY,libraryId TEXT,title TEXT,body TEXT,folderId TEXT,page TEXT,baseVersion INTEGER,refs TEXT,links TEXT,
- state TEXT DEFAULT 'pending',version INTEGER DEFAULT 1,origin TEXT,updated INTEGER);
-CREATE INDEX IF NOT EXISTS kb_queue ON kb_drafts(libraryId,state,updated DESC,id DESC);
 CREATE TABLE IF NOT EXISTS kb_grants(session TEXT,libraryId TEXT,access TEXT,version INTEGER DEFAULT 1,PRIMARY KEY(session,libraryId));
 CREATE TABLE IF NOT EXISTS kb_clients(id TEXT PRIMARY KEY,libraryId TEXT,name TEXT,token TEXT,expires INTEGER,created INTEGER);
 CREATE TABLE IF NOT EXISTS kb_mcp_requests(
@@ -82,7 +74,20 @@ CREATE TABLE IF NOT EXISTS kb_index_keys(libraryId TEXT PRIMARY KEY,token TEXT N
 CREATE TABLE IF NOT EXISTS kb_locations(libraryId TEXT PRIMARY KEY,folder TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kb_extract(libraryId TEXT,id TEXT,revision TEXT,meta TEXT,PRIMARY KEY (libraryId,id,revision));
 CREATE TABLE IF NOT EXISTS kb_imports(libraryId TEXT,id TEXT,hash TEXT,format TEXT,size INTEGER,PRIMARY KEY(libraryId,id),UNIQUE(libraryId,hash));
-PRAGMA user_version=5;
+CREATE INDEX IF NOT EXISTS kb_docs_only ON kb_items(libraryId,sourceId,id) WHERE kind='doc' AND status='available';
+CREATE TABLE IF NOT EXISTS kb_code_files(
+ libraryId TEXT NOT NULL,id TEXT NOT NULL,sourceId TEXT NOT NULL,revision TEXT NOT NULL,path TEXT NOT NULL,
+ language TEXT NOT NULL,remote TEXT NOT NULL,graph INTEGER NOT NULL,semantic INTEGER NOT NULL,
+ PRIMARY KEY(libraryId,id),FOREIGN KEY(libraryId,id) REFERENCES kb_items(libraryId,id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS kb_code_source ON kb_code_files(libraryId,sourceId,path);
+CREATE TABLE IF NOT EXISTS kb_code_versions(
+ libraryId TEXT NOT NULL,id TEXT NOT NULL,revision TEXT NOT NULL,path TEXT NOT NULL,language TEXT NOT NULL,
+ remote TEXT NOT NULL,sourceId TEXT NOT NULL,PRIMARY KEY(libraryId,id,revision),
+ FOREIGN KEY(libraryId,id,revision) REFERENCES kb_versions(libraryId,id,revision) ON DELETE CASCADE) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS kb_code_terms(libraryId TEXT NOT NULL,id TEXT NOT NULL,term TEXT NOT NULL,line INTEGER NOT NULL,weight INTEGER NOT NULL,
+ PRIMARY KEY(libraryId,term,id),FOREIGN KEY(libraryId,id) REFERENCES kb_code_files(libraryId,id) ON DELETE CASCADE) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS kb_code_by_id ON kb_code_terms(libraryId,id);
+PRAGMA user_version=7;
 `
 
 export class Store {
@@ -101,7 +106,7 @@ export class Store {
         'PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL',
       )
       const old = this.one('pragma user_version')!.user_version
-      if (old > 5) fail('数据库版本更高，请更新插件。', 'SCHEMA')
+      if (old > 7) fail('数据库版本更高，请更新插件。', 'SCHEMA')
       this.tx(() => {
         this.db.exec(schema)
         // Pre-v3 descriptors keep read-only access. Existing roles are unchanged.
@@ -122,6 +127,18 @@ export class Store {
           this.db.exec(
             'INSERT OR IGNORE INTO kb_dirty SELECT libraryId,id FROM kb_items; DROP TABLE IF EXISTS kb_fts; DROP TABLE IF EXISTS kb_fts_rows; DROP TABLE IF EXISTS kb_terms;',
           )
+        }
+        // Archived page rows and original files stay in older catalogs for
+        // backups. Rebuild the searchable cache once without their contents.
+        if (old && old < 6) {
+          this.run(
+            "DELETE FROM kb_index_keys WHERE libraryId IN (SELECT libraryId FROM kb_items WHERE kind<>'doc')",
+          )
+          this.run("INSERT OR IGNORE INTO kb_dirty SELECT libraryId,id FROM kb_items WHERE kind<>'doc'")
+          if (this.one("SELECT 1 FROM sqlite_master WHERE name='kb_pub_policy'"))
+            this.run('UPDATE kb_pub_policy SET enabled=0,version=version+1 WHERE enabled=1')
+          if (this.one("SELECT 1 FROM sqlite_master WHERE name='kb_pub_tasks'"))
+            this.run("UPDATE kb_pub_tasks SET state='canceled' WHERE state IN ('queued','running','paused')")
         }
         this.relocate()
       })
@@ -213,6 +230,57 @@ export class Store {
     this.run('UPDATE kb_libraries SET seq=seq+1 WHERE id=?', l)
     this.run('INSERT INTO kb_log(libraryId,event,subject,ts) VALUES(?,?,?,?)', l, op, subject, Date.now())
   }
+  // Sync assigns a fresh revision before this hook. Flush an exclusively
+  // created file outside the SQLite transaction. No catalog record points to
+  // it until the source lease and the file identity have both been rechecked.
+  async prepareVersion(item: Item, signal: AbortSignal): Promise<PreparedVersion> {
+    signal.throwIfAborted()
+    const { libraryId, id, revision, text } = item
+    const fingerprint = hash(revision + '\n' + text)
+    const file = join('libraries', libraryId, 'excerpts', hash(id), fingerprint + '.md')
+    await mkdir(dirname(this.paths.file(file)), { recursive: true, mode: 0o700 })
+    const path = this.paths.file(file)
+    const handle = await open(path, 'wx', 0o600)
+    const stat = () => lstatSync(this.paths.file(file), { bigint: true })
+    let stamp: BigIntStats | undefined
+    const discard = async () => {
+      const existing = stat()
+      if (stamp && existing.ino === stamp.ino && existing.dev === stamp.dev) await unlink(path)
+    }
+    try {
+      try {
+        stamp = await handle.stat({ bigint: true })
+        await handle.writeFile(text, { signal })
+        await handle.sync()
+        stamp = await handle.stat({ bigint: true })
+      } finally {
+        await handle.close()
+      }
+      signal.throwIfAborted()
+      return {
+        discard,
+        verify: () => {
+          const actual = stat()
+          if (
+            !stamp ||
+            !actual.isFile() ||
+            stamp.dev !== actual.dev ||
+            stamp.ino !== actual.ino ||
+            stamp.size !== actual.size ||
+            // On some filesystems the final write timestamp becomes visible
+            // only on close. Recheck the content when timestamps disagree.
+            ((stamp.mtimeNs !== actual.mtimeNs || stamp.ctimeNs !== actual.ctimeNs) &&
+              hash(revision + '\n' + readFileSync(path, 'utf8')) !== fingerprint)
+          )
+            fail('同步期间正文文件发生变化，已停止提交。')
+          return file
+        },
+      }
+    } catch (error) {
+      await discard().catch(() => {})
+      throw error
+    }
+  }
   write(l: string, id: string, revision: string, kind: string, body: string) {
     const sub = join('libraries', l, kind === 'doc' ? 'excerpts' : 'wiki', hash(id))
     mkdirSync(this.paths.file(sub), { recursive: true, mode: 0o700 })
@@ -244,7 +312,7 @@ export class Store {
     body: string,
     info: Row = {},
   ) {
-    const file = this.write(l, id, revision, kind, body)
+    const file = info.preparedVersion?.verify() ?? this.write(l, id, revision, kind, body)
     this.run(
       'INSERT INTO kb_versions VALUES(?,?,?,?,?,?,?,?,?,?)',
       l,
@@ -278,20 +346,6 @@ export class Store {
         Buffer.from(JSON.stringify({ ...data, f: fingerprint, v: revision })).toString('base64url'),
     }
   }
-  folder(l: string, id: string) {
-    if (id && !this.one('SELECT id FROM kb_folders WHERE libraryId=? AND id=?', l, id))
-      fail('目录已移除，请重新选择')
-  }
-  path(l: string, id: string) {
-    const names: string[] = []
-    while (id && names.length < 32) {
-      const row = this.one('select parentId,name from kb_folders where libraryId=? and id=?', l, id)
-      if (!row) break
-      names.unshift(row.name)
-      id = row.parentId
-    }
-    return names.join(' / ') || '未分类'
-  }
   marks(l: string, id: string) {
     return this.all(
       'SELECT DISTINCT t.id,t.label,t.pin FROM kb_marks m JOIN kb_tags t ON m.tag=t.id AND t.libraryId=m.libraryId WHERE m.libraryId=? AND m.item=? ORDER BY t.label',
@@ -318,27 +372,12 @@ export class Store {
       this.run('INSERT OR IGNORE INTO kb_marks VALUES(?,?,?,?)', l, id, tag, origin)
     }
   }
-  refs(l: string, page: string, revision: string) {
-    return this.all(
-      `SELECT r.doc,r.sourceRev,r.locator,r.quote,v.title,v.url,v.location,i.status,(i.revision<>r.sourceRev OR i.status<>'available') stale
- FROM kb_refs r JOIN kb_versions v ON v.libraryId=r.libraryId AND v.id=r.doc AND v.revision=r.sourceRev JOIN kb_items i ON i.id=r.doc AND i.libraryId=r.libraryId
- WHERE r.libraryId=? AND r.page=? AND r.revision=?`,
-      l,
-      page,
-      revision,
-    )
-  }
-  links(l: string, id: string, revision: string) {
-    return this.all(
-      'SELECT target,type,evidence FROM kb_edges WHERE libraryId=? AND page=? AND revision=?',
-      l,
-      id,
-      revision,
-    )
-  }
-  getItem(l: string, kind: 'page' | 'doc', id: string) {
+  getItem(l: string, kind: 'doc', id: string, managed = false) {
+    if (kind !== 'doc') return
     const p = this.one('SELECT * FROM kb_items WHERE libraryId=? AND kind=? AND id=?', l, kind, id)
     if (!p) return
+    const code = this.one('SELECT * FROM kb_code_files WHERE libraryId=? AND id=?', l, id)
+    if (code && (!managed || !code.semantic || code.revision !== p.revision)) return
     const deleted = p.status !== 'available'
     const v = deleted ? undefined : this.version(l, id, p.revision)
     return {
@@ -350,15 +389,16 @@ export class Store {
       text: v?.text || '',
       segments: v?.segments as { location: string; text: string }[] | undefined,
       deleted,
-      links: deleted ? [] : (this.links(l, id, p.revision) as { target: string; type: string }[]),
     }
   }
-  listIds(l: string, kind: string, after: string, limit: number) {
+  listIds(l: string, kind: string, after: string, limit: number, managed = false) {
+    if (kind !== 'doc') return []
     return this.all(
-      "SELECT id FROM kb_items WHERE libraryId=? AND kind=? AND id>? AND status='available' ORDER BY id LIMIT ?",
+      "SELECT id FROM kb_items WHERE libraryId=? AND kind=? AND id>? AND status='available' AND NOT EXISTS(SELECT 1 FROM kb_code_files cf WHERE cf.libraryId=kb_items.libraryId AND cf.id=kb_items.id AND (?=0 OR cf.semantic=0)) ORDER BY id LIMIT ?",
       l,
       kind,
       after,
+      Number(managed),
       limit,
     ).map((r) => String(r.id))
   }

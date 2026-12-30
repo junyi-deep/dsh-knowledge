@@ -12,42 +12,29 @@ const temp = mkdtempSync(join(tmpdir(), 'knowledge test-'))
 const file = join(temp, '测试知识库.json')
 const other = join(temp, '另一个库.json')
 const fixture = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   library: { id: 'my-library', name: '个人知识库' },
-  pages: [
+  documents: [
     {
       id: 'wiki',
       name: 'LLM Wiki',
-      category: '知识管理',
       tags: ['文档'],
       text: '保持资料更新。',
-      sources: ['note'],
+      revision: 'a1',
+      location: '第 3 节',
     },
-    { id: 'raw', name: '原始资料', category: '归档', tags: ['Wiki'], text: '保留原文。', sources: [] },
+    { id: 'raw', name: '原始资料', tags: ['Wiki'], text: '保留原文。', revision: 'b1', location: '图片 1' },
     {
       id: 'links',
       name: '双向链接',
-      category: '知识管理',
       tags: [],
       text: 'Wiki 页面间的关系。',
-      sources: [],
+      revision: 'c1',
+      location: '第 1 页',
     },
   ],
-  sources: [
-    { id: 'note', title: '来源', desc: '证据段落', location: '第 3 节', url: 'https://example.com/#3' },
-  ],
-  edges: [
-    ['wiki', 'raw', '引用'],
-    ['links', 'wiki', '用于'],
-  ],
 }
-const second = {
-  schemaVersion: 1,
-  library: { id: 'private', name: '私有库' },
-  pages: [],
-  sources: [],
-  edges: [],
-}
+const second = { schemaVersion: 2, library: { id: 'private', name: '私有库' }, documents: [] }
 const put = (path, data) => writeFileSync(path, JSON.stringify(data))
 function cli(args, ok = true) {
   const run = spawnSync(process.execPath, [bin, ...args, '--snapshot', file], {
@@ -83,20 +70,13 @@ try {
     cli(['search', '文档 更新', '--json']).results.map((p) => p.id),
     ['wiki'],
   )
-  assert.match(cli(['read', 'wiki']), /来源 · 第 3 节/)
+  assert.match(cli(['read', 'wiki']), /LLM Wiki · 第 3 节/)
   const read = cli(['read', 'wiki', '--json'])
   assert.deepEqual(read.library, fixture.library)
-  assert.deepEqual(read.page, fixture.pages[0])
-  assert.deepEqual(read.sources, fixture.sources)
-  const neighbors = cli(['neighbors', 'wiki', '--json'])
-  assert.deepEqual(
-    neighbors.results.map((r) => r.page.id),
-    ['raw', 'links'],
-  )
-  assert.deepEqual(
-    neighbors.results.map((r) => [r.from, r.to, r.type]),
-    fixture.edges,
-  )
+  assert.deepEqual(read.page, { ...fixture.documents[0], docId: 'wiki', kind: 'doc' })
+  assert.equal(read.sources[0].location, '第 3 节')
+  assert.equal(read.sources[0].revision, 'a1')
+  cli(['neighbors', 'wiki'], false)
   for (const args of [
     ['search', ' '],
     ['search', 'Wiki', '--limit', '21'],
@@ -109,18 +89,13 @@ try {
 
   await client.connect(transport)
   const { tools } = await client.listTools()
-  assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'knowledge_neighbors',
-    'knowledge_read',
-    'knowledge_search',
-  ])
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['knowledge_read', 'knowledge_search'])
   assert(tools.every((t) => t.annotations.readOnlyHint))
   // The MCP session must remain bound to its initial data even if the export is replaced.
   put(file, second)
   for (const [name, args, expected] of [
     ['search', { query: 'wIkI', limit: 2 }, search],
     ['read', { pageId: 'wiki' }, read],
-    ['neighbors', { pageId: 'wiki' }, neighbors],
   ]) {
     const result = await call(name, args)
     assert(!result.isError, result.content[0].text)
@@ -131,7 +106,6 @@ try {
     ['read', { pageId: 'wiki', snapshot: other }],
     ['search', { query: 'wiki', libraryId: 'private' }],
     ['search', { query: ' ', limit: 0 }],
-    ['neighbors', { pageId: 'wiki', limit: 21 }],
     ['read', { pageId: 'missing' }],
     ['read', { pageId: '../secret' }],
   ]) {
@@ -142,11 +116,10 @@ try {
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), second)
   assert.equal(cli(['search', 'Wiki', '--json']).total, 0)
   for (const invalid of [
-    { schemaVersion: 2 },
+    { schemaVersion: 1 },
     { sources: [] },
-    { edges: [['wiki', 'unknown', '越界']] },
-    { pages: [...fixture.pages, fixture.pages[0]] },
-    { sources: [{ ...fixture.sources[0], url: 'file:///etc/passwd' }] },
+    { documents: [...fixture.documents, fixture.documents[0]] },
+    { documents: [{ ...fixture.documents[0], id: '../private' }] },
   ]) {
     put(file, { ...fixture, ...invalid })
     cli(['read', 'wiki'], false)

@@ -11,31 +11,20 @@ import { fileURLToPath } from 'node:url'
 const requestSchema = z.strictObject({
   id: z.uuid(),
   token: z.string().regex(/^[a-f0-9]{64}$/),
-  op: z.enum([
-    'knowledge_capabilities',
-    'knowledge_search',
-    'knowledge_read',
-    'knowledge_neighbors',
-    'knowledge_add',
-    'knowledge_propose',
-    'knowledge_folders',
-  ]),
+  op: z.enum(['knowledge_capabilities', 'knowledge_search', 'knowledge_read', 'knowledge_add']),
   input: z.record(z.string(), z.unknown()).default({}),
 })
 // Only export fixed codes to a client. Database errors and local paths stay private.
 const errors = new Set([
-  'MCP_REPLAY',
-  'MCP_LINK',
-  'MCP_QUOTE',
-  'MCP_STALE',
-  'CONFLICT',
-  'STALE',
   'STORAGE',
   'NOT_FOUND',
   'READ_CHAPTER',
   'READ_POSITION',
   'READ_CURSOR',
   'READ_SCOPE',
+  'MCP_REPLAY',
+  'MCP_TAG',
+  'MCP_CHANGED',
   'INPUT',
 ])
 
@@ -91,9 +80,11 @@ export function connections(c: Catalog, home = c.s.dir) {
         const op = request.op
         if (Object.hasOwn(request.input, 'libraryId')) fail('连接只允许访问绑定的知识库')
         const args = { ...request.input, libraryId: row.libraryId }
+        const grant = c.grants({ clientId: id })[0]
+        if (!grant) fail('此连接未获授权')
         const result =
           op === 'knowledge_capabilities'
-            ? { access: row.access }
+            ? { access: grant.access, allowedTags: grant.allowedTags }
             : await c.agent(op, args, { clientId: id }, AbortSignal.timeout(25000))
         const library = { id: row.libraryId, name: s.lib(row.libraryId).name }
         if (op !== 'knowledge_capabilities') {
@@ -123,7 +114,11 @@ export function connections(c: Catalog, home = c.s.dir) {
         )
         .map((row) => clientInfo(s, row))
         .map((r) =>
-          r.expires === null ? { ...r, status: 'active', file: file(r.id) } : { ...r, status: 'expired' },
+          r.expires !== null
+            ? { ...r, status: 'expired' }
+            : r.access === 'off'
+              ? { ...r, status: 'unscoped' }
+              : { ...r, status: 'active', file: file(r.id) },
         ),
     }
   }
@@ -178,7 +173,11 @@ export function connections(c: Catalog, home = c.s.dir) {
         if (s.one('SELECT count(*) n FROM kb_clients WHERE libraryId=?', l)!.n >= 100)
           fail('请先清理不再使用的连接')
         const serialized = rawScope(s, l, i.raw)
+        if (!serialized) fail('请选择知识库、知识源或标签')
         const access = z.enum(['read', 'manage']).default('read').parse(i.access)
+        const scope = JSON.parse(serialized)
+        if (access === 'manage' && !scope.all && (scope.sourceIds.length || !scope.tagIds.length))
+          fail('管理连接仅支持整库或指定标签')
         const id = uid(),
           token = randomBytes(32).toString('hex')
         s.run(
@@ -190,7 +189,7 @@ export function connections(c: Catalog, home = c.s.dir) {
           Date.now(),
           access,
         )
-        if (serialized) s.run('INSERT INTO kb_client_scope(clientId,scope) VALUES(?,?)', id, serialized)
+        s.run('INSERT INTO kb_client_scope(clientId,scope) VALUES(?,?)', id, serialized)
         writeFileSync(file(id), JSON.stringify({ id, token, endpoint }), { mode: 0o600, flag: 'wx' })
         s.touch(l, op, id)
         return { ...list(l), createdId: id }

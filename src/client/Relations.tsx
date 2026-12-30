@@ -2,10 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
-  BookOpen,
   Check,
   CheckCircle2,
-  ChevronDown,
   CornerDownRight,
   Database,
   Ellipsis,
@@ -14,6 +12,8 @@ import {
   FileText,
   Files,
   Focus,
+  GitBranch,
+  Layers,
   MessageCircle,
   Network as NetworkIcon,
   Plus,
@@ -25,6 +25,7 @@ import {
 import { Btn, Menu } from '../ui'
 import { date, Filter, Save, useData, type Call, type Row, type Shared } from './common'
 import RelationCanvas from './RelationCanvas'
+import CodeRelations from './CodeRelations'
 import {
   network,
   type GraphData,
@@ -35,13 +36,19 @@ import {
   type Vertex,
 } from './relation-map'
 
-export type MapMode = Mode | 'pages'
-const modes = { concept: '实体关系', docs: '文档关系', source: '来源关系' }
-const icons = { concept: NetworkIcon, docs: Files, source: Database }
+export type MapMode = Mode | 'code' | 'combined'
+const modes = {
+  concept: '实体关系',
+  docs: '文档关系',
+  source: '来源关系',
+  code: '代码关系',
+  combined: '联合图谱',
+}
+const icons = { concept: NetworkIcon, docs: Files, source: Database, code: GitBranch, combined: Layers }
 export function RelationModes({ mode, change }: { mode: MapMode; change: (v: MapMode) => void }) {
   return (
     <div className="kr-tabs k-bar">
-      {(Object.keys(modes) as Mode[]).map((k) => {
+      {(Object.keys(modes) as MapMode[]).map((k) => {
         const Icon = icons[k]
         return (
           <Btn key={k} tip={'查看' + modes[k]} aria-pressed={mode === k} onClick={() => change(k)}>
@@ -50,28 +57,6 @@ export function RelationModes({ mode, change }: { mode: MapMode; change: (v: Map
           </Btn>
         )
       })}
-      <Menu
-        tip="图谱高级视图"
-        align="end"
-        className={'ml-auto ' + (mode === 'pages' ? '' : 'icon')}
-        items={[
-          {
-            label: '知识主题关系',
-            icon: <BookOpen />,
-            selected: mode === 'pages',
-            action: () => change('pages'),
-          },
-        ]}
-      >
-        {mode === 'pages' ? (
-          <>
-            <span>知识主题关系</span>
-            <ChevronDown />
-          </>
-        ) : (
-          <Ellipsis />
-        )}
-      </Menu>
     </div>
   )
 }
@@ -87,7 +72,7 @@ type Props = Shared & {
   source: (id: string) => void
 }
 const states = { active: '待验证', conflict: '存在冲突', confirmed: '已确认', dismissed: '已忽略' }
-const kind = { source: '知识源', doc: '原始资料', page: '知识主题', concept: '概念' }
+const kind = { source: '知识源', doc: '原始资料', concept: '概念', code: '源码', symbol: '符号' }
 const colors = {
   concept: [
     ['shared', '跨文档'],
@@ -97,7 +82,6 @@ const colors = {
   source: [
     ['source', '知识源'],
     ['doc', '原始资料'],
-    ['page', '知识主题'],
   ],
 }
 
@@ -140,20 +124,9 @@ function Quotes({ items, open }: { items: Evidence[]; open: Props['open'] }) {
   )
 }
 
-function FileActions({
-  node,
-  open,
-  call,
-  citation,
-}: {
-  node: Vertex
-  open: Props['open']
-  call: Call
-  citation?: string
-}) {
+function FileActions({ node, open, call }: { node: Vertex; open: Props['open']; call: Call }) {
   const file = node.file!
   const { value, error } = useData(call, 'item.get', { id: file.id, revision: file.revision })
-  const refs = (value?.citedBy || []).filter((r: Row) => r.id === citation)
   const percent = file.total && file.processed ? Math.floor((file.processed * 100) / file.total) : 0
   return (
     <>
@@ -196,20 +169,6 @@ function FileActions({
         {file.locator && ' · 已读至 ' + file.locator}
         {!!file.reused && ' · 复用了 ' + file.reused + ' 个分段'}
       </p>
-      {citation &&
-        refs.map((r: Row, i: number) => (
-          <Btn
-            key={i}
-            className="kr-quote"
-            tip={'定位引用 ' + r.locator}
-            onClick={() =>
-              open({ id: file.id, kind: 'doc', revision: r.sourceRev, locator: r.locator, quote: r.quote })
-            }
-          >
-            <span className="kr-excerpt">{r.quote}</span>
-            <small>引用 · {r.locator}</small>
-          </Btn>
-        ))}
     </>
   )
 }
@@ -265,9 +224,7 @@ function Inspector({
               ? node.docs + ' 份资料 · ' + node.mentions + ' 条依据'
               : node.file
                 ? node.file.sourceName || '手动添加'
-                : node.kind === 'source'
-                  ? node.degree + ' 份资料'
-                  : node.degree + ' 份引用'}
+                : node.degree + ' 份资料'}
             {' · '}
             {node.degree} 条关系
           </p>
@@ -282,12 +239,6 @@ function Inspector({
               <Btn tip="查看同一来源收录的资料" onClick={() => source(node.record!)}>
                 <Files />
                 查看全部资料
-              </Btn>
-            )}
-            {node.kind === 'page' && (
-              <Btn tip={'打开知识主题 ' + node.name} onClick={() => open({ kind: 'page', id: node.record })}>
-                <BookOpen />
-                查看主题
               </Btn>
             )}
             {!!node.degree && center !== node.id && (
@@ -340,14 +291,7 @@ function Inspector({
           )}
         </>
       )}
-      {file && (
-        <FileActions
-          node={file}
-          open={open}
-          call={call}
-          citation={edge?.citation ? from?.record : undefined}
-        />
-      )}
+      {file && <FileActions node={file} open={open} call={call} />}
       <Quotes items={node?.evidence || edge?.evidence || []} open={open} />
       {!!alternatives.length && (
         <div className="kr-quotes kr-compare">
@@ -425,8 +369,24 @@ function Inspector({
 }
 
 export default function Relations(
-  props: Props & { initial?: string; expandConcept: (name: string) => void },
+  props: Omit<Props, 'mode'> & {
+    mode: MapMode
+    initial?: string
+    expandConcept: (name: string) => void
+    settings: () => void
+    sourceId: string
+    clearSource: () => void
+    sources: () => void
+  },
 ) {
+  return props.mode === 'code' || props.mode === 'combined' ? (
+    <CodeRelations {...props} combined={props.mode === 'combined'} />
+  ) : (
+    <DocumentRelations {...props} mode={props.mode} />
+  )
+}
+
+function DocumentRelations(props: Props & { initial?: string; expandConcept: (name: string) => void }) {
   const { call, mode, epoch, active, full, focus, refresh, lib, reading, notify } = props
   const [query, type] = useState(props.initial || ''),
     [center, around] = useState(''),
@@ -665,7 +625,7 @@ export default function Relations(
             </Btn>
           ) : (
             <>
-              <p>系统在本机从原文提取概念和关系，无需先整理知识主题。</p>
+              <p>系统在本机从原文提取概念和关系。</p>
               <Btn tip="为图谱添加资料" onClick={props.upload}>
                 <Plus />
                 添加资料

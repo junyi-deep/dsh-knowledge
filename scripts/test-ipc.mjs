@@ -56,20 +56,16 @@ const tool = (name, args) => invoke(client, name, args)
 const manage = (name, args) => invoke(manager, name, args)
 const quote = '重复通知按事件号去重。'
 const query = '幂等'
-const forbidden = /仅供原文|草稿未发布|他库密文/
+const forbidden = /他库密文/
 const name = 'dshkb'
 let core
 
 async function readOnly(sdk) {
   const { tools } = await sdk.listTools()
-  assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'knowledge_neighbors',
-    'knowledge_read',
-    'knowledge_search',
-  ])
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['knowledge_read', 'knowledge_search'])
   assert(tools.every((t) => t.annotations?.readOnlyHint))
   try {
-    const result = await invoke(sdk, 'add', { title: '意外写入', body: '只读连接禁止写入' })
+    const result = await invoke(sdk, 'add', { title: '意外写入', text: '只读连接禁止写入' })
     assert(result.isError && !result.structuredContent)
   } catch (error) {
     // Unknown tools are rejected as protocol errors by some SDK versions.
@@ -263,231 +259,110 @@ try {
   const libraryId = (await core.call('library.create', { name: '业务知识库' })).id
   const external = (await core.call('library.create', { name: '其他库' })).id
   const op = (name, args = {}) => core.call(name, { libraryId, ...args })
-  async function publish(title, body, fields = {}) {
-    const lib = fields.libraryId || libraryId
-    const draft = await op('draft.create', { title, body, ...fields })
-    const decision = await op('draft.decide', {
-      libraryId: lib,
-      id: draft.id,
-      expectedRevision: 1,
-      state: 'approved',
-    })
-    return decision.pageId
-  }
-  const doc = await op('doc.add', { title: '回调规范', text: quote + '仅供原文查看的信息' })
-  const source = await op('item.get', { id: doc.id })
-  const refs = [{ doc: doc.id, sourceRev: source.revision, quote }]
-  const other = await publish('幂等规则', '他库密文', { libraryId: external })
-  const adjacent = await publish('重试策略', '最多重试三次。', { refs })
-  const links = [{ target: adjacent, type: '参见', evidence: '请核对重试次数' }]
-  const pageId = await publish('幂等规则', quote, { refs, links })
-  const draft = await op('draft.create', { title: '幂等草稿', body: '草稿未发布' })
+
+  const doc = await op('doc.add', { title: '幂等规则', text: quote })
+  const foreign = await op('doc.add', { title: '幂等规则', text: '他库密文', libraryId: external })
   const snapshot = join(temp, '独立快照.json')
-  writeFileSync(snapshot, JSON.stringify(await op('snapshot')), { mode: 0o600 })
-  const issued = await op('connection.create', { name: '临时验收' })
-  assert.equal(issued.items[0].expires, null)
-  assert.equal(issued.items[0].status, 'active')
-  assert.equal(resolve(issued.bin), bin)
+  const snapshotData = await op('snapshot')
+  assert.doesNotMatch(JSON.stringify(snapshotData), forbidden)
+  writeFileSync(snapshot, JSON.stringify(snapshotData), { mode: 0o600 })
+  const raw = { all: true }
+  const issued = await op('connection.create', { name: '临时验收', raw })
   const { file, id, access } = issued.items[0]
   assert.equal(access, 'read')
-  // A connection descriptor issued before access modes were introduced.
   const saved = join(temp, '旧版只读连接.json')
   const descriptor = JSON.parse(readFileSync(file, 'utf8'))
-  const legacy = { id: descriptor.id, token: descriptor.token, endpoint: descriptor.endpoint }
-  writeFileSync(saved, JSON.stringify(legacy), { mode: 0o600 })
+  assert.deepEqual(Object.keys(descriptor).sort(), ['endpoint', 'id', 'token'])
+  writeFileSync(saved, JSON.stringify(descriptor), { mode: 0o600 })
   const json = async (...args) => JSON.parse(await cli(...args, '--connection', file, '--json'))
   const search = await json('search', query)
-  const read = await json('read', pageId)
-  const neighbors = await json('neighbors', pageId)
   assert.equal(search.library.id, libraryId)
-  assert.deepEqual(
-    search.results.map((r) => r.id),
-    [pageId],
-  )
+  assert.equal(search.total, 1)
+  assert.equal(search.results[0].docId, doc.id)
+  const { pageId } = search.results[0]
+  assert.notEqual(pageId, doc.id)
+  const read = await json('read', pageId)
   assert.equal(read.page.text, quote)
-  assert.equal(JSON.parse(await cli('read', pageId, '--connection', saved, '--json')).page.text, quote)
-  assert.equal(read.sources[0].revision, source.revision)
-  assert.equal(read.sources[0].desc, quote)
-  assert.equal(neighbors.results[0].page.id, adjacent)
-  assert.equal(neighbors.results[0].evidence, links[0].evidence)
-  assert.doesNotMatch(JSON.stringify({ search, read, neighbors }), forbidden)
-  assert.match(await cli('read', pageId, '--connection', file), /回调规范/)
-  assert.match(await cli('neighbors', pageId, '--connection', file), /重试策略/)
-  for (const target of [other, doc.id, draft.id]) await assert.rejects(json('read', target))
+  assert.equal(read.sources[0].id, doc.id)
+  assert.equal((await json('read', pageId, '--segment', '0')).page.text, quote)
+  assert.equal((await json('search', '他库密文')).total, 0)
+  assert.doesNotMatch(JSON.stringify({ search, read }), forbidden)
+  await assert.rejects(json('read', doc.id))
+  await assert.rejects(json('read', foreign.id))
   await assert.rejects(json('search', query, '--snapshot', snapshot))
-  await assert.rejects(cli('search', query))
   if (process.platform !== 'win32') {
-    chmodSync(saved, 0o644)
-    await assert.rejects(cli('read', pageId, '--connection', saved))
-    chmodSync(saved, 0o600)
+    chmodSync(file, 0o644)
+    await assert.rejects(json('read', pageId))
+    chmodSync(file, 0o600)
   }
   await connect(client, file)
   await readOnly(client)
-  for (const [key, input, output] of [
-    ['search', { query }, search],
-    ['read', { pageId }, read],
-    ['neighbors', { pageId }, neighbors],
-  ]) {
-    const res = await tool(key, input)
-    assert(!res.isError)
-    assert.deepEqual(res.structuredContent, output)
-    assert.deepEqual(JSON.parse(res.content[0].text), output)
-  }
-  for (const args of [
-    { pageId: other },
-    { pageId, libraryId: external },
-    { pageId: doc.id },
-    { pageId, connection: saved },
-  ]) {
-    const denied = await tool('read', args)
-    assert(denied.isError && !denied.structuredContent)
-  }
-  const calls = [
-    ['search', { query }, pageId],
-    ['read', { pageId }, quote],
-    ['neighbors', { pageId }, adjacent],
-  ]
-
-  const explicit = (await op('connection.create', { name: '明确只读', access: 'read' })).items.find(
-    (c) => c.name === '明确只读',
-  )
-  assert.equal(explicit.access, 'read')
-  const restricted = new Client({ name: 'explicit-read-test', version: '1.0.0' })
-  try {
-    await connect(restricted, explicit.file)
-    await readOnly(restricted)
-  } finally {
-    await restricted.close()
-  }
-  await op('connection.revoke', { id: explicit.id })
-  assert(!(await op('browse.list', { kind: 'page' })).items.some((p) => p.title === '意外写入'))
-
-  const folderName = '客户端访问测试'
-  const folder = await op('folder.save', { name: folderName })
-  await op('folder.save', { name: '他库密文', libraryId: external })
-  const editable = (await op('connection.create', { name: '管理验收', access: 'manage' })).items.find(
-    (c) => c.name === '管理验收',
-  )
+  const found = await tool('search', { query })
+  assert.equal(found.structuredContent.results[0].docId, doc.id)
+  assert.deepEqual((await tool('read', { pageId })).structuredContent, read)
+  assert((await tool('read', { pageId: foreign.id })).isError)
+  assert((await tool('search', { libraryId: external, query })).isError)
+  const editing = await op('connection.create', { name: '管理验收', access: 'manage', raw })
+  const editable = editing.items.find((row) => row.id === editing.createdId)
   assert.equal(editable.access, 'manage')
-  assert.equal(editable.expires, null)
-  assert.equal(editable.status, 'active')
   await connect(manager, editable.file)
-  const { tools } = await manager.listTools()
-  for (const key of ['search', 'read', 'neighbors', 'folders', 'add', 'propose']) {
-    const entry = tools.find((t) => t.name === 'knowledge_' + key)
-    assert(entry, '管理连接缺少工具 ' + key)
-    assert.equal(entry.annotations?.readOnlyHint, !['add', 'propose'].includes(key))
-  }
-  const manageCalls = (agent) => [
-    ['folders', {}, folderName],
-    [
-      'add',
-      {
-        title: agent + ' 新建知识',
-        body: agent + ' 直接发布的正文',
-        folderId: folder.id,
-        tags: ['客户端验收'],
-        requestId: crypto.randomUUID(),
-      },
-      'published',
-    ],
-    [
-      'propose',
-      { pageId, baseVersion: read.page.version, body: agent + ' 草稿未发布', requestId: crypto.randomUUID() },
-      'pending',
-    ],
-  ]
-  // Independently verify persisted data through the Host and the reader. A
-  // successful tool response alone doesn't prove that the two write paths differ.
-  async function verifyWrites(requests) {
-    const added = requests[1][1],
-      suggested = requests[2][1]
-    const matches = (await op('browse.list', { kind: 'page' })).items.filter((p) => p.title === added.title)
-    assert.equal(matches.length, 1)
-    const published = (await tool('read', { pageId: matches[0].id })).structuredContent.page
-    assert.equal(published.text, added.body)
-    assert.equal(published.category, folderName)
-    assert.deepEqual(published.tags, added.tags)
-    const drafts = (await op('draft.list', { state: 'pending' })).items.filter(
-      (d) => d.summary === suggested.body,
-    )
-    assert.equal(drafts.length, 1)
-    const pending = await op('draft.get', { id: drafts[0].id })
-    assert.equal(pending.state, 'pending')
-    assert.equal(pending.page, pageId)
-    assert.equal(pending.baseVersion, suggested.baseVersion)
-    assert.equal(pending.body, suggested.body)
-    assert.equal(pending.refs[0].doc, doc.id)
-    assert.equal(pending.refs[0].sourceRev, source.revision)
-    assert.equal(pending.links[0].target, adjacent)
-    const existing = (await tool('read', { pageId })).structuredContent.page
-    assert.equal(existing.version, read.page.version)
-    assert.equal(existing.text, quote)
-    assert.doesNotMatch(JSON.stringify(await op('snapshot')), forbidden)
-    return { published, pending }
-  }
-  const sdkCalls = manageCalls('SDK')
-  const replies = []
-  for (const [key, input, expected] of sdkCalls) {
-    const result = await manage(key, input)
-    assert(!result.isError, '管理工具调用失败 ' + key)
-    const data = result.structuredContent
-    assert.equal(data.library.id, libraryId)
-    assert.deepEqual(JSON.parse(result.content[0].text), data)
-    assert(JSON.stringify(data).includes(expected))
-    assert.doesNotMatch(JSON.stringify(data), forbidden)
-    replies.push(data)
-  }
-  const [folders, added, proposed] = replies
-  assert.deepEqual(
-    folders.folders.map((f) => [f.id, f.name, f.path]),
-    [[folder.id, folderName, folderName]],
+  const tools = (await manager.listTools()).tools
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['knowledge_add', 'knowledge_read', 'knowledge_search'])
+  for (const tool of tools) assert.equal(tool.annotations.readOnlyHint, tool.name !== 'knowledge_add')
+  assert((await manage('read', { pageId })).isError)
+  const writeData = (agent) => ({
+    title: agent + ' 新增资料',
+    text: agent + ' 操作记录',
+    tags: ['操作'],
+    requestId: 'add-' + agent,
+  })
+  const data = writeData('SDK')
+  assert((await manage('add', { ...data, libraryId: external })).isError)
+  const added = (await manage('add', data)).structuredContent
+  assert.equal(added.state, 'added')
+  assert.equal((await manage('add', data)).structuredContent.replayed, true)
+  assert((await manage('add', { ...data, text: 'changed' })).isError)
+  const latest = (await tool('search', { query: 'SDK' })).structuredContent
+  assert.equal(latest.total, 1)
+  assert.equal(latest.results[0].docId, added.docId)
+  assert.equal(
+    (await tool('read', { pageId: latest.results[0].pageId })).structuredContent.page.text,
+    data.text,
   )
-  assert.equal(added.state, 'published')
-  assert.equal(proposed.state, 'pending')
-  for (const [key, input] of sdkCalls.slice(1)) {
-    const repeated = await manage(key, input)
-    assert.deepEqual(repeated.structuredContent, { ...(key === 'add' ? added : proposed), replayed: true })
-  }
-  const { published, pending } = await verifyWrites(sdkCalls)
-  assert.equal(added.pageId, published.id)
-  assert.equal(added.version, published.version)
-  assert.equal(proposed.draftId, pending.id)
-  assert(
-    (await manage('propose', { ...sdkCalls[2][1], pageId: other, requestId: crypto.randomUUID() })).isError,
-  )
-  assert(!(await op('draft.list', { libraryId: external })).items.length)
-  console.log('MCP 默认和显式只读、管理目录、直接发布、待审核修改、幂等重放和跨库拒绝通过')
-
   if (process.argv.includes('--clients')) {
-    for (const [label, exercise] of [
-      ['Claude Code', claude],
+    for (const [agent, exercise] of [
+      ['Claude', claude],
       ['Codex', codex],
     ]) {
-      await exercise(file, calls)
-      const writes = manageCalls(label)
-      await exercise(editable.file, writes)
-      await verifyWrites(writes)
+      await exercise(file, [
+        ['search', { query }, doc.id],
+        ['read', { pageId, segment: 0 }, quote],
+      ])
+      await exercise(editable.file, [['add', writeData(agent), 'added']])
+      const written = (await tool('search', { query: agent })).structuredContent
+      assert.equal(written.total, 1)
+      assert.equal(
+        (await tool('read', { pageId: written.results[0].pageId })).structuredContent.page.text,
+        writeData(agent).text,
+      )
     }
   }
-  const changed = '新版规则已生效。'
-  await publish('幂等规则', changed, { pageId, baseVersion: read.page.version, refs, links })
-  assert.equal((await tool('read', { pageId })).structuredContent.page.text, changed)
   await core.close()
   assert((await tool('read', { pageId })).isError)
-  assert.equal(JSON.parse(await cli('read', pageId, '--snapshot', snapshot, '--json')).page.text, quote)
+  assert.equal(JSON.parse(await cli('read', doc.id, '--snapshot', snapshot, '--json')).page.text, quote)
   core = await start()
-  assert.equal((await tool('read', { pageId })).structuredContent.page.text, changed)
-  assert.equal((await manage('read', { pageId: added.pageId })).structuredContent.page.text, published.text)
-  assert.equal((await op('draft.get', { id: pending.id })).state, 'pending')
+  assert((await tool('read', { pageId })).isError)
+  assert.equal((await manage('add', data)).structuredContent.replayed, true)
+  const refreshed = (await tool('search', { query })).structuredContent.results[0].pageId
+  assert.equal((await tool('read', { pageId: refreshed })).structuredContent.page.text, quote)
   await op('connection.revoke', { id: editable.id })
   assert(!existsSync(editable.file))
-  assert((await manage('add', { title: '撤权试写', body: '禁止写入' })).isError)
-  assert(!(await op('browse.list', { kind: 'page' })).items.some((p) => p.title === '撤权试写'))
+  assert((await manage('add', { title: '撤权试写', text: '禁止写入' })).isError)
+  assert.equal((await json('search', '撤权试写')).total, 0)
   await op('connection.revoke', { id })
   assert(!existsSync(file))
-  assert((await tool('read', { pageId })).isError)
-  await assert.rejects(cli('read', pageId, '--connection', saved))
+  assert((await tool('read', { pageId: refreshed })).isError)
+  await assert.rejects(cli('read', refreshed, '--connection', saved))
   console.log('通过真实 Host、CLI、SDK、授权撤销、跨库拒绝、重启与离线快照验收')
 } finally {
   await manager.close()

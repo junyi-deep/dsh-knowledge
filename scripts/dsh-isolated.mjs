@@ -1,5 +1,6 @@
 // Run the macOS DSH Tauri core directly. The generated dsh shim resets DSH_HOME.
 import { spawn, execFileSync } from 'node:child_process'
+import { pnpmForDSH } from './dsh-pnpm.mjs'
 import {
   copyFileSync,
   existsSync,
@@ -15,8 +16,14 @@ import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
+import { evaluatePluginCompatibility } from '@deepseek-ai/dsh-app-boot'
 
-export function isolated(sandbox) {
+const knowledge = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+
+export function isolated(
+  sandbox,
+  { corePath = process.env.DSH_TEST_CORE, expectedVersion = process.env.DSH_TEST_VERSION } = {},
+) {
   const root = sandbox ? realpathSync(sandbox) : mkdtempSync('/tmp/dsh-knowledge-')
   assert.match(realpathSync(root), /^\/(?:private\/)?tmp\/dsh-knowledge-[a-zA-Z0-9]{6}$/)
   assert.equal(lstatSync(root).uid, process.getuid())
@@ -25,7 +32,9 @@ export function isolated(sandbox) {
   const executable =
     process.env.DSH_TEST_RUNTIME ||
     '/Applications/DSH Tauri.app/Contents/Resources/runtime/darwin-arm64/DSH Tauri.app/Contents/MacOS/DSH Tauri'
-  const cli = join(base, 'dsh/core.asar/node_modules/@deepseek-ai/dsh/lib/bin.js')
+  // Exercise a second packaged core without changing the Desktop installation.
+  const core = realpathSync(corePath || join(base, 'dsh/core.asar'))
+  const cli = join(core, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
   const home = join(root, 'home')
   const state = join(home, '.dsh')
   const profile = join(state, 'profiles/web')
@@ -39,7 +48,9 @@ export function isolated(sandbox) {
   }
   if (!sandbox) {
     copyFileSync(join(homedir(), '.local/bin/asar-native.cjs'), join(bin, 'asar-native.cjs'))
-    symlinkSync(join(base, 'pnpm/bin/pnpm.mjs'), join(bin, 'pnpm'))
+    // An alternate pnpm is only resolved in this disposable profile.
+    const pnpm = pnpmForDSH(base)
+    symlinkSync(realpathSync(pnpm), join(bin, 'pnpm'))
     symlinkSync(executable, join(bin, 'node'))
     // The macOS controller otherwise asks AppleScript for the signed-in user's
     // Documents folder, regardless of HOME or the harness working directory.
@@ -80,7 +91,8 @@ export function isolated(sandbox) {
   const run = (args, options = {}) =>
     execFileSync(executable, command(args), { encoding: 'utf8', cwd, env, maxBuffer: 64 << 20, ...options })
   const version = run(['--version']).trim()
-  assert.equal(version, '0.3.0-rc.4')
+  if (expectedVersion) assert.equal(version, expectedVersion)
+  assert.equal(evaluatePluginCompatibility(knowledge, {}, version), undefined, 'Incompatible DSH ' + version)
   if (!sandbox) run(['--profile', 'web', '--dump-default-config'])
   const manifest = join(profile, 'package.json')
   assert.equal(realpathSync(manifest), join(realpathSync(root), 'home/.dsh/profiles/web/package.json'))

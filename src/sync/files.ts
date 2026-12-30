@@ -1,4 +1,5 @@
 import { constants } from 'node:fs'
+import { parallel } from './parallel.ts'
 import { lstat, open, readdir, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, matchesGlob, relative, sep } from 'node:path'
 import { digest, type Config, type RecordData, type FetchContext, type Snapshot } from './types.ts'
@@ -8,11 +9,13 @@ import { externalPath, isPrivate } from './storage.ts'
 import { recognizeMedia } from './ocr.ts'
 import { isImage, mediaLevel, scanMedia, type MediaQuality } from './media.ts'
 
+import { excludedPath, language, omittedCode } from './code.ts'
 const supported = ['md', 'mdx', 'markdown', 'txt', 'doc', 'docx', 'pdf', 'html', 'htm', 'rst', 'csv']
 const sensitive =
   /^(?:\.|~|node_modules$|credentials?(?:\.|$)|secrets?(?:\.|$)|id_(?:rsa|dsa|ed25519|ecdsa)|.*(?:\.(?:bak|tmp|part|swp)(?:\.|$)|~$))/i
 
-export const formatOf = (file: string) => extname(file).slice(1).toLowerCase()
+export const formatOf = (file: string) =>
+  /^readme$/i.test(basename(file)) ? 'txt' : extname(file).slice(1).toLowerCase()
 const relativeName = (base: string, file: string) => relative(base, file).split(sep).join('/')
 const inside = (base: string, file: string) => {
   const path = relative(base, file)
@@ -20,6 +23,7 @@ const inside = (base: string, file: string) => {
 }
 function protectedName(name: string) {
   if (name.startsWith('.')) return '隐藏文件或目录'
+  if (excludedPath(name)) return excludedPath(name)
   if (sensitive.test(name)) return '临时、依赖或敏感文件'
 }
 export function rejection(c: Config, key: string) {
@@ -29,7 +33,8 @@ export function rejection(c: Config, key: string) {
   }
   if (!c.recursive && key.includes('/')) return '未启用递归扫描'
   const format = formatOf(key)
-  if (!supported.includes(format) && !isImage(format))
+  const code = language(key)
+  if (!code && !supported.includes(format) && !isImage(format))
     return (
       '不支持的格式 · ' +
       (/^[a-z0-9]{1,12}$/.test(format) ? format.toUpperCase() : format ? '其他' : '无扩展名')
@@ -43,6 +48,8 @@ export function rejection(c: Config, key: string) {
   }
   if (c.include && !match(c.include)) return '未匹配包含规则'
   if (match(c.exclude)) return '匹配排除规则'
+  if (code && c.content !== 'auto' && c.content !== 'code') return omittedCode
+  if (!code && c.content === 'code') return '仅纳入源码'
 }
 export function accepts(c: Config, key: string) {
   return !rejection(c, key)
@@ -82,7 +89,10 @@ export async function readStable(file: string, max: number, signal: AbortSignal)
   }
 }
 
-export async function scan({ privateRoots, signal, source, preview }: FetchContext): Promise<Snapshot> {
+export async function scan(
+  { privateRoots, signal, source, preview }: FetchContext,
+  inspectRevision?: (file: RecordData, bytes: Buffer, signal: AbortSignal) => Promise<void>,
+): Promise<Snapshot> {
   const c = source.config
   const { canonical, isFile } = await checkedLocal(c.location, privateRoots)
   ensure(canonical === source.proof, '目录实际位置已变化，请重新确认来源')
@@ -112,14 +122,11 @@ export async function scan({ privateRoots, signal, source, preview }: FetchConte
     const why = rejection(c, key)
     if (why) return skip(why)
     if (entry.size > c.maxMB * 1024 * 1024) return skip('超过 ' + c.maxMB + ' MiB')
-    ensure(inside(canonical, await externalPath(privateRoots, file)), '发现越界文件，已停止读取')
-    const { identity, hash } = preview
-      ? { identity: '', hash: '' }
-      : await readStable(file, c.maxMB * 1024 * 1024, signal)
     rows.push({
       key,
-      hash,
-      identity,
+      size: entry.size,
+      hash: '',
+      identity: '',
       path: file,
       title: basename(key),
       location: file,
@@ -127,6 +134,27 @@ export async function scan({ privateRoots, signal, source, preview }: FetchConte
     })
   }
   await visit(canonical)
+  // Keep traversal order stable, independent of which reads finish first.
+  // Large files use the original serial path so parallel reads cannot turn
+  // three 100 MiB limits into twelve concurrent 100 MiB allocations.
+  const inspect = async (row: RecordData, active: AbortSignal, max: number) => {
+    const file = row.path!
+    ensure(inside(canonical, await externalPath(privateRoots, file)), '发现越界文件，已停止读取')
+    if (preview) return
+    const { identity, hash, bytes } = await readStable(file, max, active)
+    row.identity = identity
+    row.hash = hash
+    if (inspectRevision) await inspectRevision(row, bytes, active)
+  }
+  const max = c.maxMB * 1024 * 1024
+  const small = rows.filter((row) => preview || row.size! <= 1024 * 1024)
+  await parallel(small.length, signal, (n, active) => inspect(small[n], active, Math.min(max, 1024 * 1024)))
+  if (!preview)
+    for (const row of rows)
+      if (row.size! > 1024 * 1024) {
+        signal.throwIfAborted()
+        await inspect(row, signal, max)
+      }
   const end = await stat(canonical, { bigint: true })
   ensure(
     root.dev === end.dev && root.ino === end.ino && root.mtimeNs === end.mtimeNs,
@@ -216,7 +244,8 @@ export async function extract(
       .map((s, i) => ({ location: '第 ' + (i + 1) + ' 段', text: s.trim() }))
       .filter((s) => s.text)
   } else {
-    ensure(supported.includes(file.format), '格式不支持，请转换为 PDF 或 UTF-8 文本')
+    const code = language(file.key || '')
+    ensure(code || supported.includes(file.format), '格式不支持，请转换为 PDF 或 UTF-8 文本')
     try {
       text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     } catch {
@@ -229,14 +258,16 @@ export async function extract(
     for (let i = 0; i < lines.length;) {
       let last = i + 1
       while (last < lines.length && last - i < 50 && !(markdown && /^#{1,6}\s/.test(lines[last]))) last++
-      const body = lines.slice(i, last).join('\n').trim()
-      if (body) segments.push({ location: '第 ' + (i + 1) + '–' + last + ' 行', text: body })
+      const raw = lines.slice(i, last).join('\n')
+      const body = code ? raw : raw.trim()
+      if (body.trim()) segments.push({ location: '第 ' + (i + 1) + '–' + last + ' 行', text: body })
       i = last
     }
-    text = text.trim()
+    if (!code) text = text.trim()
+    if (code === 'Mapper XML') ensure(/<mapper\s+[^>]*namespace\s*=/i.test(text), '未识别到 Mapper 命名空间')
   }
   signal.throwIfAborted()
-  ensure(text.length, '没有可提取的文字，请检查原件是否为空或另存为文本')
+  ensure(text.trim().length, '没有可提取的文字，请检查原件是否为空或另存为文本')
   ensure(!text.includes('\0'), '文件疑似包含二进制内容，请核对格式并转换为 UTF-8')
   ensure(text.length <= 4_000_000, '正文超过 400 万字符，请拆分文件')
   return {

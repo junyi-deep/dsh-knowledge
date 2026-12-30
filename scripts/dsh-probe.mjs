@@ -80,7 +80,7 @@ export function apply(ctx) {
       const { other } = JSON.parse(readFileSync(join(cwd, 'synthetic.json'), 'utf8'))
       const childDenied = await run(child.agent, 'knowledge_search', { query: 'SyntheticOrbit' })
       const denied = []
-      for (const tool of ['knowledge_search', 'knowledge_read', 'knowledge_neighbors']) {
+      for (const tool of ['knowledge_search', 'knowledge_read']) {
         const params =
           tool === 'knowledge_search' ? { query: 'SyntheticOrbit', libraryId: other.libraryId } : other
         const result = await run(agent, tool, params)
@@ -99,21 +99,9 @@ export function apply(ctx) {
   let saved
   const trigger = join(cwd, 'command')
   async function dispatch(action) {
-    const {
-      sessionId,
-      own: { libraryId, pageId },
-    } = JSON.parse(readFileSync(join(cwd, 'synthetic.json'), 'utf8'))
+    const { sessionId } = JSON.parse(readFileSync(join(cwd, 'synthetic.json'), 'utf8'))
     const agent = ctx.agents.list().find((a) => a.session.id === sessionId)
     if (!agent) throw new Error('Missing active session')
-    if (action === 'propose') {
-      const result = await run(agent, 'knowledge_propose', {
-        libraryId,
-        pageId,
-        baseVersion: 1,
-        body: 'Synthetic proposal',
-      })
-      emit({ action, proposed: !result.isError && result.value.state === 'pending', visible: visible(agent) })
-    }
     if (action === 'search') {
       saved = ctx.tools.get('knowledge_search', agent)
       const result = await run(agent, 'knowledge_search', { query: 'SyntheticOrbit' })

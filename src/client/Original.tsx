@@ -1,33 +1,185 @@
 import { waitingForImage } from './upload'
-import { useEffect, useRef, useState } from 'react'
-import {
-  ArrowLeft,
-  ArrowRight,
-  BookOpen,
-  ExternalLink,
-  MessagesSquare,
-  RefreshCw,
-  ScanText,
-  Search,
-} from 'lucide-react'
+import { useEffect, useRef, useState, useMemo } from 'react'
+import { ArrowLeft, ArrowRight, ExternalLink, RefreshCw, ScanText, Search, Copy } from 'lucide-react'
 import { Btn, Input, Modal } from '../ui'
 import { Processing, ImagePreview } from './Processing'
-import { Grant } from './Grant'
 import { WordHelp } from './Word'
 import { type Row, type Shared, Save, useData } from './common'
 
 type Props = Shared & {
   data: Row
   target: Row
-  sessionId?: string
-  edit: (r: Row) => void
   ask: (r: Row) => void
-  open: (r: Row) => void
 }
-export function Original({ data: d, target, sessionId, call, edit, ask, open, refresh, notify, lib }: Props) {
+export function Original(props: Props) {
+  return props.data.code ? <SourceLines {...props} /> : <Document {...props} />
+}
+
+const linesPerPage = 160
+function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
+  const code = d.code
+  const lines = useMemo(() => {
+    const content: string[] = d.text.split(/\r?\n/)
+    if (content.length > 1 && !content.at(-1)) content.pop()
+    return content
+  }, [d.text])
+  const [range, select] = useState(() => {
+    const location = target.locator?.match(/(?:第\s*|\bL)(\d+)(?:\s*[-–至]\s*L?(\d+))?\s*(?:行|\b)/)
+    const query = (target.quote || target.query || '').split('\n')[0].trim().toLowerCase()
+    const found =
+      Number(target.code?.start || location?.[1]) ||
+      (query ? lines.findIndex((line) => line.toLowerCase().includes(query)) + 1 : 0)
+    const start = found > 0 && found <= lines.length ? found : 0
+    return {
+      start,
+      end: start
+        ? Math.min(lines.length, Math.max(start, Number(target.code?.end || location?.[2]) || start))
+        : 0,
+    }
+  })
+  const [page, turn] = useState(Math.floor(Math.max(0, range.start - 1) / linesPerPage))
+  const offset = page * linesPerPage
+  const marker = useRef<HTMLSpanElement>(null)
+  const top = useRef<HTMLDivElement>(null)
+  const changed = useRef(false)
+  useEffect(() => {
+    if (marker.current) marker.current.scrollIntoView({ block: 'center' })
+    else if (changed.current) top.current?.scrollIntoView({ block: 'start' })
+    changed.current = true
+  }, [range, page])
+  const go = (start: number, end = start) => {
+    if (!Number.isInteger(start) || start < 1 || start > lines.length) return
+    turn(Math.floor((start - 1) / linesPerPage))
+    select({ start, end })
+  }
+  const current = d.selectedRevision === d.revision
+  const symbols = useData(
+    call,
+    current && d.status === 'available' ? 'code.relations' : '',
+    { docId: d.id, sourceId: code.sourceId, limit: 500 },
+    epoch,
+  )
+  const functions: Row[] = (symbols.value?.nodes || []).filter(
+    (n: Row) => n.revision === d.selectedRevision && n.kind !== 'file',
+  )
+  const jump = useRef<HTMLInputElement>(null)
+  const citation =
+    code.path + (range.start ? '#L' + range.start + (range.end > range.start ? '-L' + range.end : '') : '')
+  return (
+    <>
+      <p className="k-hint k-code-path">
+        {code.language} · {code.path}
+        {code.remote && ' · ' + String(code.remote).slice(0, 12)}
+      </p>
+      <div className="k-inline">
+        {current && d.status === 'available' && (
+          <Btn tip="针对这份源码提问" className="primary" onClick={() => ask(d)}>
+            <Search />
+            问本文
+          </Btn>
+        )}
+        <Save
+          className=""
+          tip="复制源码相对路径与定位行号"
+          run={async () => {
+            await navigator.clipboard.writeText(citation)
+            notify('已复制源码位置')
+          }}
+        >
+          <Copy />
+          复制位置
+        </Save>
+      </div>
+      {current && d.error && (
+        <p role="alert" className="k-danger">
+          {d.error}
+        </p>
+      )}
+      {current && d.status === 'missing' && <p className="k-danger">文件失联，请接回原件后重新同步。</p>}
+      {!!functions.length && (
+        <select
+          className="k-code-symbol"
+          data-tip="按定义跳转到源码行"
+          aria-label="跳转到符号"
+          value=""
+          onChange={(e) => {
+            const item = functions.find((n) => n.id === e.currentTarget.value)
+            if (item) go(item.start, item.end)
+          }}
+        >
+          <option value="">
+            跳转到符号 · {symbols.value.truncated ? '前 ' : ''}
+            {functions.length} 个
+          </option>
+          {functions.map((n) => (
+            <option key={n.id} value={n.id}>
+              {n.start} · {n.name}
+            </option>
+          ))}
+        </select>
+      )}
+      {!!d.text && (
+        <>
+          <div className="k-inline k-parts" ref={top}>
+            <Btn tip="上一页源码" className="icon" disabled={!page} onClick={() => turn(page - 1)}>
+              <ArrowLeft />
+            </Btn>
+            <span>
+              第 {offset + 1}–{Math.min(offset + linesPerPage, lines.length)} 行
+            </span>
+            <Btn
+              tip="下一页源码"
+              className="icon"
+              disabled={offset + linesPerPage >= lines.length}
+              onClick={() => turn(page + 1)}
+            >
+              <ArrowRight />
+            </Btn>
+            <Input
+              ref={jump}
+              type="number"
+              min={1}
+              max={lines.length}
+              aria-label="跳到源码行号"
+              placeholder="行号"
+              key={page + ':' + range.start}
+              defaultValue={
+                range.start > offset && range.start <= offset + linesPerPage ? range.start : undefined
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') go(e.currentTarget.valueAsNumber)
+              }}
+            />{' '}
+            / {lines.length}
+            <Btn tip="跳到指定行" onClick={() => go(jump.current?.valueAsNumber || 0)}>
+              跳转
+            </Btn>
+          </div>
+          <pre className="k-source-lines scroll" aria-label="源码" tabIndex={0}>
+            {lines.slice(offset, offset + linesPerPage).map((line, i) => {
+              const n = offset + i + 1
+              return (
+                <span
+                  key={n}
+                  data-line={n}
+                  className={n >= range.start && n <= range.end ? 'is-match' : ''}
+                  ref={n === range.start ? marker : undefined}
+                >
+                  {line}
+                  {'\n'}
+                </span>
+              )
+            })}
+          </pre>
+        </>
+      )}
+    </>
+  )
+}
+
+function Document({ data: d, target, call, ask, refresh, notify }: Props) {
   const [processing, configure] = useState(false)
-  const [grant, allow] = useState(false),
-    [ocr, recognize] = useState(false)
+  const [ocr, recognize] = useState(false)
   const status = useData(call, ocr ? 'source.ocrStatus' : '', {})
   const segments: Row[] = d.segments?.length ? d.segments : [{ text: d.text, location: '第 1 段' }]
   const query = target.quote || target.query || ''
@@ -40,33 +192,20 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
         ? initial
         : Math.max(0, segments.findIndex(match)),
   )
-  const [selection, select] = useState('')
   const content = useRef<HTMLPreElement>(null)
   const mark = useRef<HTMLElement>(null)
   const current = segments[part]
   const text: string = current.text
-  const position = query ? text.toLowerCase().indexOf(query.toLowerCase()) : -1
+  const offset = target.offset
+  const position = !query
+    ? -1
+    : (target.segment ?? 0) === part && Number.isSafeInteger(offset) && text.startsWith(query, offset)
+      ? offset
+      : text.toLowerCase().indexOf(query.toLowerCase())
   useEffect(() => {
     if (position >= 0) mark.current?.scrollIntoView({ block: 'center' })
     else if (part) content.current?.scrollIntoView({ block: 'nearest' })
-    select('')
   }, [part, position])
-  useEffect(() => {
-    const capture = () => {
-      const s = document.getSelection()
-      if (
-        !s ||
-        s.isCollapsed ||
-        !content.current?.contains(s.anchorNode) ||
-        !content.current.contains(s.focusNode)
-      )
-        return
-      const value = s.toString().trim()
-      if (text.includes(value)) select(value)
-    }
-    document.addEventListener('selectionchange', capture)
-    return () => document.removeEventListener('selectionchange', capture)
-  }, [text])
   const old = d.revision !== d.selectedRevision
   const manual = !!d.managed
   const media = /\.(png|jpe?g|webp|pdf)$/i.test(d.path || d.title)
@@ -74,8 +213,6 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
   const usable = d.status === 'available' && !old
   const input = { id: d.sourceId, docId: d.id, revision: d.revision }
   const partial = d.extraction?.emptyPages || []
-  const picked = selection || (d.text.length > 100000 || query || part ? text : d.text)
-  const quote = (selection || (target.quote && text.includes(target.quote) && target.quote) || text).trim()
   async function recover(useOCR = false) {
     if (useOCR) {
       const r = await call('media.start', {
@@ -103,24 +240,13 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
   }
   return (
     <>
-      {target.preparePage && usable && (
-        <p className="k-hint">
-          选中下方要保留的文字，再点「整理为知识主题」。提交审核后，核对草稿并采纳发布。
-        </p>
-      )}
       {!old && (
         <div className="k-inline">
           {usable && (
-            <>
-              <Btn tip="在当前会话使用这份资料" className="primary" onClick={() => allow(true)}>
-                <MessagesSquare />
-                在会话问
-              </Btn>
-              <Btn tip="针对本文提问" onClick={() => ask(d)}>
-                <Search />
-                问本文
-              </Btn>
-            </>
+            <Btn className="primary" tip="针对本文提问" onClick={() => ask(d)}>
+              <Search />
+              问本文
+            </Btn>
           )}
           {(manual || d.sourceId !== 'manual') && !!d.path && (
             <Save
@@ -253,16 +379,6 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
           )}
         </Modal>
       )}
-      {grant && (
-        <Grant
-          call={call}
-          lib={lib}
-          docId={d.id}
-          sessionId={sessionId}
-          close={() => allow(false)}
-          notify={notify}
-        />
-      )}
       {text && (
         <>
           <div className="k-inline k-parts">
@@ -296,46 +412,6 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
               <ArrowRight />
             </Btn>
           </div>
-          {usable && (
-            <div className="k-inline">
-              <Btn
-                tip="创建附有原文证据的知识主题草稿"
-                className={target.preparePage ? 'primary' : ''}
-                disabled={picked.length > 100000}
-                onClick={() =>
-                  edit({
-                    title: d.title,
-                    body: picked,
-                    folderId: d.folderId,
-                    folder: d.folder,
-                    refs: [
-                      {
-                        doc: d.id,
-                        sourceRev: d.revision,
-                        title: d.title,
-                        quote: quote.slice(0, 1200),
-                        locator: current.location,
-                        ...(d.segments?.length ? { segment: part } : {}),
-                      },
-                    ],
-                  })
-                }
-              >
-                <BookOpen />
-                整理为知识主题
-              </Btn>
-              <span className="k-hint">
-                {selection ? '选区' : picked === d.text ? '全文' : current.location} · {picked.length} 字
-                {quote.length > 1200 ? ' · 引文取前 1,200 字' : ''}
-              </span>
-              {picked.length > 100000 && <p className="k-danger">正文上限 10 万字，请选取所需片段。</p>}
-              {selection && (
-                <Btn tip="清除已选的原文片段" onClick={() => select('')}>
-                  清除选区
-                </Btn>
-              )}
-            </div>
-          )}
           <pre className="k-pre k-original" ref={content}>
             {position < 0 ? (
               text
@@ -347,17 +423,6 @@ export function Original({ data: d, target, sessionId, call, edit, ask, open, re
               </>
             )}
           </pre>
-        </>
-      )}
-      {!!d.citedBy?.length && (
-        <>
-          <h3>引用此资料的知识主题</h3>
-          {d.citedBy.map((r: Row, i: number) => (
-            <Btn className="nav" key={i} tip={'打开引用页 ' + r.title} onClick={() => open({ id: r.id })}>
-              <BookOpen />
-              {r.title} · {r.locator}
-            </Btn>
-          ))}
         </>
       )}
     </>

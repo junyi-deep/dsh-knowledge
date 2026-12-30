@@ -581,3 +581,39 @@
 .kr-info p {
   margin: 0;
 }
+.kr-tabs.k-bar {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.kr-shell [data-kind='symbol'] {
+  --kr-color: var(--kr-global);
+}
+.kr-shell [data-kind='code'] {
+  --kr-color: var(--kr-page);
+}
+.kr-info .kr-signature {
+  max-height: 9em;
+  white-space: pre-wrap;
+  font:
+    12px/1.5 ui-monospace,
+    monospace;
+  padding: 6px 8px;
+  background: var(--rail);
+  border-radius: 6px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.kr-meta .kr-code-error {
+  display: block;
+  max-height: 4.5em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@container k-column (max-width:545px) {
+  .kr-tabs.k-bar .btn svg {
+    display: none;
+  }
+}
+.kr-canvas .kr-point.btn[data-kind='symbol'] {
+  border-radius: 50%;
+}

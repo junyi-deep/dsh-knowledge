@@ -35,6 +35,7 @@ const states: Record<string, [typeof CheckCircle2, string]> = {
   排队中: [Clock3, 'info'],
   已取消: [Ban, 'muted'],
   已暂停: [CirclePause, 'warn'],
+  待确认: [CircleAlert, 'warn'],
   已停用: [CirclePause, 'muted'],
   来源停用: [CirclePause, 'warn'],
   失败: [CircleX, 'error'],
@@ -65,14 +66,27 @@ export function SyncStatus({ label, count }: { label: string; count?: number }) 
 
 export function SkipReasons({ reasons }: { reasons?: Record<string, number> }) {
   if (!reasons || !Object.keys(reasons).length) return null
+  const entries = Object.entries(reasons).sort((a, b) => b[1] - a[1])
+  const prefix = '不支持的格式 · '
+  const formats = entries.filter(([name]) => name.startsWith(prefix))
+  const total = formats.reduce((sum, [, count]) => sum + count, 0)
   return (
     <div className="sync-reasons scroll">
-      <strong>跳过原因</strong>
-      {Object.entries(reasons).map(([reason, count]) => (
-        <span key={reason}>
-          {reason} {count}
+      {entries
+        .filter(([name]) => !name.startsWith(prefix))
+        .map(([reason, count]) => (
+          <span key={reason}>
+            {reason.startsWith('未纳入源码')
+              ? '未纳入源码 ' + count + ' 份，如需同步请将索引内容改为「自动识别」'
+              : reason + ' ' + count}
+          </span>
+        ))}
+      {total > 0 && (
+        <span className="sync-formats">
+          不支持的格式 {total} ·{' '}
+          {formats.map(([name, count]) => name.slice(prefix.length) + ' ' + count).join('、')}
         </span>
-      ))}
+      )}
     </div>
   )
 }
@@ -88,6 +102,7 @@ export const initialFiles = { page: 1, query: '', filter: '' }
 export type FileView = typeof initialFiles
 type Props = {
   call: Call
+  onOpen?: (target: { id: string; kind: 'doc' }) => void
   row: Row
   run: boolean
   revision: number
@@ -96,7 +111,16 @@ type Props = {
   onChange: () => void
 }
 
-export function SyncFiles({ row, call, run, revision, filters: history, set: setHistory, onChange }: Props) {
+export function SyncFiles({
+  row,
+  call,
+  run,
+  revision,
+  filters: history,
+  set: setHistory,
+  onChange,
+  onOpen,
+}: Props) {
   const [local, setLocal] = useState(initialFiles)
   const [inspection, inspect] = useState<Row>()
   const [current, select] = useState(false)
@@ -114,7 +138,14 @@ export function SyncFiles({ row, call, run, revision, filters: history, set: set
   const label = current ? '当前跳过项' : run ? '变更明细' : '同步文件'
   const search = current ? '搜索当前跳过项' : run ? '搜索变更文件' : '搜索同步文件'
   const status = run ? '筛选变更类型' : '筛选文件状态'
-  const choices = run ? { changed: '仅变更', skipped: '跳过', error: '提取失败' } : labels
+  const choices = run
+    ? {
+        ...(row.diff?.confirmation?.total > 0 ? { review: '待核对' } : {}),
+        changed: '仅变更',
+        skipped: '跳过',
+        ...(!row.diff?.confirmation ? { error: '提取失败' } : {}),
+      }
+    : labels
   const { value, error } = useData(
     call,
     current ? '' : run ? 'run.files' : 'source.files',
@@ -236,6 +267,9 @@ export function SyncFiles({ row, call, run, revision, filters: history, set: set
         <h3>
           {label}
           {total !== undefined && ' · ' + total}
+          {run && !current && !filter && !!row.diff?.counts?.['跳过'] && row.diff.detailsVersion === 1 && (
+            <small>含跳过项</small>
+          )}
         </h3>
         <label className="sync-search">
           <Search aria-hidden />
@@ -314,6 +348,7 @@ export function SyncFiles({ row, call, run, revision, filters: history, set: set
               const title = !run && row.config.kind === 'wiki' && r.title ? r.title : path
               const origin = run && r.from && r.from !== path ? r.from : title !== path ? path : ''
               const extraction = [
+                r.code && '源码',
                 r.recoverable && '可修复旧版提取错误',
                 r.level === 'sparse' && '正文覆盖率过低',
                 r.pageCount && r.textPages + '/' + r.pageCount + ' 页有文字',
@@ -324,8 +359,9 @@ export function SyncFiles({ row, call, run, revision, filters: history, set: set
               ]
                 .filter(Boolean)
                 .join('，')
-              const description =
-                r.recoverable || r.level === 'sparse'
+              const description = r.note
+                ? [r.note, origin && '原路径 ' + origin].filter(Boolean).join(' · ')
+                : r.recoverable || r.level === 'sparse'
                   ? extraction
                   : reason || extraction || (origin ? (run ? '原路径 ' : '') + origin : '')
               const tip = origin ? origin + ' → ' + title : title
@@ -335,11 +371,13 @@ export function SyncFiles({ row, call, run, revision, filters: history, set: set
                     <SyncStatus label={change} />
                   </td>
                   <td>
-                    {r.canOpen && docId && !current ? (
+                    {(r.code ? onOpen && change !== '移除' && change !== '失联' : r.canOpen) &&
+                    docId &&
+                    !current ? (
                       <Btn
                         className="sync-open"
-                        tip={'用系统应用打开 ' + path}
-                        onClick={() => invoke(docId)}
+                        tip={(r.code ? '查看源码 ' : '用系统应用打开 ') + path}
+                        onClick={() => (r.code ? onOpen?.({ id: docId, kind: 'doc' }) : invoke(docId))}
                         disabled={!!pending}
                       >
                         <span>{title}</span>
@@ -353,11 +391,12 @@ export function SyncFiles({ row, call, run, revision, filters: history, set: set
                   <td className={r.ocr ? 'sync-remedy' : ''}>
                     {description && (
                       <span
-                        className={failed ? 'sync-error' : 'sync-note'}
+                        className={failed ? 'sync-error' : r.note ? 'sync-note sync-caution' : 'sync-note'}
                         data-tip={description}
                         tabIndex={0}
                       >
                         {failed && <CircleAlert aria-label="提取失败" />}
+                        {!!r.note && <CircleAlert aria-label="待核对" />}
                         <span>{description}</span>
                       </span>
                     )}

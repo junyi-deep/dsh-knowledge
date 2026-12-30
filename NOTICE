@@ -11,9 +11,9 @@ https://github.com/mozilla/pdf.js/blob/master/LICENSE
 
 [01] @base-ui/react@1.10.0 · MIT · 插件、原型
 [01] @base-ui/utils@0.6.0 · MIT · 插件、原型
-[02] @deepseek-ai/cordis@4.2.1 · MIT · 宿主提供
-[03] @deepseek-ai/dsh-tools@0.3.0-rc.4 · MIT · 宿主提供
-[03] @deepseek-ai/dsh-typert-protocol@0.3.0-rc.4 · MIT · 宿主提供
+[02] @deepseek-ai/cordis@4.3.0 · MIT · 宿主提供
+[03] @deepseek-ai/dsh-tools@0.4.0-rc.1 · MIT · 宿主提供
+[03] @deepseek-ai/dsh-typert-protocol@0.4.0-rc.1 · MIT · 宿主提供
 [04] @file-viewer/doc@3.4.3 · MIT · 运行依赖
 [05] @floating-ui/core@1.8.1 · MIT · 插件、原型
 [05] @floating-ui/dom@1.8.1 · MIT · 插件、原型
@@ -30,13 +30,12 @@ https://github.com/mozilla/pdf.js/blob/master/LICENSE
 [14] decode-named-character-reference@1.3.0 · MIT · 插件
 [15] estree-util-is-identifier-name@3.0.0 · MIT · 插件
 [16] extend@3.0.2 · MIT · 插件
-[17] framer-motion@15.0.3 · MIT · 插件、原型
 [14] hast-util-to-jsx-runtime@2.3.7 · MIT · 插件
 [13] hast-util-whitespace@3.0.0 · MIT · 插件
-[18] html-url-attributes@3.0.1 · MIT · 插件
-[19] inline-style-parser@0.2.10 · MIT · 插件
-[20] is-plain-obj@4.1.0 · MIT · 插件
-[21] lucide-react@1.96.0 · ISC · 插件、原型
+[17] html-url-attributes@3.0.1 · MIT · 插件
+[18] inline-style-parser@0.2.10 · MIT · 插件
+[19] is-plain-obj@4.1.0 · MIT · 插件
+[20] lucide-react@1.96.0 · ISC · 插件、原型
 [14] mdast-util-from-markdown@2.1.0 · MIT · 插件
 [14] mdast-util-to-hast@13.2.2 · MIT · 插件
 [09] mdast-util-to-string@4.0.0 · MIT · 插件
@@ -59,35 +58,34 @@ https://github.com/mozilla/pdf.js/blob/master/LICENSE
 [14] micromark-util-sanitize-uri@2.0.1 · MIT · 插件
 [14] micromark-util-subtokenize@2.1.0 · MIT · 插件
 [14] micromark@4.0.3 · MIT · 插件
-[22] motion-dom@15.0.3 · MIT · 插件、原型
-[22] motion-utils@15.0.0 · MIT · 插件、原型
-[23] pdfjs-dist@6.4.299 · Apache-2.0 · 运行依赖
-[24] property-information@7.2.0 · MIT · 插件
-[25] react-dom@19.3.1 · MIT · 原型
-[26] react-markdown@10.1.0 · MIT · 插件
-[25] react@19.3.1 · MIT · 原型
-[27] remark-parse@11.0.0 · MIT · 插件
+[21] pdfjs-dist@6.4.299 · Apache-2.0 · 运行依赖
+[22] property-information@7.2.0 · MIT · 插件
+[23] react-dom@19.3.1 · MIT · 原型
+[24] react-markdown@10.1.0 · MIT · 插件
+[23] react@19.3.1 · MIT · 原型
+[25] remark-parse@11.0.0 · MIT · 插件
 [14] remark-rehype@11.1.2 · MIT · 插件
-[28] saxes@6.0.0 · ISC · 运行依赖
-[25] scheduler@0.28.0 · MIT · 原型
-[29] shadcn/ui · MIT · 插件、原型
+[26] saxes@6.0.0 · ISC · 运行依赖
+[23] scheduler@0.28.0 · MIT · 原型
+[27] shadcn/ui · MIT · 插件、原型
 [13] space-separated-tokens@2.0.2 · MIT · 插件
-[30] style-to-object@2.0.3 · MIT · 插件
-[31] tailwindcss@4.3.5 · MIT · 插件、原型
-[32] trim-lines@3.0.1 · MIT · 插件
-[33] trough@2.2.0 · MIT · 插件
-[34] unified@11.0.5 · MIT · 插件
-[35] unist-util-is@6.0.1 · MIT · 插件
+[28] style-to-object@2.0.3 · MIT · 插件
+[29] tailwindcss@4.3.5 · MIT · 插件、原型
+[30] trim-lines@3.0.1 · MIT · 插件
+[31] trough@2.2.0 · MIT · 插件
+[32] undici@8.12.4 · MIT · 运行依赖
+[33] unified@11.0.5 · MIT · 插件
+[34] unist-util-is@6.0.1 · MIT · 插件
 [09] unist-util-position@5.0.0 · MIT · 插件
 [13] unist-util-stringify-position@4.0.0 · MIT · 插件
 [14] unist-util-visit-parents@6.1.0 · MIT · 插件
 [14] unist-util-visit@5.2.0 · MIT · 插件
-[25] use-sync-external-store@1.7.0 · MIT · 插件、原型
+[23] use-sync-external-store@1.7.0 · MIT · 插件、原型
 [14] vfile-message@4.0.4 · MIT · 插件
-[34] vfile@6.0.3 · MIT · 插件
-[36] yauzl@3.4.0 · MIT · 运行依赖
-[37] yi-ui · MIT · 插件、原型
-[38] zod@4.6.7 · MIT · 插件、运行依赖
+[33] vfile@6.0.3 · MIT · 插件
+[35] yauzl@3.4.0 · MIT · 运行依赖
+[36] yi-ui · MIT · 插件、原型
+[37] zod@4.6.7 · MIT · 插件、运行依赖
 
 --------------------------------------------------------------------------
 [01] @base-ui/react@1.10.0, @base-ui/utils@0.6.0
@@ -115,7 +113,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[02] @deepseek-ai/cordis@4.2.1
+[02] @deepseek-ai/cordis@4.3.0
 
 MIT License
 
@@ -140,7 +138,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[03] @deepseek-ai/dsh-tools@0.3.0-rc.4, @deepseek-ai/dsh-typert-protocol@0.3.0-rc.4
+[03] @deepseek-ai/dsh-tools@0.4.0-rc.1, @deepseek-ai/dsh-typert-protocol@0.4.0-rc.1
 
 MIT License
 
@@ -645,32 +643,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[17] framer-motion@15.0.3
-
-The MIT License (MIT)
-
-Copyright (c) 2018 Framer B.V.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
---------------------------------------------------------------------------
-[18] html-url-attributes@3.0.1
+[17] html-url-attributes@3.0.1
 
 (The MIT License)
 
@@ -695,7 +668,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[19] inline-style-parser@0.2.10
+[18] inline-style-parser@0.2.10
 
 (The MIT License)
 
@@ -708,7 +681,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[20] is-plain-obj@4.1.0
+[19] is-plain-obj@4.1.0
 
 MIT License
 
@@ -721,7 +694,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[21] lucide-react@1.96.0
+[20] lucide-react@1.96.0
 
 ISC License
 
@@ -768,32 +741,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[22] motion-dom@15.0.3, motion-utils@15.0.0
-
-The MIT License (MIT)
-
-Copyright (c) 2024 [Motion](https://motion.dev) B.V.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
---------------------------------------------------------------------------
-[23] pdfjs-dist@6.4.299
+[21] pdfjs-dist@6.4.299
 
 
                                  Apache License
@@ -974,7 +922,7 @@ SOFTWARE.
    END OF TERMS AND CONDITIONS
 
 --------------------------------------------------------------------------
-[24] property-information@7.2.0
+[22] property-information@7.2.0
 
 (The MIT License)
 
@@ -1000,7 +948,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[25] react-dom@19.3.1, react@19.3.1, scheduler@0.28.0, use-sync-external-store@1.7.0
+[23] react-dom@19.3.1, react@19.3.1, scheduler@0.28.0, use-sync-external-store@1.7.0
 
 MIT License
 
@@ -1025,7 +973,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[26] react-markdown@10.1.0
+[24] react-markdown@10.1.0
 
 The MIT License (MIT)
 
@@ -1050,7 +998,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[27] remark-parse@11.0.0
+[25] remark-parse@11.0.0
 
 (The MIT License)
 
@@ -1075,7 +1023,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[28] saxes@6.0.0
+[26] saxes@6.0.0
 
 The ISC License
 
@@ -1143,7 +1091,7 @@ MIT License, as follows:
     WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[29] shadcn/ui
+[27] shadcn/ui
 
 MIT License
 
@@ -1168,7 +1116,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[30] style-to-object@2.0.3
+[28] style-to-object@2.0.3
 
 The MIT License (MIT)
 
@@ -1194,7 +1142,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[31] tailwindcss@4.3.5
+[29] tailwindcss@4.3.5
 
 MIT License
 
@@ -1219,7 +1167,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[32] trim-lines@3.0.1
+[30] trim-lines@3.0.1
 
 (The MIT License)
 
@@ -1245,7 +1193,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[33] trough@2.2.0
+[31] trough@2.2.0
 
 (The MIT License)
 
@@ -1270,7 +1218,32 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[34] unified@11.0.5, vfile@6.0.3
+[32] undici@8.12.4
+
+MIT License
+
+Copyright (c) Matteo Collina and Undici contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------
+[33] unified@11.0.5, vfile@6.0.3
 
 (The MIT License)
 
@@ -1295,7 +1268,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[35] unist-util-is@6.0.1
+[34] unist-util-is@6.0.1
 
 (The MIT license)
 
@@ -1321,7 +1294,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[36] yauzl@3.4.0
+[35] yauzl@3.4.0
 
 The MIT License (MIT)
 
@@ -1346,7 +1319,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[37] yi-ui
+[36] yi-ui
 
 MIT License
 
@@ -1371,7 +1344,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[38] zod@4.6.7
+[37] zod@4.6.7
 
 MIT License
 

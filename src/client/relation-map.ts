@@ -24,7 +24,6 @@ type FileInfo = {
   error?: string
   conceptCount: number
   concepts: string[]
-  pages: { id: string; title: string }[]
 }
 export type GraphData = {
   nodes: { id: string; name: string; docs: number; mentions: number; evidence: Evidence[] }[]
@@ -58,7 +57,7 @@ export type Mode = 'concept' | 'docs' | 'source'
 export type Vertex = {
   id: string
   name: string
-  kind: 'concept' | 'doc' | 'source' | 'page'
+  kind: 'concept' | 'doc' | 'source' | 'code' | 'symbol'
   degree: number
   docs?: number
   mentions?: number
@@ -76,7 +75,6 @@ export type Link = {
   count?: number
   evidence?: Evidence[]
   common?: string[]
-  citation?: boolean
 }
 export type Network = {
   nodes: Vertex[]
@@ -103,11 +101,6 @@ export function network(data: GraphData, mode: Mode, center: string): Network {
           degree: 0,
         })
       arcs.push({ id: 'owns:' + f.id, from: source, to: f.id, type: '收录' })
-      for (const page of f.pages) {
-        const id = 'page:' + page.id
-        if (!index.has(id)) index.set(id, { id, name: page.title, kind: 'page', record: page.id, degree: 0 })
-        arcs.push({ id: 'cites:' + page.id + ':' + f.id, from: id, to: f.id, type: '引用', citation: true })
-      }
     }
     if (mode === 'docs')
       for (const p of data.similar)
@@ -129,6 +122,9 @@ export function network(data: GraphData, mode: Mode, center: string): Network {
       for (const id of index.keys()) if (!keep.has(id)) index.delete(id)
     }
   }
+  return connect(index, arcs, center)
+}
+export function connect(index: Map<string, Vertex>, arcs: Link[], center: string): Network {
   const edges = arcs.filter(({ from, to }) => {
     const a = index.get(from),
       b = index.get(to)
@@ -199,9 +195,34 @@ function radial(graph: Network, w: number, h: number) {
 // Deterministic spring layout. Scale once after relaxation, retaining aspect
 // for small graphs. Panning, dragging and selection do not rerun the solver.
 export function arrange(graph: Network, w: number, h: number) {
+  // A short panel leaves too little vertical room for nested rings. Keep
+  // the hub in the middle with two columns for its closest neighbours.
+  const count = graph.nodes.length
+  if (
+    count >= 3 &&
+    count <= 7 &&
+    h < 315 &&
+    w >= 250 &&
+    graph.nodes.some((n) => n.kind === 'symbol' || n.kind === 'code')
+  ) {
+    const [hub, ...rest] = graph.nodes
+    const middle = Math.max(44, h / 2 - 26)
+    const result = new Map<string, Point>([[hub.id, { x: w / 2, y: middle }]])
+    for (const side of [0, 1]) {
+      const group = rest.filter((_, i) => i % 2 === side)
+      const span = Math.max(50, h - 114)
+      const pad = Math.min(w / 6, 64)
+      for (const [i, n] of group.entries()) {
+        result.set(n.id, {
+          x: side ? w - pad : pad,
+          y: middle + (group.length === 1 ? 0 : (i / (group.length - 1) - 0.5) * span),
+        })
+      }
+    }
+    return result
+  }
   const tree = radial(graph, w, h)
   if (tree) return tree
-  const count = graph.nodes.length
   const points = graph.nodes.map((n, i) => ({
     id: n.id,
     x: Math.cos(i * 2.39996) * Math.sqrt(i) * 65,

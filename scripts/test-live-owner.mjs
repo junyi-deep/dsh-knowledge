@@ -1,5 +1,5 @@
-// Run against a packed local candidate, using the macOS DSH 0.3.0-rc.4 runtime.
-// node scripts/test-live-owner.mjs /absolute/path/to/dsh-knowledge-0.6.0.tgz
+// Run against a packed local candidate, using the macOS DSH runtime.
+// node scripts/test-live-owner.mjs /absolute/path/to/dsh-knowledge.tgz
 import assert from 'node:assert/strict'
 
 import { once } from 'node:events'
@@ -7,6 +7,7 @@ import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join, sep } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { isolated } from './dsh-isolated.mjs'
 import { modelServer } from './dsh-model.mjs'
@@ -15,7 +16,13 @@ import { overlay } from './dsh-probe.mjs'
 assert.equal(process.argv.length, 3, 'Provide the local candidate tarball')
 const tarball = realpathSync(process.argv[2])
 assert.ok(tarball.endsWith('.tgz'))
-const provider = modelServer({ generator: '' })
+const modelPrompts = []
+const provider = modelServer({
+  generator: fileURLToPath(new URL('./fixtures/cited-answer.mjs', import.meta.url)),
+  observe({ kind, prompt }) {
+    if (kind === 'text' && prompt.includes('交付手册.pdf')) modelPrompts.push(prompt)
+  },
+})
 provider.listen(0, '127.0.0.1')
 await once(provider, 'listening')
 provider.unref()
@@ -165,7 +172,11 @@ const offline = (s) => {
   s.close()
 }
 async function importDocument(name, buffer) {
-  await click('添加资料')
+  if (await button('添加资料').first().isVisible()) await click('添加资料')
+  else if (await button('添加资料或配置知识源').first().isVisible()) {
+    await click('添加资料或配置知识源')
+    await page.getByRole('menuitem', { name: '添加文件', exact: true }).click()
+  } else await click('添加资料')
   await page
     .locator('input[aria-label="选择本地文档"]')
     .setInputFiles({ name, mimeType: 'application/pdf', buffer })
@@ -180,19 +191,12 @@ async function library(name) {
   await button('手动添加一份原始资料').waitFor()
   return (await call('library.list')).items.find((v) => v.name === name).id
 }
-const submit = async () => {
-  await click('提交到待审核列表')
-  await click('核对引用和修改内容')
-}
-const approve = async () => {
-  await click('采纳并发布到知识库')
-  await button('编辑副本并提交审核').waitFor()
-}
 const info = (libraryId) => call('library.info', { libraryId })
 const search = async (query, name) => {
-  await click('全库检索 · ⌘ K / Ctrl K')
-  await fill('搜索整个知识库', query)
-  const hit = button('查看 ' + name)
+  await click('知识搜索 · ⌘ K / Ctrl K')
+  await fill('搜索知识', query)
+  await click('提交知识搜索')
+  const hit = page.locator('.k-main .k-hits .k-result').filter({ hasText: name }).first()
   await hit.waitFor()
   return hit
 }
@@ -206,12 +210,14 @@ async function owner() {
   await importDocument('交付手册.pdf', small)
   const l = (await call('library.list')).items[0].id
   const doc = (await call('browse.list', { libraryId: l, kind: 'doc' })).items[0]
-  assert.equal((await info(l)).pages, 0)
   await click('针对本文提问')
   await fill('问题', '每批观察多久？')
   await click('提交问题')
   await button('回看证据版本').waitFor()
-  assert.match(await page.locator('.modal').last().innerText(), /原文摘录[\s\S]*20\s*分钟[\s\S]*第 2 页/)
+  assert.match(await page.locator('.modal').last().innerText(), /原文摘录/)
+  const excerpt = await button('回看证据版本').innerText()
+  assert.match(excerpt, /第 2 页/)
+  assert.match(excerpt, /20\s*分钟/)
   await click('回看证据版本')
   await page
     .locator('.k-original mark')
@@ -233,39 +239,12 @@ async function owner() {
   await boot(true)
   const after = await info(l)
   assert.equal(after.docs, 1)
-  assert.equal(after.pages, 0)
   const current = (await call('session.list')).items
   for (const s of current)
     assert.equal((await call('grant.get', { libraryId: l, sessionId: s.id })).access, 'off')
   await click('知识库')
   await button('打开「交付手册.pdf」').waitFor()
-  console.log('01 OK · local search only, one managed original, 0 pages, source graph')
-  const writing = await library('写作')
-  await click('查看知识主题')
-  await click('从空白新建知识主题')
-  await fill('标题', '值班交接')
-  await fill('正文', '第一行记录交班安排。\\n第二行通知接班人。'.replace('\\n', '\n'))
-  await submit()
-  await page.getByText(/此页尚无原始资料引用/).waitFor()
-  await approve()
-  const p = (await call('browse.list', { libraryId: writing })).items
-  assert.equal(p.length, 1)
-  assert.equal((await call('item.get', { libraryId: writing, id: p[0].id })).refs.length, 0)
-  console.log('02 OK · original page and no fabricated citation')
-  await click('关闭详情')
-  await click('新建知识或添加资料')
-  await page.getByRole('menuitem', { name: '新建知识主题', exact: true }).click()
-  const body = '一段文字\n\n二段文字\n\n三段文字'
-  await fill('标题', '保留编辑')
-  await fill('正文', body)
-  await page.keyboard.press('Escape')
-  await click('继续编辑并保留输入')
-  assert.equal(await page.getByRole('textbox', { name: '正文', exact: true }).inputValue(), body)
-  await click('提交到待审核列表')
-  await button('核对引用和修改内容').waitFor()
-  assert.equal((await info(writing)).drafts, 1)
-  console.log('03 OK · Escape, continue, one draft')
-  await click('关闭详情')
+  console.log('01 OK · local search only, one managed original, source graph')
   const long = await library('长文')
   await importDocument('长文档.pdf', await pdfData(browser, true))
   const large = (await call('browse.list', { libraryId: long, kind: 'doc' })).items[0]
@@ -274,7 +253,8 @@ async function owner() {
   assert(raw.text.length > 120000)
   await click('关闭详情')
   const hit = await search('雪松复核码', '长文档.pdf')
-  assert.match(await hit.innerText(), /121[\s\S]*LQ-731/)
+  assert.match(await hit.locator('.k-hit-source').innerText(), /第 121 页/)
+  assert.match(await hit.locator('.k-hit-body').innerText(), /LQ-731/)
   await hit.click()
   const mark = page.locator('.k-original mark')
   await mark.waitFor()
@@ -283,7 +263,9 @@ async function owner() {
   await fill('问题', '雪松复核码是什么？')
   await click('提交问题')
   await button('回看证据版本').waitFor()
-  assert.match(await page.locator('.modal').last().innerText(), /LQ-731[\s\S]*121/)
+  const evidence = await button('回看证据版本').innerText()
+  assert.match(evidence, /第 121 页/)
+  assert.match(evidence, /LQ-731/)
   await click('回看证据版本')
   await mark.waitFor()
   assert.match(await mark.innerText(), /LQ-731/)
@@ -293,50 +275,74 @@ async function owner() {
     raw.text.length,
     'characters, 121 pages, search and answer land on highlighted last page',
   )
-  await mark.evaluate((m) => {
-    const selection = window.getSelection(),
-      range = document.createRange()
-    range.selectNodeContents(m)
-    selection.removeAllRanges()
-    selection.addRange(range)
-  })
-  await page.getByText(/选区 ·/).waitFor()
-  await click('创建附有原文证据的知识主题草稿')
-  assert.match(await page.getByRole('textbox', { name: '正文', exact: true }).inputValue(), /LQ-731/)
-  await submit()
-  await approve()
-  await click('打开引用当时的原文版本')
-  await mark.waitFor()
-  assert.match(await mark.innerText(), /LQ-731/)
-  assert.match(await page.locator('.k-parts').innerText(), /121/)
-  console.log('06 OK · selection to published citation, re-open at 121')
   await click('关闭详情')
   await click('切换知识库')
   await click('个人资料')
   await button('打开「交付手册.pdf」').waitFor()
   const add = (op, i = {}) => call(op, { libraryId: l, ...i })
-  const folder = await add('folder.save', { name: '交付' })
-  await add('folder.save', { name: '财务' })
-  await add('item.change', { id: doc.id, folderId: folder.id, expectedRevision: doc.version })
+
+  const fresh = await add('item.get', { id: doc.id })
+  await add('item.change', { id: doc.id, tags: ['交付'], expectedRevision: fresh.version })
   await click('刷新当前知识库')
-  await click('查看目录 财务')
-  await fill('搜索标题、标签或正文', '观察')
-  await button('扩大到本库全部原始资料').waitFor()
-  assert.match(await page.locator('.k-column .k-empty').innerText(), /财务/)
-  await click('扩大到本库全部原始资料')
-  await click('打开「交付手册.pdf」')
+  await click('筛选标签')
+  await click('切换标签 交付')
+  await click('应用筛选')
+  await button('打开「交付手册.pdf」').waitFor()
+  assert.equal(await page.locator('.k-main').getByRole('textbox').count(), 0)
+  await click('知识搜索 · ⌘ K / Ctrl K')
+  await fill('搜索知识', '不存在的关键词')
+  await click('提交知识搜索')
+  await page.locator('.k-main').getByText('没有匹配的资料', { exact: true }).waitFor()
+  assert.equal(await page.locator('.k-hits .k-result').count(), 0)
+  await click('清除搜索词')
+  const query = page.getByRole('textbox', { name: '搜索知识', exact: true })
+  assert.equal(await query.inputValue(), '')
+  await query.fill('观察')
+  await query.press('Enter')
+  const citation = page.locator('.k-main .k-hits .k-result').filter({ hasText: '交付手册.pdf' }).first()
+  await citation.click()
   await mark.waitFor()
-  await click('返回上一项')
-  assert.equal(await page.getByRole('textbox', { name: '搜索标题、标签或正文' }).inputValue(), '观察')
-  console.log('07 OK · folder scoped zero results, expand, return')
+  await click('关闭详情')
+  assert.equal(await query.inputValue(), '观察')
+  await citation.waitFor()
+  console.log('07 OK · tag filter, empty search and reset')
   await add('library.save', { expectedRevision: 1, name: '个人资料', model: true })
   await click('刷新当前知识库')
-  await fill('询问知识库', '周六最晚几点交付？')
-  await click('询问当前知识库')
-  await page.getByText('依据不足', { exact: false }).first().waitFor()
-  const reply = await page.locator('.modal').last().innerText()
+  const askFromSearch = async (question) => {
+    const calls = modelPrompts.length
+    await query.fill(question)
+    await query.press('Enter')
+    await button('询问当前知识库').waitFor()
+    assert.equal(modelPrompts.length, calls, '提交搜索不应自动调用回答模型')
+    await click('询问当前知识库')
+    await button('返回搜索结果').waitFor()
+    assert.equal(await page.locator('.k-main').getByRole('textbox').count(), 1)
+    assert.equal(await query.inputValue(), question)
+  }
+  const missing = '周六最晚几点交付？'
+  await askFromSearch(missing)
+  await page.locator('.k-main').getByText('依据不足', { exact: false }).first().waitFor()
+  assert.equal(await page.locator('.dsk-root [role=dialog]:visible').count(), 0)
+  const reply = await page.locator('.k-main').innerText()
   assert(!/20\s*分钟|\d+:\d+/.test(reply))
-  await click('关闭窗口')
+  // The same bottom field can start the next search directly from an answer.
+  const question = '每批观察多久？'
+  const beforeAsking = modelPrompts.length
+  await askFromSearch(question)
+  const link = page.getByRole('button', { name: '查看引用 [1] 交付手册.pdf · 第 2 页', exact: true })
+  await link.waitFor()
+  assert.equal(modelPrompts.length, beforeAsking + 1)
+  assert(modelPrompts.at(-1).includes(question))
+  assert.equal(await link.innerText(), '[1]')
+  await shot('inline-citation')
+  await link.click()
+  await mark.waitFor()
+  assert.match(await mark.innerText(), /20\s*分钟/)
+  await click('关闭详情')
+  await link.waitFor()
+  await click('返回搜索结果')
+  await citation.waitFor()
+  assert.equal(await query.inputValue(), question)
   console.log('08 OK · no invented deadline')
   await add('library.save', { expectedRevision: 2, name: '个人资料', model: false })
   const other = await library('乙库')
@@ -351,15 +357,9 @@ async function owner() {
     [l, doc, 20, 45],
     [other, second, 45, 20],
   ]
-  for (const [libraryId, file, n] of pairs) {
+
+  for (const [libraryId] of pairs) {
     const c = (op, input) => call(op, { libraryId, ...input })
-    const text = '每批观察 ' + n + ' 分钟。'
-    const { id } = await c('draft.create', {
-      title: '交付规则',
-      body: text,
-      refs: [{ doc: file.id, sourceRev: file.revision, quote: text, segment: 1 }],
-    })
-    await c('draft.decide', { id, state: 'approved', expectedRevision: 1 })
     const cfg = await c('index.config', {
       url: endpoint,
       credentialRef: 'DEEPSEEK_API_KEY',
@@ -370,21 +370,33 @@ async function owner() {
   }
   for (const [libraryId, file, n, foreign] of pairs.concat(pairs)) {
     const c = (op, input) => call(op, { libraryId, ...input })
-    const result = await c('search', { query: '观察', both: true })
+    const result = await c('search', { query: '观察' })
     assert.equal(result.mode, 'xerj')
-    assert.equal(result.items.length, 2)
+
+    assert.ok(result.items.length > 0)
+    assert.ok(result.items.every((r) => r.kind === 'doc' && r.id === file.id))
     const reply = await c('model.ask', { question: '每批观察多久？' })
-    const page = result.items.find((r) => r.kind === 'page')
-    const detail = await c('item.get', { id: page.id })
-    assert.equal(detail.refs[0].doc, file.id)
-    assert.equal(detail.refs[0].locator, '第 2 页')
-    assert.equal((await c('item.get', { id: file.id })).citedBy[0].id, page.id)
-    assert.equal((await info(libraryId)).pages, 1)
+    const detail = await c('item.get', { id: file.id })
+    assert.equal(reply.evidence[0].id, file.id)
+    assert.equal(reply.evidence[0].locator, '第 2 页')
     assert.match(reply.answer, new RegExp(n + '\\s*分钟'))
     assert.doesNotMatch(JSON.stringify([reply, result, detail]), new RegExp(foreign + '\\s*分钟'))
   }
-  assert(reads >= 8)
+  assert(reads >= 4)
   console.log('22 OK · shared service, independent names, indexes, quotes and versions')
+  await click('知识搜索 · ⌘ K / Ctrl K')
+  const beforeTyping = reads
+  await query.fill('观察')
+  // Wait past the 160 ms request delay used by UI lookups, then check the actual XERJ endpoint.
+  await wait(500)
+  assert.equal(reads, beforeTyping, '输入草稿时不应向检索服务发送查询')
+  assert.equal(await citation.count(), 0)
+  await query.press('Enter')
+  await citation.waitFor()
+  assert(reads > beforeTyping, '提交后应调用已启用的检索服务')
+  await click('清除搜索词')
+  await citation.waitFor({ state: 'hidden' })
+  await click('查看全部资料')
   offline(service)
   const found = await search('观察', '交付手册.pdf')
   assert.match(await found.innerText(), /45\s*分钟/)

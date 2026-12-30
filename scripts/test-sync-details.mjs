@@ -60,9 +60,8 @@ try {
   assert.deepEqual(initial.diff.skipReasons, {
     隐藏文件或目录: 1,
     '超过 1 MiB': 1,
-    '不支持的格式 · JS': 1,
     匹配排除规则: 1,
-    未匹配包含规则: 1,
+    未匹配包含规则: 2,
     符号链接: 1,
   })
   const changes = (extra) => q('run.files', { id: initial.id, ...extra })
@@ -70,7 +69,7 @@ try {
   const skipped = await changes({ kind: 'skipped', query: 'JS' })
   assert.equal(skipped.total, 1)
   assert.equal(skipped.items[0].canOpen, false)
-  assert.match(skipped.items[0].reason, /格式/)
+  assert.match(skipped.items[0].reason, /未匹配包含规则/)
   const changed = await changes({ kind: 'changed', page: 2, limit: 100 })
   assert.equal(changed.items.length, 6)
   const failures = await changes({ kind: 'error' })

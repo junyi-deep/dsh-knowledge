@@ -8,6 +8,7 @@ import { isAbsolute, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { realpathSync, statSync } from 'node:fs'
 import { z } from 'zod'
+import { readOptions } from '../bin/mcp-inputs.mjs'
 
 const id = z.string().min(1).max(256)
 const limit = z.number().int().min(1).max(20).optional()
@@ -17,17 +18,7 @@ const schemas = new Map([
     'knowledge_search',
     z.strictObject({ query: z.string().trim().min(1).max(500), libraryId: id.optional(), limit }),
   ],
-  ['knowledge_read', z.strictObject({ ...target, limit })],
-  ['knowledge_neighbors', z.strictObject({ ...target, limit })],
-  [
-    'knowledge_propose',
-    z.strictObject({
-      ...target,
-      baseVersion: z.number().int().min(0),
-      body: z.string().min(1).max(40000),
-      evidence: z.array(id).max(40).optional(),
-    }),
-  ],
+  ['knowledge_read', z.strictObject({ ...target, ...readOptions, limit })],
 ])
 
 function text(content) {

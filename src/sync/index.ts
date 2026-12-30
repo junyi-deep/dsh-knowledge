@@ -1,3 +1,4 @@
+import { contentCounts } from './code.ts'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { z } from 'zod'
@@ -57,24 +58,20 @@ export function createSync(env: Environment) {
       throw new SyncFailure('操作确认已失效，请重新检查')
     return t.data
   }
-  function checkFolder(l: string, id: string) {
-    if (id)
-      ensure(
-        db.one('SELECT id FROM kb_folders WHERE id=? AND libraryId=?', id, l),
-        '请重新选择有效的目标目录',
-      )
-  }
   async function preview(l: string, x: Row, signal: AbortSignal) {
     const config = configuration.parse(x.config)
+    if (config.kind === 'wiki') config.content = 'docs'
     const old = x.id ? db.source(l, x.id) : undefined
     if (old) {
       guard(old, x)
+      // Preserve a saved opt-out when an older client edits other settings.
+      if (config.kind === 'local' && x.config.trustTextPath === undefined)
+        config.trustTextPath = old.config.trustTextPath
       ensure(
         old.config.kind === config.kind && old.config.location === config.location,
         '切换来源类型或根地址请新建来源，避免旧文档错误继承',
       )
     }
-    checkFolder(l, config.folderId)
     ensure(
       !db.one(
         'SELECT id FROM sync_sources WHERE libraryId=? AND name=? AND deleted=0 AND id<>?',
@@ -119,8 +116,10 @@ export function createSync(env: Environment) {
       }
     }
     signal.throwIfAborted()
+    const content = snapshot ? contentCounts(snapshot) : undefined
     return {
-      token: issue(l, 'config', { source }),
+      content,
+      token: issue(l, 'config', { source, content }),
       count: snapshot?.rows.length,
       skipped: snapshot?.skipped,
       skipReasons: snapshot ? skipReasons(snapshot) : undefined,
@@ -131,10 +130,17 @@ export function createSync(env: Environment) {
   }
 
   function save(l: string, x: Row) {
-    const source = lookup(l, x.token, 'config').source as Source
+    const ticket = lookup(l, x.token, 'config')
+    const source = ticket.source as Source
+    if (ticket.content?.code) ensure(x.codeConfirmed === true, '请先确认将源码加入知识库')
+    else if (source.config.content !== 'docs') {
+      ensure(source.config.content !== 'code', '未检测到可纳入的源码，请检查文件类型和筛选条件')
+      ensure(ticket.content?.documents, '没有可纳入的文件，请检查预览中的跳过原因或调整筛选条件')
+      source.config.content = 'docs'
+      if (source.config.kind === 'git') source.proof = digest(JSON.stringify(source.config))
+    }
     const { config: c, id, proof } = source
     ensure(c.kind !== 'wiki' || x.confirmed === true, '请先确认本机脚本权限')
-    checkFolder(l, c.folderId)
     const now = Date.now()
     if (source.revision) {
       const old = db.source(l, id)
@@ -153,6 +159,7 @@ export function createSync(env: Environment) {
         l,
         id,
       )
+      env.sourceEdited?.(source, old)
     } else {
       db.run(
         'INSERT INTO sync_sources(id,libraryId,name,kind,config,proof,enabled,updated) VALUES(?,?,?,?,?,?,?,?)',

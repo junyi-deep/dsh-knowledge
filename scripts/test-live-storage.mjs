@@ -1,5 +1,5 @@
 // macOS, with the original release tags and a built local candidate tarball.
-// node scripts/test-live-storage.mjs /tmp/dsh-knowledge-0.6.0.tgz 0.3.0
+// node scripts/test-live-storage.mjs /tmp/dsh-knowledge-0.8.0.tgz 0.7.0
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:net'
+import { DatabaseSync } from 'node:sqlite'
 import { join, resolve, relative, isAbsolute, sep } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -23,8 +24,8 @@ import { isolated } from './dsh-isolated.mjs'
 import { overlay } from './dsh-probe.mjs'
 import { modelServer } from './dsh-model.mjs'
 
-const legacy = process.argv[3] || '0.5.0'
-assert.ok(['0.1.0', '0.3.0', '0.4.0', '0.5.0', '0.5.1','0.6.0'].includes(legacy))
+const legacy = process.argv[3] || '0.7.0'
+assert.ok(['0.1.0', '0.3.0', '0.4.0', '0.5.0', '0.5.1', '0.6.0', '0.7.0'].includes(legacy))
 const candidate = realpathSync(process.argv[2])
 assert.ok(candidate.endsWith('.tgz'))
 // Satisfy first-run setup with a local synthetic provider. No real keys or
@@ -34,7 +35,12 @@ model.listen(0, '127.0.0.1')
 await once(model, 'listening')
 model.unref()
 process.env.DSH_TEST_BASE_URL = 'http://127.0.0.1:' + model.address().port
-const fixture = isolated()
+// A 0.3-only release cannot seed data under a 0.4 core. Keep one isolated
+// profile and switch the executable only after the legacy host has stopped.
+const legacyCore = process.env.DSH_TEST_LEGACY_CORE
+let fixture = legacyCore
+  ? isolated(undefined, { corePath: legacyCore, expectedVersion: '0.3.0-rc.4' })
+  : isolated()
 const root = realpathSync(fixture.root)
 const source = resolve(import.meta.dirname, '..')
 const profilePackage = join(fixture.profile, 'node_modules', 'dsh-knowledge')
@@ -54,6 +60,7 @@ const childOptions = {
   env: { ...fixture.env, PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null' },
 }
 let browser, host, page, logs, sessionId, connection, backupId, primary, secondary, old
+const scopedLegacy = legacy === '0.7.0'
 
 // Archive the tagged release, including its committed bundles. Never run a
 // checkout, build, lifecycle script or package-manager command in the user's profile.
@@ -87,7 +94,10 @@ function install(path, expected) {
   const bundles = () =>
     JSON.parse(readFileSync(join(fixture.profile, 'package.json'), 'utf8')).dsh.profile.bundles
   const before = bundles()
-  fixture.run(['plugin', '--profile', 'web', 'add', path], { timeout: 240000 })
+  fixture.run(['plugin', '--profile', 'web', 'add', path], {
+    timeout: 240000,
+    env: { ...fixture.env, NO_UPDATE_NOTIFIER: '1', npm_config_prefer_offline: 'true' },
+  })
   const installed = owned(profilePackage)
   assert.ok(inside(realpathSync(fixture.profile), installed))
   const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'))
@@ -187,60 +197,82 @@ async function seed(name, body) {
     body: '尚未审核的记录',
     refs,
   })
-  return { libraryId, docId, pageId, draftId, revision, name, rules, body, published: body }
+  return { libraryId, docId, pageId, draftId, revision, name, rules, body }
 }
 async function revise(data) {
-  const { libraryId, pageId, body } = data
-  const original = await call('item.get', { libraryId, id: pageId })
-  const revised = body + ' 迁移后新增说明 OVERLAY492。'
-  const { id } = await call('draft.create', {
+  const { libraryId, docId } = data
+  const original = await call('item.get', { libraryId, id: docId })
+  data.summary = '迁移后新增说明 OVERLAY492。'
+  await call('item.change', {
     libraryId,
-    pageId,
-    baseVersion: original.version,
-    title: original.title,
-    body: revised,
-    refs: original.refs,
+    id: docId,
+    summary: data.summary,
+    expectedRevision: original.version,
   })
-  await call('draft.decide', { libraryId, id, expectedRevision: 1, state: 'approved' })
-  data.previousRevision = original.revision
-  data.published = revised
 }
-async function verifyRecords(data) {
+async function verifyRecords(data, beforeUpgrade = false) {
   const { libraryId, docId, pageId, draftId, revision, name, rules, body } = data
   const info = await call('library.info', { libraryId })
   assert.equal(info.name, name)
   assert.equal(info.rules, rules)
   assert.equal(info.budget, 5400)
-  assert.equal((await call('draft.get', { libraryId, id: draftId })).state, 'pending')
   const doc = await call('item.get', { libraryId, id: docId })
   assert.equal(doc.revision, revision)
   assert.equal(doc.text, body)
-  const item = await call('item.get', { libraryId, id: pageId })
-  assert.equal(item.text, data.published)
-  assert.equal(item.refs[0].doc, docId)
-  assert.equal(item.refs[0].quote, body)
-  assert.ok(!item.refs[0].stale)
-  const query = data.previousRevision ? 'OVERLAY492' : body.match(/\d{4}-[A-Z]/)[0]
+  if (data.summary) assert.equal(doc.summary, data.summary)
+  if (beforeUpgrade) {
+    assert.equal((await call('draft.get', { libraryId, id: draftId })).state, 'pending')
+    const item = await call('item.get', { libraryId, id: pageId })
+    assert.equal(item.text, body)
+    assert.equal(item.refs[0].doc, docId)
+    assert.equal(item.refs[0].quote, body)
+    assert.ok(!item.refs[0].stale)
+  } else {
+    assert.equal('pages' in info || 'drafts' in info || 'folderId' in doc, false)
+    assert.equal((await request('item.get', { libraryId, id: pageId })).ok, false)
+    assert.equal((await request('draft.get', { libraryId, id: draftId })).ok, false)
+    const rows = (await call('browse.list', { libraryId })).items
+    assert.deepEqual(
+      rows.map((r) => r.id),
+      [docId],
+    )
+    // Inactive historical records stay in a movable, restorable backup, never
+    // returned by the new APIs. Read only this disposable profile's database.
+    const db = new DatabaseSync(owned(join((await status()).root, 'catalog.sqlite')), { readOnly: true })
+    try {
+      assert.equal(
+        db.prepare('SELECT body FROM kb_drafts WHERE libraryId=? AND id=?').get(libraryId, draftId).body,
+        '尚未审核的记录',
+      )
+      assert.equal(
+        db
+          .prepare('SELECT quote FROM kb_refs WHERE libraryId=? AND page=? AND doc=?')
+          .get(libraryId, pageId, docId).quote,
+        body,
+      )
+    } finally {
+      db.close()
+    }
+  }
+  const query = body.match(/\d{4}-[A-Z]/)[0]
   const found = await call('search', { libraryId, query })
   assert.deepEqual(
     found.items.map((row) => row.pageId),
-    [pageId],
+    [beforeUpgrade ? pageId : docId],
   )
-  if (data.previousRevision) {
-    const prior = await call('item.get', { libraryId, id: pageId, revision: data.previousRevision })
-    assert.equal(prior.text, body)
-  }
 }
-async function checkOriginalConnection(withMcp = false) {
+async function checkConnection(withMcp, beforeUpgrade) {
   const { bin, file } = connection
   owned(bin)
   owned(file)
   const params = ['--connection', file]
-  const read = JSON.parse(
-    execFileSync(process.execPath, [bin, 'read', primary.pageId, ...params, '--json'], childOptions),
-  )
-  assert.equal(read.page.text, primary.published)
+  const cli = (op, arg) =>
+    JSON.parse(execFileSync(process.execPath, [bin, op, arg, ...params, '--json'], childOptions))
+  const ticket = beforeUpgrade ? primary.pageId : cli('search', '合成回调').results[0].pageId
+  const read = cli('read', ticket)
+  assert.equal(read.page.text, primary.body)
   assert.equal(read.sources[0].id, primary.docId)
+  if (!beforeUpgrade) assert.equal(read.page.docId, primary.docId)
   assert.equal(read.library.id, primary.libraryId)
   if (!withMcp) return
   const client = new Client({ name: 'storage-test', version: '1.0.0' })
@@ -254,8 +286,8 @@ async function checkOriginalConnection(withMcp = false) {
         stderr: 'ignore',
       }),
     )
-    const result = await client.callTool({ name: 'knowledge_read', arguments: { pageId: primary.pageId } })
-    assert.equal(result.structuredContent.page.text, primary.published)
+    const result = await client.callTool({ name: 'knowledge_read', arguments: { pageId: ticket } })
+    assert.equal(result.structuredContent.page.text, primary.body)
     const denied = await client.callTool({ name: 'knowledge_read', arguments: { pageId: secondary.pageId } })
     assert.equal(denied.isError, true)
     assert.ok(!JSON.stringify(denied).includes(secondary.body))
@@ -263,13 +295,18 @@ async function checkOriginalConnection(withMcp = false) {
     await client.close()
   }
 }
-async function verifyData(mcp = false) {
-  await verifyRecords(primary)
-  await verifyRecords(secondary)
+async function verifyData(mcp = false, beforeUpgrade = false) {
+  await verifyRecords(primary, beforeUpgrade)
+  await verifyRecords(secondary, beforeUpgrade)
   assert.equal((await call('grant.get', { libraryId: primary.libraryId, sessionId })).access, 'read')
-  assert.equal((await call('grant.get', { libraryId: secondary.libraryId, sessionId })).access, 'off')
+  const second = await call('grant.get', { libraryId: secondary.libraryId, sessionId })
+  assert.equal(second.access, !beforeUpgrade && scopedLegacy ? 'read' : 'off')
+  if (scopedLegacy) {
+    assert.deepEqual(second.raw.docIds, [secondary.docId])
+    assert.ok(!second.raw.all)
+  }
   assert.ok((await call('backup.list')).items.some((b) => b.id === backupId))
-  await checkOriginalConnection(mcp)
+  await checkConnection(mcp, beforeUpgrade)
 }
 async function seedLegacy() {
   assert.equal((await call('library.list')).items.length, 0)
@@ -278,11 +315,19 @@ async function seedLegacy() {
   secondary = await seed('B 合成运维', '独立原文 2026-B，巡检时间为周三。')
   const { libraryId } = primary
   await call('grant.set', { libraryId, sessionId, access: 'read', expectedRevision: 0 })
+  if (scopedLegacy)
+    await call('grant.set', {
+      libraryId: secondary.libraryId,
+      sessionId,
+      access: 'off',
+      raw: { docIds: [secondary.docId], deep: false },
+      expectedRevision: 0,
+    })
   const { bin, items } = await call('connection.create', { libraryId, name: '升级前连接', days: 2 })
   connection = { bin, file: items[0].file, id: items[0].id }
   if (legacy !== '0.1.0') await seedSource()
   backupId = (await call('backup.create')).id
-  await verifyData(true)
+  await verifyData(true, true)
   console.log(legacy, 'data, grants, pending reviews, backup, CLI and MCP verified')
 }
 async function syncOnce(libraryId, sourceId) {
@@ -300,6 +345,7 @@ async function seedSource() {
     libraryId,
     name: '旧管理',
     access: 'manage',
+    ...(scopedLegacy ? { raw: { docIds: [primary.docId] } } : {}),
   })
   const { createdId: revoked } = await call('connection.create', {
     libraryId,
@@ -332,6 +378,14 @@ async function seedSource() {
     confirmed: true,
     requestId: crypto.randomUUID(),
   })
+  if (scopedLegacy)
+    await call('grant.set', {
+      libraryId: l,
+      sessionId,
+      access: 'read',
+      raw: { sourceIds: [id] },
+      expectedRevision: 0,
+    })
   const run = await syncOnce(l, id)
   assert.equal(run.diff.counts['跳过'], 1)
   assert.equal(run.diff.counts['提取失败'], 19)
@@ -346,17 +400,24 @@ async function verifySource() {
   const { libraryId } = primary
   const { l, id, runId, location, config, sample } = old
   const doc = await call('item.get', { libraryId, id: primary.docId })
-  assert.equal(doc.folderId, old.folderId)
+  assert.equal('folderId' in doc, false)
   assert.equal(doc.tags[0].label, '交付')
-  assert.equal((await call('draft.get', { libraryId, id: primary.draftId })).body, '尚未审核的记录')
   const grant = await call('grant.get', { libraryId, sessionId })
-  assert.equal(grant.access, 'read')
+  assert.equal(grant.access, 'off')
   assert.ok(!grant.raw && !grant.documents && !grant.sources)
   const clients = (await call('connection.list', { libraryId })).items
   assert.equal(clients.length, 2)
-  assert.equal(clients.find((r) => r.id === connection.id).access, 'read')
-  assert.equal(clients.find((r) => r.id === old.manage).access, 'manage')
-  assert.ok(clients.every((r) => r.id !== old.revoked && !r.raw && !r.documents && !r.sources))
+  assert.equal(clients.find((r) => r.id === connection.id).status, 'unscoped')
+  const oldManager = clients.find((r) => r.id === old.manage)
+  assert.equal(oldManager.access, scopedLegacy ? 'read' : 'off')
+  assert.ok(clients.every((r) => r.id !== old.revoked && !r.raw?.all))
+  if (scopedLegacy) {
+    assert.deepEqual(oldManager.raw.docIds, [primary.docId])
+    const sourceGrant = await call('grant.get', { libraryId: l, sessionId })
+    assert.equal(sourceGrant.access, 'read')
+    assert.deepEqual(sourceGrant.raw.sourceIds, [id])
+    assert.ok(!sourceGrant.raw.all)
+  }
   const source = await call('source.get', { libraryId: l, id })
   for (const key of ['name', 'kind', 'location', 'keep', 'include', 'exclude'])
     assert.equal(source.config[key], config[key])
@@ -367,9 +428,8 @@ async function verifySource() {
   }, '后台为旧资料生成图谱')
   assert.equal(graph.documents, 123)
   assert.equal(graph.failed, 0)
-  assert.equal((await call('library.info', { libraryId: l })).pages, 0)
-  console.log('旧库 123 份原文完成本机建图，未新建主题')
-  assert.equal((await call('publish.policy', { libraryId: l, sourceId: id })).config.mode, 'collect')
+  assert.equal((await request('publish.policy', { libraryId: l, sourceId: id })).ok, false)
+  console.log('旧库 123 份原文完成本机建图，旧发布接口已停用')
   assert.equal((await call('source.files', { libraryId: l, id, status: 'available' })).total, 123)
   assert.equal((await call('item.get', { libraryId: l, id: sample.id })).revision, sample.revision)
   const history = { libraryId: l, id: runId, kind: 'skipped' }
@@ -409,9 +469,9 @@ async function verifySource() {
   assert.equal(job.diff.unchanged, 142)
   assert.equal(job.diff.unchangedErrors, 19)
   const info = await call('library.info', { libraryId: l })
-  assert.deepEqual([info.docs, info.pages, info.drafts, info.issues], [142, 0, 0, 19])
+  assert.deepEqual([info.docs, info.issues], [142, 19])
   assert.equal((await call('item.get', { libraryId: l, id: sample.id })).revision, sample.revision)
-  console.log('31 已验证目录、标签、来源、142 份原文与 19 份失败记录、MCP 角色、撤销及未扩大原文授权')
+  console.log('31 已验证标签、来源、142 份原文与 19 份失败记录、MCP 旧权限及撤销，未扩大原文授权')
 }
 const status = () => call('storage.status', { libraryId: primary.libraryId })
 async function storagePage() {
@@ -467,8 +527,23 @@ async function moveAuxiliary(scope, path) {
   assert.ok(after.custom[scope])
 }
 async function verifyUpgrade() {
-  await verifyData(true)
   if (old) await verifySource()
+  const { libraryId } = primary
+  const prior = await call('grant.get', { libraryId, sessionId })
+  assert.equal(prior.access, 'off')
+  // A legacy published-page grant must never turn into document access.
+  assert.throws(() =>
+    execFileSync(
+      process.execPath,
+      [connection.bin, 'search', '合成回调', '--connection', connection.file, '--json'],
+      { ...childOptions, stdio: 'pipe' },
+    ),
+  )
+  const raw = { all: true }
+  await call('grant.set', { libraryId, sessionId, raw, expectedRevision: prior.version })
+  const { bin, items, createdId } = await call('connection.create', { libraryId, raw, name: '明确授权原文' })
+  connection = { bin, file: items.find((item) => item.id === createdId).file, id: createdId }
+  await verifyData(true)
   let current = locations(await status())
   assert.ok(!current.a.custom && !current.b.custom)
   await storagePage()
@@ -513,7 +588,7 @@ async function verifyUpgrade() {
   assert.equal(current.a.path, custom)
   assert.ok(current.a.custom && inside(destinations.second, current.b.path))
   await verifyData()
-  console.log('33 外置库离线有提示，未在空位置建库，另一库可用，接回后版本与引文恢复')
+  console.log('33 外置库离线有提示，未在空位置建库，另一库可用，接回后原文和摘要恢复')
   await storagePage()
   current = await throughUI('恢复本库跟随全局目录')
   assert.ok(!current.a.custom && inside(current.root, current.a.path))
@@ -528,7 +603,7 @@ async function verifyUpgrade() {
   assert.ok(inside(destinations.backup, owned(persisted.backup)))
   await verifyData(true)
   assert.deepEqual(errors, [])
-  console.log('Restored inheritance, two restarts, original grants, CLI and MCP verified')
+  console.log('Restored inheritance, two restarts, preserved scoped grants, CLI and MCP verified')
 }
 try {
   console.log('Isolated DSH storage upgrade fixture', root)
@@ -538,6 +613,7 @@ try {
   await start()
   await seedLegacy()
   await stop()
+  if (legacyCore) fixture = isolated(root)
   install(candidate, JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version)
   await start()
   await verifyUpgrade()

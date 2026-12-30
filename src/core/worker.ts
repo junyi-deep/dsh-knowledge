@@ -1,3 +1,6 @@
+import { CodeGraphIndex } from './code-graph.ts'
+import { semanticSegments } from './code-search.ts'
+import { CodeGraphTool } from '../search/codegraph-tool.ts'
 import { Processing } from './processing.ts'
 import { KnowledgeMap } from './knowledge-map.ts'
 import { grantCall, initGrants, sessionPreflight } from './grants.ts'
@@ -11,9 +14,9 @@ import { join } from 'node:path'
 import { workerData, parentPort } from 'node:worker_threads'
 import { Store, fail, type Row, type Actor, hash, uid, required, pageSize } from './store.ts'
 import { Catalog } from './catalog.ts'
-import { Publisher } from './publish.ts'
 import { connections } from './connections.ts'
 import { createSync } from '../sync/index.ts'
+import { ManagedXerj } from '../search/managed.ts'
 import { createSearch } from '../search/index.ts'
 import { backups, recover } from './recovery.ts'
 
@@ -38,16 +41,76 @@ function request(kind: string, value: string, parent?: string): Promise<string |
   })
 }
 const resolveCredential = (ref: string) => request('credential', ref)
+// Reusing an ID also carries forward metadata and legacy document grants.
+// Bind each confirmation to the current associations without exposing them in sync logs.
+function continuityGuards(s: Store, l: string, ids: string[]) {
+  const result = new Map<string, string>()
+  if (!ids.length) return result
+  const rows = s.all(
+    `WITH candidates(id) AS (SELECT value FROM json_each(?)),
+       protected(id,kind,owner,value) AS (
+        SELECT m.item,'tag',m.origin,m.tag FROM kb_marks m
+          WHERE m.libraryId=? AND m.item IN candidates
+        UNION ALL SELECT d.id,'description','',d.summary FROM kb_descriptions d
+          WHERE d.libraryId=? AND d.id IN candidates
+        UNION ALL SELECT j.value,'session',sc.session,sc.scope FROM kb_session_scope sc,json_each(sc.scope,'$.docIds') j
+          WHERE sc.libraryId=? AND j.value IN candidates
+        UNION ALL SELECT j.value,'client',c.id,sc.scope FROM kb_client_scope sc
+          JOIN kb_clients c ON c.id=sc.clientId,json_each(sc.scope,'$.docIds') j
+          WHERE c.libraryId=? AND j.value IN candidates
+       )
+       SELECT * FROM protected ORDER BY id,kind,owner,value`,
+    JSON.stringify(ids),
+    l,
+    l,
+    l,
+    l,
+  )
+  for (const row of rows)
+    result.set(row.id, hash(JSON.stringify([result.get(row.id), row.kind, row.owner, row.value])))
+  return result
+}
 function open() {
   const paths = storage.paths
   const s = new Store(paths)
   sweepUploads(s)
   const db = s.db
+  const managed = new ManagedXerj(paths.home)
+  const tool = new CodeGraphTool(paths.home, managed.network)
   const engine = createSearch({
     db,
+    managed,
     dir: paths.root,
     resolveCredential,
-    getItem: s.getItem.bind(s),
+    getItem(l, kind, id, local) {
+      const item = s.getItem(l, kind, id, local)
+      if (!item || !local || item.deleted) return item
+      const code = s.one(
+        'SELECT * FROM kb_code_files WHERE libraryId=? AND id=? AND revision=? AND semantic=1',
+        l,
+        id,
+        item.revision,
+      )
+      if (code) {
+        // A source edit invalidates call edges immediately. Keep stable
+        // declaration boundaries for untouched, version-matched files.
+        const symbols = code.graph
+          ? s.all(
+              "SELECT name,start,end FROM kb_cg_nodes WHERE libraryId=? AND docId=? AND revision=? AND kind<>'file' ORDER BY start,end DESC,name",
+              l,
+              id,
+              item.revision,
+            )
+          : []
+        return {
+          ...item,
+          segments: semanticSegments(item.text, code, symbols),
+          sourceRevision: item.revision,
+          revision: hash(JSON.stringify([item.revision, code.path, symbols])),
+        }
+      }
+      return item
+    },
     listIds: s.listIds.bind(s),
   })
   const catalog = new Catalog(s, engine)
@@ -63,16 +126,32 @@ function open() {
     resolveCredential,
     hasLibrary: (id) => !!s.one('SELECT 1 FROM kb_libraries WHERE id=? AND deleted=0', id),
     ingest: (item) => catalog.ingest(item),
+    sourceCommitted: (source, cursor) => catalog.sourceSettings(source, cursor),
+    sourceEdited: (source, previous) => catalog.sourceSettings(source, undefined, previous),
+    prepareVersion: s.prepareVersion.bind(s),
+    continuityPath(libraryId, id, revision) {
+      const row = s.one(
+        `SELECT v.file FROM kb_versions v JOIN kb_items i USING(libraryId,id,revision)
+         WHERE v.libraryId=? AND v.id=? AND v.revision=? AND i.status='available' AND i.kind='doc'`,
+        libraryId,
+        id,
+        revision,
+      )
+      return row && paths.file(row.file)
+    },
+    continuityGuards: (l, ids) => continuityGuards(s, l, ids),
   })
+  const graph: CodeGraphIndex = new CodeGraphIndex(s, tool, (l, id, rev) => catalog.enqueueCode(l, id, rev))
+  tool.afterInstall = () => graph.wake()
+  catalog.graph = graph
   initGrants(s)
-  const publisher = new Publisher(catalog, (prompt) => request('model', prompt))
-  const processing = new Processing(catalog, sync, (value, signal) => {
+  function modelRequest(kind: 'vision' | 'rerank', value: unknown, signal: AbortSignal): Promise<string> {
     const id = uid()
     return new Promise((ok, fail) => {
       const abort = () => {
         pending.delete(id)
-        port.postMessage({ kind: 'abortVision', id })
-        fail(new Error('图片处理已取消'))
+        port.postMessage({ kind: 'abortModel', id })
+        fail(new Error('模型请求已取消'))
       }
       if (signal.aborted) return abort()
       const clean = () => signal.removeEventListener('abort', abort)
@@ -87,33 +166,39 @@ function open() {
         },
       })
       signal.addEventListener('abort', abort, { once: true })
-      port.postMessage({ kind: 'vision', value, id })
+      port.postMessage({ kind, value, id })
     })
-  })
+  }
+  catalog.ranker = (prompt, signal) => modelRequest('rerank', prompt, signal)
+  const processing = new Processing(catalog, sync, (value, signal) => modelRequest('vision', value, signal))
   const clients = connections(catalog, dir)
   const init = clients.start().then(() => {
     storage.finish()
     sync.start()
     engine.start()
-    publisher.start()
+    graph.start()
     processing.start()
     map.wake()
   })
-  return { s, db, catalog, sync, clients, engine, processing, init }
+  return { s, db, catalog, sync, clients, engine, processing, graph, tool, init }
 }
-let { s, db, catalog, sync, clients, engine, processing, init } = open()
+let { s, db, catalog, sync, clients, engine, processing, graph, tool, init } = open()
 async function stop() {
-  catalog.publisher?.close()
   catalog.map?.stop()
   await processing.stop()
   closeUploads()
-  await Promise.all([sync.close(), engine.close(), clients.close()])
+  await Promise.all([sync.close(), graph.close(), engine.close(), clients.close()])
+  await tool.close()
   s.close()
 }
 let moving: Promise<{ ok: boolean; warning?: string }> | undefined
 async function migrate(i: Row, signal: AbortSignal) {
   check(
-    !sync.busy() && !processing.busy() && !catalog.publisher?.busy() && requests.size === 1,
+    !graph.busy() &&
+      !(await tool.status()).phase &&
+      !sync.busy() &&
+      !processing.busy() &&
+      requests.size === 1,
     '有任务正在运行，请等待结束后再迁移',
   )
   const plan = storage.prepare(s, i)
@@ -124,7 +209,7 @@ async function migrate(i: Row, signal: AbortSignal) {
     signal.throwIfAborted()
     storage.move(plan)
   } finally {
-    ;({ s, db, catalog, sync, clients, engine, processing, init } = open())
+    ;({ s, db, catalog, sync, clients, engine, processing, graph, tool, init } = open())
     await init
   }
   return { ok: true, warning: storage.warning || undefined }
@@ -170,27 +255,16 @@ async function ask(i: Row, parent: string, signal: AbortSignal) {
     const p = s.row(l, hit.id)
     if (p.status !== 'available' || p.review || remaining < 100 || p.revision !== hit.revision) continue
     const text = hit.quote.slice(0, remaining)
-    if (
-      !text.trim() ||
-      evidence.some(
-        (e) =>
-          e.text === text &&
-          e.kind !== p.kind &&
-          (e.refs.some((r: Row) => r.doc === p.id) ||
-            s.refs(l, p.id, p.revision).some((r) => r.doc === e.id)),
-      )
-    )
-      continue
+    if (!text.trim() || p.kind !== 'doc') continue
     const { segment, locator } = hit
-    const refs =
-      p.kind === 'doc'
-        ? [{ doc: p.id, sourceRev: p.revision, quote: text.slice(0, 1200), locator, segment }]
-        : s.refs(l, p.id, p.revision).filter((r) => !r.stale)
+    const refs = [{ doc: p.id, sourceRev: p.revision, quote: text.slice(0, 1200), locator, segment }]
     evidence.push({
       id: p.id,
-      title: p.title,
+      title: hit.code?.path || p.title,
+      ...(hit.code ? { code: hit.code } : {}),
       kind: p.kind,
       hops: hit.hops,
+      offset: hit.offset,
       text,
       revision: p.revision,
       refs,
@@ -253,36 +327,9 @@ async function ask(i: Row, parent: string, signal: AbortSignal) {
 }
 function change(op: string, i: Row) {
   const l = i.libraryId
-  if (op === 'answer.save') {
-    const current = grantCall(s, 'grant.session', { sessionId: i.sessionId }) as Row
-    const hits: Row[] = current.hits
-    if (
-      !hits.length ||
-      hits.some((h) => h.libraryId !== l) ||
-      JSON.stringify(hits.map((h) => h.ticket)) !== JSON.stringify(i.tickets)
-    )
-      fail('引用范围或本轮回答已变化，请重新打开')
-    const refs: Row[] = [],
-      links: Row[] = []
-    for (const h of hits) {
-      const p = s.row(l, h.id)
-      if (p.kind === 'doc')
-        refs.push({
-          doc: p.id,
-          sourceRev: p.revision,
-          quote: h.quote,
-          locator: h.locator,
-          segment: h.segment,
-        })
-      else if (!links.some((r) => r.target === p.id))
-        links.push({ target: p.id, type: '参考', evidence: h.quote.slice(0, 600) })
-    }
-    return catalog.draft({ libraryId: l, title: i.title, body: i.body, refs, links }, '会话问答')
-  }
   if (op === 'doc.add') {
     const text = required(i.text, 2000000)
     const id = uid()
-    s.folder(l, i.folderId || '')
     catalog.ingest({
       libraryId: l,
       id,
@@ -295,15 +342,12 @@ function change(op: string, i: Row) {
         .map((text, n) => ({ location: '第 ' + (n + 1) + ' 段', text }))
         .filter((x) => x.text.trim()),
       location: '手动录入',
-      folderId: i.folderId,
       tags: i.tags,
     })
     return { id }
   }
   if (op.startsWith('grant.')) return grantCall(s, op, i)
   if (op.startsWith('connection.')) return clients.call(op, i)
-  if (['draft.create', 'draft.list', 'draft.get', 'draft.decide', 'page.revert'].includes(op))
-    return catalog.review(op, i)
   return catalog.tax(op, i)
 }
 async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string, signal: AbortSignal) {
@@ -325,8 +369,8 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     lock.close()
     return { closed: true }
   }
-  if (op === 'grant.mode') return s.tx(() => grantCall(s, op, i))
-  if (op === 'grant.session') return grantCall(s, op, i)
+  if (op === 'grant.mode' || op === 'grant.batch') return s.tx(() => grantCall(s, op, i))
+  if (op === 'grant.session' || op === 'grant.sources' || op === 'grant.choices') return grantCall(s, op, i)
   if (op === 'storage.status') return storage.status(s)
   if (op === 'storage.preview') return storage.preview(s, i)
   if (op === 'storage.move') {
@@ -371,28 +415,38 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     }
   }
   if (/^(source|schedule|run)\./.test(op)) return sync.call(op, i, signal)
-  if (op.startsWith('index.')) return engine.call(op, i, signal)
+  if (op === 'code.status') return graph.status(l, i.sourceId)
+  if (op === 'code.relations') return graph.relations(l, i)
+  if (op === 'codegraph.status') return tool.status()
+  if (op === 'codegraph.install') {
+    check(i.confirmed === true, '请先确认下载并校验 CodeGraph')
+    return tool.install()
+  }
+  if (op === 'codegraph.cancel') {
+    tool.cancel()
+    return tool.status()
+  }
+  if (op === 'network.set')
+    check(!(await tool.status()).phase, 'CodeGraph 正在下载，请等待完成或取消后再修改网络设置')
+  if (op.startsWith('index.') || op.startsWith('network.')) return engine.call(op, i, signal)
   if (op.startsWith('import.')) return importCall(catalog, op, i, signal)
   if (op === 'item.get') return catalog.detail(l, i.id, i.revision)
+  if (op === 'tag.analyze') return catalog.tax(op, i)
   if (op === 'browse.list') return catalog.browse(i)
   if (op === 'search') {
     const query = required(i.query, 256),
-      n = pageSize(i.limit, 20)
-    return i.both
-      ? catalog.lookup(l, query, n, signal, undefined, !!i.localOnly)
-      : catalog.search(l, query, n, signal, !!i.raw, undefined, !!i.localOnly)
+      n = pageSize(i.limit, 50)
+    return catalog.lookup(l, query, n, signal, undefined, !!i.localOnly)
   }
   if (op.startsWith('concept.')) return catalog.map!.call(op, i)
-  if (op === 'graph') return catalog.graph(i)
-  if (op === 'neighbors') return { items: catalog.neighbors(l, i.id, pageSize(i.limit)) }
   if (op === 'snapshot') return catalog.export(l)
   if (op === 'model.ask') return ask(i, id, signal)
-  if (op.startsWith('publish.')) return catalog.publisher!.call(op, i)
   if (op === 'library.delete') {
     const r = s.tx(() => catalog.tax(op, i))
     sync.removeLibrary(l)
     const config = await engine.call('index.status', i)
-    if (config.enabled) await engine.call('index.config', { ...config, enabled: false })
+    if ('enabled' in config && config.enabled)
+      await engine.call('index.config', { ...config, enabled: false })
     return r
   }
   if (/\.(list|info|get|check)$/.test(op)) return change(op, i)

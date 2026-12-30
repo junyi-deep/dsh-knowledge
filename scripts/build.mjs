@@ -2,7 +2,12 @@ import { build } from 'esbuild'
 import { compileCSS } from './compile-css.mjs'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 mkdirSync('prototype', { recursive: true })
-const css = compileCSS()
+const css = [
+  compileCSS(),
+  ...['client/knowledge', 'client/tags', 'client/grants', 'demo'].map((name) =>
+    readFileSync('src/' + name + '.css', 'utf8'),
+  ),
+].join('\n')
 const js = (
   await build({
     entryPoints: ['src/main.tsx'],
@@ -23,7 +28,7 @@ writeFileSync(
   `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Knowledge · DeepSeek Harness 知识库原型</title><!--${license}--><style>${css}</style></head><body><div id="root"></div><script>${js.replace(/<\/script/gi, '<\\/script')}</script></body></html>`,
 )
 
-// CLI and MCP examples are produced from exactly the same approved pages as the offline UI.
+// CLI and MCP examples are produced from the same sample documents as the offline UI.
 const catalog = (
   await build({
     entryPoints: ['src/catalog.ts'],

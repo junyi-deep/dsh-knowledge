@@ -463,7 +463,7 @@
   font-size: 12px;
 }
 .sync-status svg,
-.sync-change .sync-error svg {
+.sync-change :is(.sync-error, .sync-caution) svg {
   height: 14px;
   width: 14px;
   flex: none;
@@ -472,8 +472,19 @@
 .sync-status[data-tone='ok'] {
   color: light-dark(#167047, #70cf9c);
 }
-.sync-status[data-tone='warn'] {
+.sync-status[data-tone='warn'],
+.sync-state .btn.sync-review-link,
+.sync-change .sync-note.sync-caution {
   color: light-dark(#925305, #efbb71);
+}
+.sync-state .btn.sync-review-link {
+  height: 28px;
+  padding: 0 3px;
+  gap: 3px;
+}
+.sync-state .btn.sync-review-link > svg {
+  width: 14px;
+  height: 14px;
 }
 .sync-status[data-tone='info'] {
   color: light-dark(#255eb3, #91bafa);
@@ -488,6 +499,7 @@
 }
 .sync-summary {
   font-variant-numeric: tabular-nums;
+  gap: 3px 10px;
 }
 .sync-summary:empty {
   display: none;
@@ -498,8 +510,87 @@
   color: var(--fg);
 }
 .sync-reasons {
-  max-height: 74px;
+  max-height: 100px;
   overflow: auto;
+  line-height: 1.6;
+  scrollbar-width: thin;
+}
+.sync-reasons .sync-formats {
+  flex-basis: 100%;
+}
+.sync-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  line-height: 1.6;
+  font-size: 12px;
+}
+.sync-overview .sync-facts,
+.sync-overview .sync-reasons {
+  background: var(--rail);
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+.sync-metadata .sync-toggle {
+  margin-left: auto;
+}
+.sync-overview .sync-toggle.btn,
+.sync-review-title .btn {
+  padding: 0 5px;
+  height: 26px;
+  font-size: 12px;
+  color: var(--muted);
+  gap: 4px;
+}
+.sync-overview .sync-toggle svg,
+.sync-review-title .btn svg {
+  width: 14px;
+  height: 14px;
+}
+.sync-overview .sync-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.sync-review {
+  margin-block: 2px;
+  padding: 8px 12px;
+  background: light-dark(#fff9ef, #302819);
+  border-radius: 8px;
+}
+.sync-review-title,
+.sync-review-action {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.sync-review-title .btn {
+  color: light-dark(#925305, #efbb71);
+}
+.sync-review-action {
+  margin-top: 4px;
+}
+.sync-review-action > p {
+  flex: 1 1 310px;
+  color: var(--muted);
+}
+.sync-review-action .sync-cta {
+  gap: 6px;
+}
+.sync-review-action .btn {
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+.sync-review-action .btn:is(:hover, :focus-visible) {
+  background: var(--sel);
+}
+.sync-review-files {
+  padding: 4px 0;
+  max-height: 85px;
+  overflow: auto;
+  scrollbar-width: thin;
+  list-style: none;
+  user-select: text;
+  overflow-wrap: anywhere;
 }
 .sync-inspection,
 .sync-retry {
@@ -550,6 +641,10 @@
 .sync-files .sync-tools h3 {
   font-weight: 600;
   flex: 1 1 auto;
+}
+.sync-files .sync-tools h3 small {
+  font-weight: 400;
+  margin-left: 8px;
 }
 .sync-files .sync-search {
   flex: 0 1 240px;
@@ -651,6 +746,18 @@
   margin-right: auto;
 }
 @container sync (max-width: 490px) {
+  .sync-overview .sync-summary {
+    column-gap: 7px;
+  }
+  .sync-review {
+    padding: 7px 9px;
+  }
+  .sync-review-title {
+    column-gap: 5px;
+  }
+  .sync-review-action .sync-cta {
+    margin-top: 2px;
+  }
   .sync-files .sync-tools h3 {
     flex-basis: 100%;
   }
@@ -714,12 +821,18 @@
     padding-bottom: 4px;
     min-height: 0;
   }
-  .sync-change .sync-error span {
+  .sync-change :is(.sync-error, .sync-caution) span {
     white-space: normal;
     text-align: start;
   }
 }
 @container sync (max-width: 405px) {
+  .sync-duration-label {
+    display: none;
+  }
+  .sync-overview:has(.sync-review) + .sync-files .sync-file-scroll {
+    height: clamp(145px, 36cqh, 260px);
+  }
   .sync-facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 3px 6px;
@@ -937,4 +1050,34 @@
   .sync-form .sync-pair {
     gap: 6px;
   }
+}
+
+.sync-code-options,
+.sync-code-tree {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.sync-code-options summary,
+.sync-code-tree summary {
+  padding: 4px 0;
+  cursor: pointer;
+  color: var(--muted);
+}
+.sync-code-options label {
+  margin: 6px 0;
+}
+.sync-code-tree > .scroll {
+  max-height: min(275px, 32dvh);
+  overscroll-behavior: contain;
+  margin-top: 6px;
+}
+.sync-code-tree .btn:not(.icon) {
+  width: 100%;
+  justify-content: flex-start;
+  padding-left: 20px;
+  font-size: 13px;
+}
+.sync-code-tree small {
+  color: var(--muted);
 }

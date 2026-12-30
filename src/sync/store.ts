@@ -123,7 +123,12 @@ export class SyncStore {
   source(l: string, id: string): Source {
     const s = this.one('SELECT * FROM sync_sources WHERE libraryId=? AND id=? AND deleted=0', l, id)
     if (!s) throw new SyncFailure('来源不存在或已删除')
-    return { ...s, config: JSON.parse(s.config) } as Source
+    const config = JSON.parse(s.config)
+    delete config.folderId // Ignore legacy taxonomy on an existing source.
+    // Older local sources predate this option. Resolve the default on read,
+    // without rewriting stored settings or changing Git/script proof inputs.
+    if (config.kind === 'local' && config.trustTextPath === undefined) config.trustTextPath = true
+    return { ...s, config } as Source
   }
   schedule(l: string, id: string) {
     const p = this.one('SELECT * FROM sync_schedules WHERE libraryId=? AND id=?', l, id)
@@ -136,7 +141,15 @@ export class SyncStore {
     let i = 0
     for (const group of [changes, skips])
       for (const row of group)
-        stmt.run(id, i++, row.kind, row.from ?? null, row.to, row.reason ?? null, row.docId ?? null)
+        stmt.run(
+          id,
+          i++,
+          row.kind,
+          row.from ?? null,
+          row.to,
+          row.reason ?? row.note ?? null,
+          row.docId ?? null,
+        )
   }
   job(l: string, id: string) {
     const r = this.one(

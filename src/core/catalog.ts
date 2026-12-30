@@ -1,44 +1,138 @@
-import { actorGrants, agentHit, eligible, publicLocator, publicUrl, readExcerpt } from './grants.ts'
+import { relevance, retrievalSettings, saveRetrieval, rerank, type Ranker } from './relevance.ts'
+import type { SearchArgs } from '../search/index.ts'
+import { recordCode, codeMeta, candidates, codePassage, blend } from './code-search.ts'
+import { codeTerms } from './code-terms.ts'
+import type { CodeGraphIndex } from './code-graph.ts'
+import type { Source } from '../sync/types.ts'
+import { localRef } from '../search/managed.ts'
+import { addDocument } from './mcp.ts'
+import {
+  actorGrants,
+  agentHit,
+  publicLocator,
+  readExcerpt,
+  scopeFilter,
+  type DocumentScope,
+} from './grants.ts'
 import type { KnowledgeMap } from './knowledge-map.ts'
 import { rankPassages, keywords } from './passages.ts'
-import { positionRequested } from './document-read.ts'
-import { manage } from './mcp.ts'
+import { analyzeTags, applyTags, presets } from './tags.ts'
 import { Store, type Row, type Actor, required, guard, uid, pageSize, parse, fail } from './store.ts'
 import type { Item } from '../sync/types.ts'
 import { explainOldWordError } from '../sync/word.ts'
 import { z } from 'zod'
 
 const filterSchema = z.object({
-  folderId: z.string().optional(),
   tags: z.array(z.string()).max(32).default([]),
   all: z.boolean().default(false),
   query: z.string().max(256).default(''),
   sourceId: z.string().optional(),
-  kind: z.enum(['page', 'doc']).default('page'),
-  state: z.enum(['all', 'star', 'recent', 'multiple', 'review', 'untagged', 'orphan']).default('all'),
-  relation: z.string().max(60).optional(),
+  kind: z.literal('doc').default('doc'),
+  state: z.enum(['all', 'recent', 'untagged']).default('all'),
 })
 type SearchEngine = {
   enqueue(item: any): void
   search(
-    args: { libraryId: string; query: string; limit: number; raw: boolean },
+    args: SearchArgs,
     signal?: AbortSignal,
-  ): Promise<{ id: string; revision: string; excerpt?: string; location?: string }[]>
-  neighbors(
-    args: { libraryId: string; pageId: string; limit: number },
-    signal?: AbortSignal,
-  ): Promise<string[]>
+  ): Promise<{ id: string; revision: string; excerpt?: string; location?: string; similarity?: number }[]>
 }
 export class Catalog {
+  ranker?: Ranker
+  graph?: CodeGraphIndex
   map?: KnowledgeMap
   media?: { record(item: Item): void }
   constructor(
     public s: Store,
     public engine: SearchEngine,
   ) {}
-  index(l: string, kind: 'page' | 'doc', id: string) {
-    const item = this.s.getItem(l, kind, id)
-    if (item) this.engine.enqueue(item)
+  enqueueCode(l: string, id: string, revision: string, remove = false) {
+    const s = this.s
+    const enabled = s.one(
+      'SELECT semantic FROM kb_code_files WHERE libraryId=? AND id=? AND revision=?',
+      l,
+      id,
+      revision,
+    )?.semantic
+    if (
+      (enabled || remove) &&
+      s.one(
+        'SELECT 1 FROM kb_xerj WHERE libraryId=? AND enabled AND includeRaw AND credentialRef=?',
+        l,
+        localRef,
+      )
+    )
+      this.engine.enqueue({ libraryId: l, kind: 'doc', id, revision, deleted: remove })
+  }
+  sourceSettings(source: Source, cursor?: string, previous?: Source) {
+    const { id, libraryId: l, config: c } = source
+    if (c.kind === 'wiki') return
+    const s = this.s
+    if (previous) {
+      // A narrower scope or branch switch invalidates old search results
+      // immediately, before the next successful (possibly scheduled) fetch.
+      const old = previous.config
+      const changed =
+        old.branch !== c.branch ||
+        old.subdir !== c.subdir ||
+        old.include !== c.include ||
+        old.exclude !== c.exclude ||
+        old.recursive !== c.recursive ||
+        old.maxMB > c.maxMB
+      const narrowed = changed || (c.content !== 'auto' && (old.content || 'docs') !== c.content)
+      if (narrowed) {
+        const rows = s.all(
+          "SELECT p.*,f.id code FROM kb_items p LEFT JOIN kb_code_files f ON p.id=f.id AND p.libraryId=f.libraryId WHERE p.libraryId=? AND p.sourceId=? AND p.status='available'",
+          l,
+          id,
+        )
+        for (const row of rows) {
+          if (!changed && (row.code ? c.content !== 'docs' : c.content !== 'code')) continue
+          s.run("UPDATE sync_docs SET status='missing' WHERE sourceId=? AND id=?", id, row.id)
+          this.ingest({
+            libraryId: l,
+            sourceId: id,
+            id: row.id,
+            title: row.title,
+            location: row.location,
+            revision: row.revision,
+            text: '',
+            status: 'missing',
+          })
+        }
+      }
+    }
+    const graph = Number(c.codeGraph !== false && c.content !== 'docs')
+    const semantic = Number(c.codeSemantic === true && c.content !== 'docs')
+    const modified = s.all(
+      'SELECT id,revision,semantic FROM kb_code_files WHERE libraryId=? AND sourceId=? AND (graph<>? OR semantic<>?)',
+      l,
+      id,
+      graph,
+      semantic,
+    )
+    if (modified.length) {
+      s.run(
+        'UPDATE kb_code_files SET graph=?,semantic=? WHERE libraryId=? AND sourceId=? AND (graph<>? OR semantic<>?)',
+        graph,
+        semantic,
+        l,
+        id,
+        graph,
+        semantic,
+      )
+      for (const f of modified) if (semantic || f.semantic) this.enqueueCode(l, f.id, f.revision, !semantic)
+    }
+    if (cursor && c.kind === 'git')
+      s.run(
+        "UPDATE kb_code_files SET remote=? WHERE libraryId=? AND sourceId=? AND remote<>? AND id IN (SELECT id FROM sync_docs WHERE sourceId=? AND status='available')",
+        cursor,
+        l,
+        id,
+        cursor,
+        id,
+      )
+    this.graph?.wake()
   }
   ingest(item: Item) {
     const { libraryId: l, id, sourceId, title, revision } = item
@@ -48,22 +142,17 @@ export class Catalog {
       const existing = s.one('SELECT * FROM kb_items WHERE libraryId=? AND id=?', l, id)
       if (existing && (existing.kind !== 'doc' || existing.sourceId !== sourceId)) fail('资料标识冲突')
       const status = item.status || 'available'
-      const folder =
-        item.folderId && s.one('SELECT id FROM kb_folders WHERE libraryId=? AND id=?', l, item.folderId)
-          ? item.folderId
-          : ''
       const same = existing?.revision === revision
       const saved = s.one('SELECT summary FROM kb_descriptions WHERE libraryId=? AND id=?', l, id)
       const summary =
         saved?.summary ?? (item.description || (same ? existing.summary : '') || item.text.slice(0, 280))
       s.run(
-        `INSERT INTO kb_items(libraryId,id,kind,title,folderId,sourceId,revision,updated,status,location,path,url,summary,error)
-    VALUES(?,?,'doc',?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(libraryId,id) DO UPDATE SET
+        `INSERT INTO kb_items(libraryId,id,kind,title,sourceId,revision,updated,status,location,path,url,summary,error)
+    VALUES(?,?,'doc',?,?,?,?,?,?,?,?,?,?) ON CONFLICT(libraryId,id) DO UPDATE SET
     title=excluded.title,revision=excluded.revision,updated=excluded.updated,status=excluded.status,location=excluded.location,path=excluded.path,url=excluded.url,summary=excluded.summary,error=excluded.error,version=kb_items.version+1`,
         l,
         id,
         title,
-        folder,
         sourceId,
         revision,
         Date.now(),
@@ -77,16 +166,7 @@ export class Catalog {
       if (!s.one('SELECT 1 FROM kb_versions WHERE libraryId=? AND id=? AND revision=?', l, id, revision)) {
         s.putVersion(l, id, revision, 'doc', title, item.text, item)
       } else s.index.enqueue(l, id)
-      if (item.tags) s.setTags(l, id, item.tags, 'upstream')
-      if (!same || status !== 'available') {
-        s.run(
-          `UPDATE kb_items SET review=1 WHERE libraryId=? AND kind='page' AND EXISTS (SELECT 1 FROM kb_refs r WHERE r.libraryId=kb_items.libraryId AND r.page=kb_items.id AND r.revision=kb_items.revision AND r.doc=? AND (r.sourceRev<>? OR ?<>'available'))`,
-          l,
-          id,
-          revision,
-          status,
-        )
-      }
+      if (item.tags) s.setTags(l, id, item.tags, sourceId === 'manual' ? 'user' : 'upstream')
       if (item.quality || item.emptyPages?.length || item.ocrPages?.length)
         s.run(
           'INSERT OR REPLACE INTO kb_extract VALUES(?,?,?,?)',
@@ -95,10 +175,18 @@ export class Catalog {
           revision,
           JSON.stringify({ emptyPages: item.emptyPages, ocrPages: item.ocrPages, ...item.quality }),
         )
+      const code = item.code || codeMeta(s, l, id, revision)
+      if (item.code) recordCode(s, item, same)
+      if (code) {
+        this.enqueueCode(l, id, revision, status !== 'available')
+        s.touch(l, 'source.' + status, id)
+        return
+      }
       if (!same) this.media?.record(item)
-      this.publisher?.record(item, existing)
       if (status === 'available' && (!same || existing?.status !== 'available')) this.map?.wake()
-      this.index(l, 'doc', id)
+      // The search worker reads the latest revision when consuming the
+      // queue. Never reopen the file and decode all segments just to queue it.
+      this.engine.enqueue({ libraryId: l, kind: 'doc', id, revision, deleted: status !== 'available' })
       s.touch(l, 'source.' + status, id)
     })
   }
@@ -126,6 +214,8 @@ export class Catalog {
       return s.lib(id)
     }
     const lib = s.lib(l)
+    if (op === 'retrieval.get') return retrievalSettings(s, l)
+    if (op === 'retrieval.save') return saveRetrieval(s, l, i)
     if (op === 'library.info') {
       let offline = ''
       try {
@@ -134,33 +224,30 @@ export class Catalog {
         offline = e.message
       }
       const counts = s.one(
-        `SELECT (SELECT count(*) FROM kb_items WHERE libraryId=? AND kind='page' AND status='available') pages,
-    (SELECT count(*) FROM kb_items WHERE libraryId=? AND kind='doc' AND status<>'deleted') docs,
-    (SELECT count(*) FROM kb_drafts WHERE libraryId=? AND state='pending') drafts,
-    (SELECT count(*) FROM kb_tags WHERE libraryId=?) tags`,
-        l,
-        l,
+        `SELECT (SELECT count(*) FROM kb_items WHERE libraryId=? AND kind='doc' AND status<>'deleted') docs,
+        (SELECT count(*) FROM kb_tags WHERE libraryId=?) tags`,
         l,
         l,
       )
       return {
         ...lib,
         ...counts,
+        retrieval: retrievalSettings(s, l).settings,
+        codeCount: s.one(
+          "SELECT count(*) n FROM kb_code_files c JOIN kb_items p ON p.libraryId=c.libraryId AND p.id=c.id WHERE p.libraryId=? AND p.status<>'deleted'",
+          l,
+        )!.n,
         offline,
         issues: s.one(
           "SELECT count(*) n FROM kb_items WHERE libraryId=? AND kind='doc' AND status IN ('missing','error')",
           l,
         )!.n,
-        stale: s.one(
-          "SELECT count(*) n FROM kb_items WHERE libraryId=? AND kind='page' AND status='available' AND review=1",
-          l,
-        )!.n,
         pendingIndex: s.one('SELECT count(*) n FROM kb_dirty WHERE libraryId=?', l)!.n,
-        failedTasks: this.publisher
-          ? s.one("SELECT count(*) n FROM kb_pub_tasks WHERE libraryId=? AND state='failed'", l)!.n
-          : 0,
-        searchEndpoint: s.one('SELECT url,includeRaw FROM kb_xerj WHERE libraryId=? AND enabled=1', l),
-        pins: s.all('SELECT * FROM kb_tags WHERE libraryId=? AND pin>0 ORDER BY pin DESC LIMIT 5', l),
+        searchEndpoint: s.one(
+          'SELECT url,includeRaw,credentialRef=? AS managed FROM kb_xerj WHERE libraryId=? AND enabled=1',
+          localRef,
+          l,
+        ),
       }
     }
     if (op === 'library.save') {
@@ -194,7 +281,9 @@ export class Catalog {
           pageSize(i.limit),
         ),
       }
-    if (op === 'folder.list' || op === 'tag.list' || op === 'collection.list') {
+    if (op === 'tag.analyze') return analyzeTags(s, i)
+    if (op === 'tag.apply') return applyTags(s, i)
+    if (op === 'tag.list' || op === 'collection.list') {
       const page = s.cursor(i, op, lib.seq),
         after = page.after || {},
         n = pageSize(i.limit)
@@ -202,23 +291,22 @@ export class Catalog {
         .trim()
         .toLowerCase()
       let rows: Row[]
-      if (op === 'folder.list') {
-        const parent = i.parentId
+      if (op === 'tag.list' && i.sidebar) {
         rows = s.all(
-          `SELECT f.*,EXISTS(SELECT 1 FROM kb_folders c WHERE c.libraryId=f.libraryId AND c.parentId=f.id) hasChildren
-     FROM kb_folders f WHERE libraryId=? AND (? OR parentId=?) AND instr(lower(name),?) AND (name,id)>(?,?) ORDER BY name,id LIMIT ?`,
+          `SELECT t.id,t.label,t.pin,t.label name,
+              (SELECT COUNT(DISTINCT m.item) FROM kb_marks m JOIN kb_items p ON p.id=m.item AND p.libraryId=m.libraryId
+                WHERE m.libraryId=t.libraryId AND m.tag=t.id AND p.kind='doc' AND p.status<>'deleted') count
+            FROM kb_tags t WHERE t.libraryId=? AND (-t.pin,t.label,t.id)>(?,?,?)
+            ORDER BY -t.pin,t.label,t.id LIMIT ?`,
           l,
-          q || parent === undefined ? 1 : 0,
-          parent || '',
-          q,
+          -(after.pin ?? Number.MAX_SAFE_INTEGER),
           after.name || '',
           after.id || '',
           n + 1,
         )
-        for (const f of rows) f.path = s.path(l, f.id)
       } else if (op === 'tag.list') {
         rows = s.all(
-          `SELECT t.*,t.label name,(SELECT COUNT(DISTINCT item) FROM kb_marks WHERE libraryId=t.libraryId AND tag=t.id) count,
+          `SELECT t.*,t.label name,(SELECT COUNT(DISTINCT m.item) FROM kb_marks m JOIN kb_items p ON p.id=m.item AND p.libraryId=m.libraryId WHERE m.libraryId=t.libraryId AND m.tag=t.id AND p.kind='doc' AND p.status<>'deleted') count,
     (SELECT group_concat(label,'、') FROM kb_alias WHERE libraryId=t.libraryId AND tag=t.id) aliases
     FROM kb_tags t WHERE libraryId=? AND (instr(lower(label),?) OR EXISTS (SELECT 1 FROM kb_alias a WHERE a.libraryId=t.libraryId AND a.tag=t.id AND instr(lower(a.label),?))) AND (label,id)>(?,?) ORDER BY label,id LIMIT ?`,
           l,
@@ -230,100 +318,44 @@ export class Catalog {
         )
       } else {
         rows = s.all(
-          'SELECT * FROM kb_rules WHERE libraryId=? AND instr(lower(name),?) AND (name,id)>(?,?) ORDER BY name,id LIMIT ?',
+          `SELECT * FROM kb_rules WHERE libraryId=? AND json_extract(rule,'$.kind')='doc' AND coalesce(json_extract(rule,'$.folderId'),'')='' AND coalesce(json_extract(rule,'$.state'),'all') IN ('all','recent','untagged') AND instr(lower(name),?) AND (name,id)>(?,?) ORDER BY name,id LIMIT ?`,
           l,
           q,
           after.name || '',
           after.id || '',
           n + 1,
         )
-        rows.forEach((r) => (r.rule = parse(r.rule, {})))
+        for (const r of rows) {
+          const saved = parse<Row>(r.rule, {})
+          r.rule = filterSchema.parse(saved)
+        }
       }
       const last = rows[n - 1]
       return {
+        ...(op === 'tag.list' ? { presets } : {}),
         items: rows.slice(0, n),
-        nextCursor: rows.length > n ? page.next({ id: last.id, name: last.name }) : null,
+        nextCursor: rows.length > n ? page.next({ id: last.id, name: last.name, pin: last.pin }) : null,
       }
     }
     const id = i.id || uid()
-    if (op === 'folder.save' || op === 'folder.delete') {
-      const f = s.one('SELECT * FROM kb_folders WHERE libraryId=? AND id=?', l, id)
-      if (i.id) guard(f, i)
-      if (op === 'folder.delete') {
-        if (!f) fail('目录不存在')
-        if (s.one('SELECT 1 FROM kb_folders WHERE libraryId=? AND parentId=?', l, id))
-          fail('请先移动或删除子目录')
-        s.run(
-          'UPDATE kb_items SET folderId=?,version=version+1 WHERE libraryId=? AND folderId=?',
-          f.parentId,
-          l,
-          id,
-        )
-        s.run('DELETE FROM kb_ancestors WHERE libraryId=? AND child=?', l, id)
-        s.run('DELETE FROM kb_folders WHERE libraryId=? AND id=?', l, id)
-      } else {
-        const name = required(i.name, 64),
-          parent = i.parentId || ''
-        if (name.includes('/')) fail('目录名中不能包含斜杠')
-        s.folder(l, parent)
-        if (
-          parent === id ||
-          s.one('SELECT 1 FROM kb_ancestors WHERE libraryId=? AND ancestor=? AND child=?', l, id, parent)
-        )
-          fail('不能移到自身或子目录下')
-        if (
-          (parent ? s.path(l, parent).split(' / ').length : 0) +
-            Number(
-              s.one(
-                'SELECT coalesce(max(depth),1) n FROM (SELECT count(*) depth FROM kb_ancestors WHERE libraryId=? AND child IN (SELECT child FROM kb_ancestors WHERE libraryId=? AND ancestor=?) AND ancestor IN (SELECT child FROM kb_ancestors WHERE libraryId=? AND ancestor=?) GROUP BY child)',
-                l,
-                l,
-                id,
-                l,
-                id,
-              )?.n,
-            ) >
-          32
-        )
-          fail('目录最多支持 32 层')
-        if (!f) {
-          s.run('INSERT INTO kb_folders VALUES(?,?,?,?,1)', id, l, parent, name)
-          s.run('INSERT INTO kb_ancestors VALUES(?,?,?)', l, id, id)
-        } else {
-          s.run(
-            'UPDATE kb_folders SET name=?,parentId=?,version=version+1 WHERE libraryId=? AND id=?',
-            name,
-            parent,
-            l,
-            id,
-          )
-          s.run(
-            `DELETE FROM kb_ancestors WHERE libraryId=? AND ancestor IN(SELECT ancestor FROM kb_ancestors WHERE libraryId=? AND child=? AND ancestor<>?) AND child IN (SELECT child FROM kb_ancestors WHERE libraryId=? AND ancestor=?)`,
-            l,
-            l,
-            id,
-            id,
-            l,
-            id,
-          )
-        }
-        if (parent)
-          s.run(
-            `INSERT INTO kb_ancestors SELECT ?,a.ancestor,b.child FROM kb_ancestors a CROSS JOIN kb_ancestors b WHERE a.libraryId=? AND b.libraryId=? AND a.child=? AND b.ancestor=?`,
-            l,
-            l,
-            l,
-            parent,
-            id,
-          )
-      }
-    } else if (op === 'tag.save' || op === 'tag.merge') {
+    if (op === 'tag.save' || op === 'tag.merge') {
       const old = s.one('SELECT * FROM kb_tags WHERE libraryId=? AND id=?', l, id)
       guard(old, i)
       const tag = old!
       if (op === 'tag.merge') {
         const to = s.one('SELECT * FROM kb_tags WHERE libraryId=? AND id=?', l, required(i.target))
         if (!to || to.id === tag.id) fail('请选择另一个标签')
+        if (
+          s.one(
+            `SELECT 1 FROM kb_session_scope sc, json_each(sc.scope,'$.tagIds') t WHERE sc.libraryId=? AND t.value=?
+          UNION ALL SELECT 1 FROM kb_client_scope sc JOIN kb_clients c ON c.id=sc.clientId, json_each(sc.scope,'$.tagIds') t WHERE c.libraryId=? AND t.value=? LIMIT 1`,
+            l,
+            id,
+            l,
+            id,
+          )
+        )
+          fail('该标签正在用于权限控制，请先在使用权限中移除这项授权，再合并。')
         s.run(
           'INSERT OR IGNORE INTO kb_marks SELECT libraryId,item,?,origin FROM kb_marks WHERE libraryId=? AND tag=?',
           to.id,
@@ -336,7 +368,7 @@ export class Catalog {
         s.run('DELETE FROM kb_tags WHERE libraryId=? AND id=?', l, id)
         for (const r of s.all('SELECT * FROM kb_rules WHERE libraryId=? AND instr(rule,?)', l, id)) {
           const rule = parse(r.rule, {} as Row)
-          rule.tags = [...new Set(rule.tags.map((t: string) => (t === id ? to.id : t)))]
+          rule.tags = [...new Set((rule.tags || []).map((t: string) => (t === id ? to.id : t)))]
           s.run('UPDATE kb_rules SET rule=?,version=version+1 WHERE id=?', JSON.stringify(rule), r.id)
         }
       } else {
@@ -359,7 +391,6 @@ export class Catalog {
       if (i.id) guard(s.one('SELECT * FROM kb_rules WHERE libraryId=? AND id=?', l, id), i)
       if (op === 'collection.save') {
         const rule = filterSchema.parse(i.rule)
-        s.folder(l, rule.folderId || '')
         for (const t of rule.tags)
           if (!s.one('SELECT 1 FROM kb_tags WHERE libraryId=? AND id=?', l, t)) fail('标签已失效')
         s.run(
@@ -373,9 +404,13 @@ export class Catalog {
     } else if (op === 'item.change') {
       const p = s.row(l, id)
       guard(p, i)
-      const folder = i.folderId ?? p.folderId
-      s.folder(l, folder)
-      if (i.tags) s.setTags(l, id, i.tags)
+      if (p.kind !== 'doc' || p.status === 'deleted') fail('资料不存在', 'NOT_FOUND')
+      if (i.tags == null && i.summary == null) fail('请提供标签或摘要')
+      if (i.tags) {
+        if (p.sourceId === 'manual')
+          s.run("DELETE FROM kb_marks WHERE libraryId=? AND item=? AND origin='upstream'", l, id)
+        s.setTags(l, id, i.tags)
+      }
       if (i.summary != null && i.summary !== p.summary) {
         if (i.summary)
           s.run(
@@ -387,9 +422,7 @@ export class Catalog {
         else s.run('DELETE FROM kb_descriptions WHERE libraryId=? AND id=?', l, id)
       }
       s.run(
-        'UPDATE kb_items SET folderId=?,star=?,summary=?,version=version+1 WHERE libraryId=? AND id=?',
-        folder,
-        i.star == null ? p.star : i.star ? 1 : 0,
+        'UPDATE kb_items SET summary=?,version=version+1 WHERE libraryId=? AND id=?',
         i.summary == null ? p.summary : String(i.summary).slice(0, 1000),
         l,
         id,
@@ -410,29 +443,24 @@ export class Catalog {
       l = i.libraryId,
       lib = s.lib(l)
     const filter = filterSchema.parse(i)
-    const { kind, tags, folderId, state, sourceId, relation } = filter
+    const { kind, tags, state, sourceId } = filter
     const n = pageSize(i.limit),
       pg = s.cursor(i, 'browse', lib.seq)
     const where = ['p.libraryId=?', 'p.kind=?'],
       args: any[] = [l, kind]
-    if (kind === 'page' || i.onlyAvailable) where.push("p.status='available'")
+    if (i.content === 'code' || i.content === 'docs')
+      where.push(
+        (i.content === 'docs' ? 'NOT ' : '') +
+          'EXISTS (SELECT 1 FROM kb_code_files cf WHERE cf.libraryId=p.libraryId AND cf.id=p.id)',
+      )
+    if (i.onlyAvailable) where.push("p.status='available'")
     else where.push("p.status<>'deleted'")
     if (i.verified) where.push('p.review=0')
     if (i.issue) where.push("p.status IN ('missing','error')")
     if (i.scope) {
-      where.push(
-        '(p.id IN (SELECT value FROM json_each(?)) OR p.sourceId IN (SELECT value FROM json_each(?)))',
-      )
-      args.push(JSON.stringify(i.scope.docIds || []), JSON.stringify(i.scope.sourceIds || []))
-    }
-    if (folderId !== undefined) {
-      s.folder(l, folderId)
-      where.push(
-        folderId
-          ? 'p.folderId IN (SELECT child FROM kb_ancestors WHERE libraryId=p.libraryId AND ancestor=?)'
-          : 'p.folderId=?',
-      )
-      args.push(folderId)
+      const scope = scopeFilter('p', i.scope)
+      where.push(scope.sql)
+      args.push(...scope.args)
     }
     if (sourceId) {
       where.push('p.sourceId=?')
@@ -444,28 +472,12 @@ export class Catalog {
       )
       args.push(...tags, filter.all ? tags.length : 1)
     }
-    if (state === 'star') where.push('p.star=1')
-    if (state === 'review') where.push('p.review=1')
     if (state === 'recent') {
       where.push('p.updated>?')
       args.push(Date.now() - 7 * 86400000)
     }
-    if (state === 'multiple')
-      where.push(
-        '(SELECT count(DISTINCT doc) FROM kb_refs WHERE libraryId=p.libraryId AND page=p.id AND revision=p.revision)>1',
-      )
     if (state === 'untagged')
       where.push('NOT EXISTS(SELECT 1 FROM kb_marks WHERE libraryId=p.libraryId AND item=p.id)')
-    if (state === 'orphan')
-      where.push(
-        'NOT EXISTS(SELECT 1 FROM kb_edges e JOIN kb_items x ON x.id=e.page AND x.libraryId=e.libraryId AND x.revision=e.revision WHERE e.libraryId=p.libraryId AND (e.page=p.id OR e.target=p.id))',
-      )
-    if (relation) {
-      where.push(
-        'EXISTS(SELECT 1 FROM kb_edges e WHERE e.libraryId=p.libraryId AND e.page=p.id AND e.revision=p.revision AND e.type=?)',
-      )
-      args.push(relation)
-    }
     if (i.ids) {
       if (!Array.isArray(i.ids) || i.ids.length > 200) fail('超出范围')
       where.push('p.id IN (SELECT value FROM json_each(?))')
@@ -475,19 +487,18 @@ export class Catalog {
       const full = fts && Array.from(term).length >= 3
       const search = full ? 'kb_fts MATCH ?' : '(instr(lower(body),?) OR instr(lower(title),?))'
       where.push(
-        `(p.id IN(SELECT id FROM ${table} WHERE ${search}) OR p.id IN(SELECT item FROM kb_marks m JOIN kb_tags t ON t.id=m.tag WHERE m.libraryId=? AND (instr(lower(t.label),?) OR t.id IN(SELECT tag FROM kb_alias WHERE libraryId=? AND instr(lower(label),?)))))`,
+        `(EXISTS(SELECT 1 FROM kb_code_files cf WHERE cf.libraryId=p.libraryId AND cf.id=p.id AND instr(lower(cf.path),?)) OR p.id IN(SELECT id FROM ${table} WHERE ${search}) OR p.id IN(SELECT item FROM kb_marks m JOIN kb_tags t ON t.id=m.tag WHERE m.libraryId=? AND (instr(lower(t.label),?) OR t.id IN(SELECT tag FROM kb_alias WHERE libraryId=? AND instr(lower(label),?)))))`,
       )
-      args.push(...(full ? ['"' + term.replaceAll('"', '""') + '"'] : [term, term]), l, term, l, term)
+      args.push(term, ...(full ? ['"' + term.replaceAll('"', '""') + '"'] : [term, term]), l, term, l, term)
     }
     if (pg.after) {
       where.push('(p.updated,p.id)<(?,?)')
       args.push(pg.after.ts, pg.after.id)
     }
     const rows = s.all(
-      `SELECT p.id,p.title,p.kind,p.status,p.revision,p.folderId,p.version,p.updated,p.star,p.review,p.error,p.sourceId,
+      `SELECT p.id,p.title,p.kind,p.status,p.revision,p.version,p.updated,p.review,p.error,p.sourceId,
     (SELECT name FROM sync_sources a WHERE a.id=p.sourceId AND a.libraryId=p.libraryId) source,
     EXISTS(SELECT 1 FROM kb_dirty d WHERE d.libraryId=p.libraryId AND d.id=p.id) indexing,
-    (SELECT count(DISTINCT r.page) FROM kb_refs r JOIN kb_items k ON k.libraryId=r.libraryId AND r.page=k.id AND r.revision=k.revision WHERE r.libraryId=p.libraryId AND r.doc=p.id AND k.status='available') citations,
     (SELECT json_extract(meta,'$.level') FROM kb_extract e WHERE e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision) quality,
     substr(p.summary,1,160) summary FROM kb_items p WHERE ${where.join(' AND ')} ORDER BY p.updated DESC,p.id DESC LIMIT ?`,
       ...args,
@@ -505,19 +516,19 @@ export class Catalog {
         if (!marks.has(m.item)) marks.set(m.item, [])
         marks.get(m.item)!.push({ id: m.id, label: m.label })
       }
-      const names = new Map(
+      const codes = new Map(
         s
           .all(
-            'SELECT id,name FROM kb_folders WHERE libraryId=? AND id IN (SELECT value FROM json_each(?))',
+            'SELECT id,path,language,remote,sourceId FROM kb_code_files WHERE libraryId=? AND id IN (SELECT value FROM json_each(?))',
             l,
-            JSON.stringify(items.map((r) => r.folderId)),
+            JSON.stringify(items.map((r) => r.id)),
           )
-          .map((r) => [r.id, r.name]),
+          .map(({ id, ...code }) => [id, code]),
       )
       for (const p of items) {
+        if (codes.has(p.id)) p.code = codes.get(p.id)
         p.error = explainOldWordError(p.error)
         p.tags = marks.get(p.id) || []
-        p.folder = names.get(p.folderId) || '未分类'
       }
     }
     return {
@@ -527,291 +538,54 @@ export class Catalog {
     }
   }
 
-  detail(l: string, id: string, revision?: string): Row & { refs: Row[]; links: Row[]; tags: Row[] } {
+  detail(l: string, id: string, revision?: string): Row {
     const s = this.s,
-      p = s.row(l, id),
-      v = s.version(l, id, revision || p.revision)
+      p = s.row(l, id)
+    if (p.kind !== 'doc' || p.status === 'deleted') fail('资料不存在', 'NOT_FOUND')
+    const v = s.version(l, id, revision || p.revision)
+    const { folderId, star, ...doc } = p
     return {
-      ...p,
+      ...doc,
+      code: codeMeta(s, l, id, v.revision),
       error: explainOldWordError(p.error),
       text: v.text,
       segments: v.segments,
-      publication: this.publisher?.info(l, id, v.revision),
-      ...(p.kind === 'doc'
-        ? {
-            managed: s.one('SELECT size,format FROM kb_imports WHERE libraryId=? AND id=?', l, id),
-            extraction: parse(
-              s.one(
-                'SELECT meta FROM kb_extract WHERE libraryId=? AND id=? AND revision=?',
-                l,
-                id,
-                v.revision,
-              )?.meta || '{}',
-              {},
-            ),
-            citedBy: s.all(
-              "SELECT p.id,p.title,p.review,r.quote,r.locator,r.sourceRev FROM kb_items p JOIN kb_refs r ON p.libraryId=r.libraryId AND p.id=r.page AND p.revision=r.revision WHERE p.libraryId=? AND p.status='available' AND r.doc=? LIMIT 100",
-              l,
-              id,
-            ),
-          }
-        : {}),
+      managed: s.one('SELECT size,format FROM kb_imports WHERE libraryId=? AND id=?', l, id),
+      extraction: parse(
+        s.one('SELECT meta FROM kb_extract WHERE libraryId=? AND id=? AND revision=?', l, id, v.revision)
+          ?.meta || '{}',
+        {},
+      ),
       selectedRevision: v.revision,
       title: v.revision === p.revision ? p.title : v.title,
       location: v.revision === p.revision ? p.location : v.location,
       url: v.revision === p.revision ? p.url : v.url,
       path: v.revision === p.revision ? p.path : v.path,
       tags: s.marks(l, id),
+      upstreamTags:
+        p.sourceId === 'manual'
+          ? []
+          : s
+              .all(
+                "SELECT t.label FROM kb_marks m JOIN kb_tags t ON t.id=m.tag AND t.libraryId=m.libraryId WHERE m.libraryId=? AND m.item=? AND m.origin='upstream' ORDER BY t.label",
+                l,
+                id,
+              )
+              .map((t) => t.label),
       userTags: s
         .all(
-          `SELECT t.label FROM kb_marks m JOIN kb_tags t ON t.id=m.tag WHERE m.libraryId=? AND item=? AND origin='user'`,
+          "SELECT DISTINCT t.label FROM kb_marks m JOIN kb_tags t ON t.id=m.tag AND t.libraryId=m.libraryId WHERE m.libraryId=? AND m.item=? AND (m.origin='user' OR ?='manual') ORDER BY t.label",
           l,
           id,
+          p.sourceId,
         )
-        .map((r) => r.label),
-      folder: s.path(l, p.folderId),
-      refs: s.refs(l, id, v.revision),
-      links: s.links(l, id, v.revision),
+        .map((t) => t.label),
       versions: s.all(
         'SELECT revision,ts,title FROM kb_versions WHERE libraryId=? AND id=? ORDER BY ts DESC LIMIT 50',
         l,
         id,
       ),
     }
-  }
-  neighbors(l: string, id: string, n = 20) {
-    const s = this.s,
-      p = s.row(l, id)
-    if (p.kind !== 'page' || p.status !== 'available') fail('此知识页不可用')
-    return s.all(
-      `SELECT e.page "from",e.target "to",e.type,e.evidence,o.id,o.title,o.revision,substr(o.summary,1,140) summary
-   FROM kb_edges e JOIN kb_items x ON x.libraryId=e.libraryId AND x.id=e.page AND x.revision=e.revision JOIN kb_items o ON o.libraryId=e.libraryId AND o.id=CASE WHEN e.page=? THEN e.target ELSE e.page END
-   WHERE e.libraryId=? AND (e.page=? OR e.target=?) AND o.status='available' AND x.status='available' AND o.review=0 AND x.review=0
-   ORDER BY o.updated DESC, o.id LIMIT ?`,
-      id,
-      l,
-      id,
-      id,
-      n,
-    )
-  }
-  graph(i: Row) {
-    const s = this.s,
-      l = i.libraryId
-    const result = this.browse({ ...i, kind: 'page', limit: 100, verified: true })
-    const edges = s.all(
-      `WITH ids AS (SELECT value id FROM json_each(?)) SELECT e.page,e.target,e.type,e.evidence FROM kb_edges e JOIN kb_items p ON e.libraryId=p.libraryId AND e.page=p.id AND e.revision=p.revision WHERE e.libraryId=? AND e.page IN ids AND e.target IN ids LIMIT 201`,
-      JSON.stringify(result.items.map((p) => p.id)),
-      l,
-    )
-    return { ...result, edges: edges.slice(0, 200), truncated: edges.length > 200 }
-  }
-  publisher?: import('./publish.ts').Publisher
-  evidence(l: string, refs: Row[], historical = false) {
-    if (!Array.isArray(refs) || refs.length > 64) fail('请检查引用数量')
-    return refs.map((r) => {
-      const p = this.s.row(l, required(r.doc, 512))
-      if (p.kind !== 'doc' || (!historical && (p.status !== 'available' || p.revision !== r.sourceRev)))
-        fail('引用的资料已变化，请重新核对', 'CONFLICT')
-      const v = this.s.version(l, p.id, required(r.sourceRev, 512))
-      const quote = required(r.quote, 1200)
-      if (!v.text.includes(quote) && !v.segments.some((c) => c.text.includes(quote)))
-        fail('引用必须来自对应原文')
-      let segment =
-        r.segment ?? v.segments.findIndex((c) => c.location === r.locator && c.text.includes(quote))
-      if (
-        r.segment !== undefined &&
-        (!Number.isInteger(segment) || !v.segments[segment]?.text.includes(quote))
-      )
-        fail('引文与所选原文位置不匹配')
-      if (segment < 0) segment = v.segments.findIndex((c) => c.text.includes(quote))
-      const location = v.segments[segment]?.location || v.location
-      return {
-        doc: p.id,
-        title: v.title,
-        sourceRev: v.revision,
-        locator: location || p.title,
-        quote,
-        ...(segment >= 0 ? { segment } : {}),
-      }
-    })
-  }
-  draft(i: Row, origin = '用户', historical = false) {
-    const s = this.s,
-      l = i.libraryId,
-      p = i.pageId ? s.row(l, i.pageId) : undefined,
-      id = uid()
-    if (p && (p.kind !== 'page' || p.status !== 'available' || p.version !== i.baseVersion))
-      fail('原知识页已更新，请重新对照', 'CONFLICT')
-    const refs = this.evidence(l, i.refs || [], historical)
-    const links = Array.isArray(i.links) ? i.links : []
-    if (links.length > 200) fail('关联超过 200 条')
-    for (const edge of links)
-      if (edge.target === p?.id || s.row(l, edge.target).kind !== 'page') fail('请选择同库其他知识页')
-    const folder = i.folderId ?? p?.folderId ?? ''
-    s.folder(l, folder)
-    s.run(
-      `INSERT INTO kb_drafts(id,libraryId,title,body,folderId,page,baseVersion,refs,links,origin,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-      id,
-      l,
-      required(i.title || p?.title, 256),
-      required(i.body, 100000),
-      folder,
-      p?.id || '',
-      p?.version || 0,
-      JSON.stringify(refs),
-      JSON.stringify(links),
-      origin,
-      Date.now(),
-    )
-    this.publisher?.created(id, p?.revision)
-    s.touch(l, 'draft.create', id)
-    return { id, state: 'pending' }
-  }
-  review(op: string, i: Row) {
-    const s = this.s,
-      l = i.libraryId
-    if (op === 'draft.create') return this.draft(i)
-    if (op === 'draft.list') {
-      const pg = s.cursor(i, op, s.lib(l).seq),
-        n = pageSize(i.limit)
-      const rows = s.all(
-        `SELECT id,title,page,version,state,origin,updated,substr(body,1,160) summary FROM kb_drafts
-   WHERE libraryId=? AND state=? AND (updated,id)<(?,?) AND instr(lower(title),?) ORDER BY updated DESC,id DESC LIMIT ?`,
-        l,
-        i.state || 'pending',
-        pg.after?.ts || Number.MAX_SAFE_INTEGER,
-        pg.after?.id || '',
-        String(i.query || '').toLowerCase(),
-        n + 1,
-      )
-      const last = rows[n - 1]
-      return {
-        items: rows.slice(0, n),
-        nextCursor: rows.length > n ? pg.next({ ts: last.updated, id: last.id }) : null,
-      }
-    }
-    if (op === 'page.revert') {
-      const p = this.detail(l, i.id, required(i.revision))
-      guard(p, i)
-      return this.draft(
-        {
-          libraryId: l,
-          title: p.title,
-          body: p.text,
-          pageId: p.id,
-          baseVersion: p.version,
-          refs: p.refs,
-          links: p.links,
-        },
-        '版本恢复',
-        true,
-      )
-    }
-    const old =
-      s.one('SELECT * FROM kb_drafts WHERE libraryId=? AND id=?', l, i.id) || fail('草稿不存在', 'NOT_FOUND')
-    const refs = parse(old.refs, [] as Row[]),
-      links = parse(old.links, [] as Row[])
-    if (op === 'draft.get')
-      return {
-        ...old,
-        folder: s.path(l, old.folderId),
-        refs,
-        links: links.map((r) => ({ ...r, title: s.row(l, r.target).title })),
-        current: old.page ? this.detail(l, old.page) : null,
-        ...this.publisher?.describe(old, refs),
-      }
-    guard(old, i)
-    if (old.state !== 'pending') fail('该草稿已经处理', 'CONFLICT')
-    const state = required(i.state)
-    if (!['pending', 'approved', 'rejected'].includes(state)) fail('不支持的审核操作')
-    const body = required(i.body ?? old.body, 100000),
-      title = required(i.title ?? old.title, 256)
-    const id = old.page || uid(),
-      revision = uid()
-    const folder = i.folderId ?? old.folderId
-    const restoring = old.origin === '版本恢复' && this.publisher?.restoringSnapshot(old.id)
-    const citations =
-      state === 'rejected' ? refs : this.evidence(l, i.refs ?? refs, state === 'pending' || restoring)
-    const edges = z
-      .array(
-        z.object({
-          target: z.string(),
-          type: z.string().min(1).max(40),
-          evidence: z.string().max(600).default(''),
-        }),
-      )
-      .max(200)
-      .parse(i.links ?? links)
-    if (state !== 'rejected') s.folder(l, folder)
-    if (state === 'approved') {
-      if (old.origin === '来源整理' && !citations.length) fail('请先补充资料引用再发布')
-      if (old.page) {
-        const p = s.row(l, id)
-        if (p.status !== 'available') fail('原页面已撤回，请重新核对', 'CONFLICT')
-        if (p.version !== old.baseVersion && i.rebase !== p.version)
-          fail('页面已修改，请先核对最新版本', 'CONFLICT')
-        if (this.publisher && p.version !== old.baseVersion)
-          s.run('UPDATE kb_pub_drafts SET base=? WHERE draft=?', p.revision, old.id)
-        s.run(
-          'UPDATE kb_items SET title=?,folderId=?,revision=?,version=version+1,summary=?,updated=?,review=? WHERE libraryId=? AND id=?',
-          title,
-          folder,
-          revision,
-          body.slice(0, 280),
-          Date.now(),
-          restoring ? 1 : 0,
-          l,
-          id,
-        )
-      } else
-        s.run(
-          `INSERT INTO kb_items(id,libraryId,kind,title,folderId,revision,updated,summary) VALUES(?,?,'page',?,?,?,?,?)`,
-          id,
-          l,
-          title,
-          folder,
-          revision,
-          Date.now(),
-          body.slice(0, 280),
-        )
-      s.putVersion(l, id, revision, 'page', title, body)
-      const description = s.one('SELECT summary FROM kb_descriptions WHERE libraryId=? AND id=?', l, id)
-      if (description)
-        s.run('UPDATE kb_items SET summary=? WHERE libraryId=? AND id=?', description.summary, l, id)
-      for (const r of citations)
-        s.run(
-          'INSERT INTO kb_refs VALUES(?,?,?,?,?,?,?)',
-          l,
-          id,
-          revision,
-          r.doc,
-          r.sourceRev,
-          r.locator,
-          r.quote,
-        )
-      for (const e of edges) {
-        const target = s.row(l, e.target)
-        if (e.target === id || target.kind !== 'page' || target.status !== 'available')
-          fail('请选择同库其他可用知识页')
-        s.run('INSERT INTO kb_edges VALUES(?,?,?,?,?,?)', l, id, revision, e.target, e.type, e.evidence)
-      }
-      this.index(l, 'page', id)
-    }
-    s.run(
-      `UPDATE kb_drafts SET title=?,body=?,refs=?,links=?,folderId=?,state=?,version=version+1,updated=? WHERE id=?`,
-      title,
-      body,
-      JSON.stringify(citations),
-      JSON.stringify(edges),
-      folder,
-      state,
-      Date.now(),
-      old.id,
-    )
-    this.publisher?.decided(old, state, id, revision)
-    s.touch(l, 'draft.' + state, old.id)
-    return { state, id: old.id, pageId: state === 'approved' ? id : null }
   }
   grants(actor: Actor): Row[] {
     return actorGrants(this.s, actor)
@@ -821,30 +595,80 @@ export class Catalog {
     query: string,
     n: number,
     signal?: AbortSignal,
-    raw = false,
-    scope?: { docIds?: string[]; sourceIds?: string[] },
+    raw = true,
+    scope?: DocumentScope,
     localOnly = false,
+    blockExternal = false,
+    verifyScope?: () => void,
   ) {
     const s = this.s
     s.paths.require('library', l)
-    const config = s.one('SELECT enabled,includeRaw,backend FROM kb_xerj WHERE libraryId=?', l)
+    const { settings, version } = retrievalSettings(s, l)
+    n = Math.min(n, settings.limit)
+    const { coverage, terms } = relevance(query, settings)
+    localOnly ||= settings.mode === 'local'
+    const requested = settings.mode === 'local' || settings.mode === 'auto' ? undefined : settings.mode
+    const config = s.one('SELECT enabled,includeRaw,backend,credentialRef FROM kb_xerj WHERE libraryId=?', l)
     let mode = 'local',
       warning = ''
-    const kind = raw ? 'doc' : 'page'
-    let remote: { id: string; revision: string; excerpt?: string; location?: string }[] = []
-    if (!localOnly && config?.enabled && (!raw || config.includeRaw)) {
+    const kind = 'doc'
+    let remote: Awaited<ReturnType<SearchEngine['search']>> = []
+    const hasCode = !!s.one('SELECT 1 FROM kb_code_files WHERE libraryId=? LIMIT 1', l)
+    const managed = config?.credentialRef === localRef
+    // A symbol, path or error identifier must still exist in this version.
+    // Similar-looking words in unrelated files cannot answer such a lookup.
+    const precise =
+      hasCode &&
+      /^[A-Za-z_./$][A-Za-z0-9_./:$-]*$/.test(query) &&
+      (/[0-9_./:$-]|[a-z][A-Z]/.test(query) || /^[A-Z]{3,}$/.test(query))
+    if (
+      !localOnly &&
+      config?.enabled &&
+      config.includeRaw &&
+      !precise &&
+      ((!hasCode && !blockExternal) || managed)
+    ) {
       try {
-        remote = await this.engine.search({ libraryId: l, query, raw, limit: n }, signal)
+        const engineOptions: SearchArgs = {
+          libraryId: l,
+          query,
+          raw: true,
+          limit: Math.min(100, settings.candidates),
+          beforeQuery: verifyScope,
+          mode: requested,
+          settings,
+        }
+        verifyScope?.()
+        remote = await this.engine.search(engineOptions, signal)
+        verifyScope?.()
+        if (
+          hasCode &&
+          managed &&
+          (!scope || scope.includeCode) &&
+          /[\u4e00-\u9fff]/.test(query) &&
+          s.one('SELECT 1 FROM kb_code_files WHERE libraryId=? AND semantic=1 LIMIT 1', l)
+        ) {
+          const english = codeTerms(query)
+            .map((g) => g[0])
+            .join(' ')
+          if (english) {
+            const translated = await this.engine.search({ ...engineOptions, query: english }, signal)
+            for (const r of translated)
+              if (!remote.some((h) => h.id === r.id) && codeMeta(s, l, r.id, r.revision)) remote.push(r)
+          }
+        }
         mode = 'xerj'
-      } catch {
+      } catch (error: any) {
+        if (error?.code === 'REVOKED') throw error
         signal?.throwIfAborted()
         warning = 'XERJ 暂不可用，已回退到本地检索。'
       }
     }
     signal?.throwIfAborted()
+    verifyScope?.()
     const filter = {
       libraryId: l,
-      limit: Math.min(40, n * 2),
+      limit: Math.min(localOnly && scope ? Math.max(n * 3, 6) : 100, settings.candidates),
       kind,
       onlyAvailable: true,
       verified: true,
@@ -855,41 +679,89 @@ export class Catalog {
       for (const p of this.browse({ ...filter, ...input }).items) items.set(p.id, p)
     }
     collect({ query })
-    if (!items.size && /[?？]|多久|多少|如何|什么|怎么|为何|哪些|几点/.test(query)) {
+    const direct = new Set(items.keys())
+    if (!precise && !items.size && (hasCode || /[?？]|多久|多少|如何|什么|怎么|为何|哪些|几点/.test(query))) {
       const words = keywords(query)
       if (words.length > 1) collect({ query: words.join(' ') })
       if (!items.size) for (const word of words.slice(0, 5)) collect({ query: word })
     }
+    // A multi-term query can have both a full match and partial matches.
+    // Query a bounded number of individual terms even when the full phrase matched.
+    if (!precise && (terms.length > 1 || (!items.size && terms[0] !== query)) && !/^[\w./:-]+$/.test(query)) {
+      for (const term of terms.slice(0, 5)) {
+        if (items.size >= settings.candidates) break
+        collect({ query: term, limit: Math.min(filter.limit, settings.candidates - items.size) })
+      }
+    }
     const lexical = new Set(items.keys())
     // Resolve all three channels under the same scope before reading any
     // excerpts. A stale remote or graph ID cannot nominate a new revision.
-    const graph = raw && this.map ? this.map.hits(l, query, n, scope) : []
+    const graph = !precise && this.map ? this.map.hits(l, query, Math.min(40, filter.limit), scope) : []
     if (remote.length) collect({ ids: remote.map((r) => r.id).slice(0, 200) })
     if (graph.length) collect({ ids: graph.map((r) => r.id) })
+    const codeHints = hasCode
+      ? candidates(s, this.graph, l, query, scope, Math.min(40, filter.limit))
+      : new Map<string, Row>()
+    if (codeHints.size) {
+      const ids = [...codeHints]
+        .sort((a, b) => b[1].score - a[1].score)
+        .slice(0, 60)
+        .map(([id]) => id)
+      collect({ ids, limit: ids.length })
+    }
     const ranked: Row[] = []
     for (const p of items.values()) {
       signal?.throwIfAborted()
       const rank = remote.findIndex((r) => r.id === p.id && r.revision === p.revision)
       const hint =
         rank >= 0
-          ? { ...remote[rank], rank, semantic: config?.backend === 'proxy' || config?.backend === 'neural' }
+          ? {
+              ...remote[rank],
+              rank,
+              semantic:
+                requested !== 'keyword' && (config?.backend === 'proxy' || config?.backend === 'neural'),
+            }
           : undefined
       const edge = graph.find((r) => r.id === p.id && r.revision === p.revision)
+      if (p.code) {
+        const symbol = codeHints.get(p.id)
+        if (!symbol && !hint && !lexical.has(p.id)) continue
+        if (symbol?.revision && symbol.revision !== p.revision) continue
+        if (precise && !lexical.has(p.id)) continue
+        const result = codePassage(s.version(l, p.id, p.revision), query, p.code, symbol, hint)
+        if (result)
+          ranked.push({
+            ...result,
+            source: p.source,
+            libraryId: l,
+            kind,
+            id: p.id,
+            pageId: p.id,
+            name: p.title,
+            revision: p.revision,
+            needsReview: false,
+            tags: p.tags.map((m: Row) => m.label),
+          })
+        continue
+      }
       if (!lexical.has(p.id) && !hint && !edge) continue
       const passages = rankPassages(
         s.version(l, p.id, p.revision),
         query,
-        raw ? Math.min(n, 3) : 1,
+        Math.min(n, 3),
         hint,
         edge,
         lexical.has(p.id),
       )
       const titleScore = p.title.toLowerCase() === query.toLowerCase() ? 500 : 0
-      const sources = raw ? [] : s.refs(l, p.id, p.revision).map((r) => r.doc)
       for (const [j, result] of passages.entries()) {
         ranked.push({
           ...result,
+          source: p.source,
           score: result.score + (j === 0 ? titleScore : 0) - j * 2,
+          alias: j === 0 && result.score === 0 && direct.has(p.id),
+          proxyMatch: config?.backend === 'proxy',
+          similarity: hint?.similarity,
           libraryId: l,
           kind,
           id: p.id,
@@ -898,12 +770,43 @@ export class Catalog {
           revision: p.revision,
           needsReview: !!p.review,
           tags: p.tags.map((m: Row) => m.label),
-          sources,
         })
       }
     }
 
-    return { mode, warning, items: ranked.sort((a, b) => b.score - a.score).slice(0, n) }
+    const qualified: Row[] = []
+    for (const hit of ranked) {
+      const support = coverage(hit)
+      if (settings.filter && support < settings.minimum) continue
+      const { alias, proxyMatch, similarity, semanticMatch, ...publicHit } = hit
+      qualified.push({ ...publicHit, score: hit.score + support / 5 })
+    }
+    const filtered = ranked.length - qualified.length
+    const useModel = settings.rerank && !localOnly
+    const pool = blend(qualified, Math.min(settings.candidates, Math.max(n, useModel ? settings.window : 0)))
+    let selected = pool
+    let reranked = false
+    if (useModel && pool.length && this.ranker) {
+      // Re-check scopes before sending excerpts, and never reuse model scores
+      // across a change in local authorization, settings or document version.
+      verifyScope?.()
+      const stable = () => {
+        signal?.throwIfAborted()
+        if (retrievalSettings(s, l).version !== version) fail('检索设置已更新，请重新搜索')
+      }
+      stable()
+      const seq = s.lib(l).seq
+      try {
+        selected = await rerank(pool, query, settings, this.ranker, signal)
+        reranked = true
+      } catch {
+        warning = [warning, 'AI 重排暂不可用，已使用原检索排序。'].filter(Boolean).join(' ')
+      }
+      stable()
+      verifyScope?.()
+      if (s.lib(l).seq !== seq) fail('资料已变化，请重新搜索')
+    }
+    return { mode, warning, filtered, reranked, items: selected.slice(0, n) }
   }
   async lookup(l: string, query: string, n: number, signal: AbortSignal, docId?: string, localOnly = false) {
     const docs = await this.search(
@@ -912,41 +815,50 @@ export class Catalog {
       n,
       signal,
       true,
-      docId ? { docIds: [docId] } : undefined,
+      docId ? { docIds: [docId], includeCode: true } : undefined,
       localOnly,
     )
-    if (docId) return docs
-    const pages = await this.search(l, query, n, signal, false, undefined, localOnly)
-    return {
-      mode: docs.mode === 'xerj' ? docs.mode : pages.mode,
-      warning: docs.warning || pages.warning,
-      items: [...docs.items, ...pages.items].sort((a, b) => b.score - a.score).slice(0, n),
-    }
+    return docs
   }
   async agent(op: string, i: Row, actor: Actor, signal?: AbortSignal) {
     const scopes = () => this.grants(actor).filter((g) => !i.libraryId || g.libraryId === i.libraryId)
     const allowed = scopes()
     if (!allowed.length) fail('该调用没有可读知识库', 'FORBIDDEN')
+    if (op === 'knowledge_add' && 'clientId' in actor && allowed.length === 1)
+      return addDocument(this, actor.clientId, allowed[0], i, signal)
     const n = pageSize(i.limit ?? (op === 'knowledge_search' ? 8 : 20), 20)
     let result: Row = {}
-    if ('clientId' in actor && ['knowledge_folders', 'knowledge_add', 'knowledge_propose'].includes(op)) {
-      if (allowed.length !== 1) fail('调用未获授权', 'FORBIDDEN')
-      result = manage(this, actor.clientId, allowed[0], op, i, signal)
-    } else if (op === 'knowledge_search') {
+    if (op === 'knowledge_search') {
       const query = required(i.query, 256)
-      const pending: { g: Row; rows: Row[]; kind: 'page' | 'doc' }[] = []
-      for (const g of allowed) {
-        if (g.raw && (g.raw.docIds.length || g.raw.sourceIds.length))
-          pending.push({
-            g,
-            rows: (await this.search(g.libraryId, query, n, signal, true, g.raw)).items,
-            kind: 'doc',
-          })
-        if (g.access !== 'off')
-          pending.push({ g, rows: (await this.search(g.libraryId, query, n, signal)).items, kind: 'page' })
+      // The same agent may consult several libraries with a single query.
+      // Never relay a possible source identifier to a document-only remote.
+      const blockExternal = this.grants(actor).some(
+        (g) =>
+          g.raw?.includeCode &&
+          !!this.s.one('SELECT 1 FROM kb_code_files WHERE libraryId=? LIMIT 1', g.libraryId),
+      )
+      const pending: { g: Row; rows: Row[]; kind: 'doc' }[] = []
+      const verify = () => {
+        signal?.throwIfAborted()
+        if (JSON.stringify(scopes()) !== JSON.stringify(allowed)) fail('访问权限已变更', 'REVOKED')
       }
-      signal?.throwIfAborted()
-      if (JSON.stringify(scopes()) !== JSON.stringify(allowed)) fail('访问权限已变更', 'REVOKED')
+      for (const g of allowed) {
+        verify()
+        if (!g.raw) continue
+        const { items } = await this.search(
+          g.libraryId,
+          query,
+          n,
+          signal,
+          true,
+          g.raw,
+          false,
+          blockExternal,
+          verify,
+        )
+        pending.push({ g, rows: items, kind: 'doc' })
+      }
+      verify()
       // Issue tickets only for returned matches. The most relevant citation
       // should be the first match visible beside the current composer.
       const selected: (() => Row | undefined)[] = []
@@ -963,67 +875,19 @@ export class Catalog {
         .reverse()
       result = { results, total: results.length }
     } else {
-      if (allowed.length !== 1) fail('请指定知识库 ID')
-      const { libraryId: l, access } = allowed[0]
-      const grant = allowed[0]
-      if (op === 'knowledge_read') {
-        signal?.throwIfAborted()
-        const fragment = grant.raw && readExcerpt(this.s, actor, grant, required(i.pageId), i)
-        if (fragment) return fragment
-        if (positionRequested(i)) fail('请使用当前授权的原文检索结果进行阅读', 'READ_SCOPE')
+      if (op !== 'knowledge_read') fail('调用未获授权', 'FORBIDDEN')
+      signal?.throwIfAborted()
+      const ticket = required(i.pageId)
+      // A ticket identifies one version in a single library. Multi-library
+      // sessions do not need to repeat the library ID when following a hit.
+      let fragment
+      for (const grant of allowed) {
+        if (!grant.raw) continue
+        fragment = readExcerpt(this.s, actor, grant, ticket, i)
+        if (fragment) break
       }
-      const selected = eligible(this.s, grant, i.pageId)
-      if (!selected || selected.kind !== 'page') fail('找不到已发布知识页', 'NOT_FOUND')
-      const p = this.s.row(l, i.pageId)
-      const page = { id: p.id, libraryId: l, name: p.title, version: p.version, revision: p.revision }
-      if (op === 'knowledge_read') {
-        const v = this.detail(l, p.id)
-        result = {
-          page: { ...page, text: v.text, category: v.folder, tags: v.tags.map((t) => t.label) },
-          sources: v.refs.map((r) => ({
-            doc: r.doc,
-            title: r.title,
-            locator: publicLocator(r.locator) || r.title,
-            sourceRev: r.sourceRev,
-            quote: r.quote,
-            stale: r.stale,
-            url: publicUrl(r.url),
-          })),
-          needsReview: !!p.review,
-        }
-      } else if (op === 'knowledge_neighbors') {
-        let ids: string[] = []
-        try {
-          ids = await this.engine.neighbors({ libraryId: l, pageId: p.id, limit: n }, signal)
-        } catch {
-          signal?.throwIfAborted()
-        }
-        if (!eligible(this.s, grant, p.id, p.revision)) fail('知识页已变化', 'STALE')
-        const results = this.neighbors(l, p.id, 100)
-          .filter((row) => eligible(this.s, grant, row.id, row.revision)?.kind === 'page')
-          .sort((a, b) => Number(ids.includes(b.id)) - Number(ids.includes(a.id)))
-          .slice(0, n)
-        result = { page, results, total: results.length }
-      } else if (op === 'knowledge_propose' && access === 'propose' && 'sessionId' in actor) {
-        const v = this.detail(l, p.id)
-        const refs = v.refs.filter((r) => !r.stale)
-        if (!refs.length || i.evidence?.some((id: string) => !refs.some((r) => r.doc === id)))
-          fail('需提供当前页面可核验的引用')
-        result = this.s.tx(() =>
-          this.draft(
-            {
-              libraryId: l,
-              pageId: p.id,
-              title: p.title,
-              baseVersion: i.baseVersion,
-              body: i.body,
-              refs,
-              links: v.links,
-            },
-            'DSH 会话',
-          ),
-        )
-      } else fail('调用未获授权', 'FORBIDDEN')
+      if (!fragment) fail('请重新检索当前授权范围内的原文后再阅读', 'READ_SCOPE')
+      result = fragment
     }
     signal?.throwIfAborted()
     if (JSON.stringify(scopes()) !== JSON.stringify(allowed)) fail('访问权限已变更', 'REVOKED')
@@ -1032,48 +896,29 @@ export class Catalog {
   export(l: string) {
     const s = this.s,
       lib = s.lib(l),
-      pages: Row[] = [],
-      edges: string[][] = [],
-      sources = new Map<string, Row>()
+      documents: Row[] = []
+    s.paths.require('library', l)
     let size = 0
     for (const row of s.db
       .prepare(
-        "SELECT id FROM kb_items WHERE libraryId=? AND kind='page' AND status='available' AND review=0",
+        "SELECT id,title,revision,location FROM kb_items WHERE libraryId=? AND kind='doc' AND status='available' AND review=0 AND NOT EXISTS(SELECT 1 FROM kb_code_files f WHERE f.libraryId=kb_items.libraryId AND f.id=kb_items.id) ORDER BY id",
       )
       .iterate(l)) {
-      const p = this.detail(l, String(row.id))
-      if (p.refs.some((r) => r.stale)) continue
-      const refs = p.refs
+      const id = String(row.id)
       const entry = {
-        id: p.id,
-        name: p.title,
-        text: p.text,
-        tags: p.tags.map((t) => t.label),
-        category: p.folder,
-        sources: [...new Set(refs.map((r) => r.doc))],
+        id,
+        name: row.title,
+        revision: row.revision,
+        location: publicLocator(row.location) || row.title,
+        text: s.version(l, id, String(row.revision)).text,
+        tags: s.marks(l, id).map((t) => t.label),
       }
       size += Buffer.byteLength(JSON.stringify(entry))
       if (size > 10 * 1024 * 1024) fail('快照大于 10 MiB，请改用实时连接')
-      pages.push(entry)
-      for (const r of refs)
-        sources.set(r.doc, {
-          id: r.doc,
-          title: r.title,
-          location: publicLocator(r.locator) || r.title,
-          desc: r.quote,
-          url: publicUrl(r.url),
-        })
-      for (const e of p.links) edges.push([p.id, e.target, e.type])
+      documents.push(entry)
     }
-    const visible = new Set(pages.map((p) => p.id))
-    const data = {
-      schemaVersion: 1,
-      library: { id: l, name: lib.name },
-      pages,
-      sources: [...sources.values()],
-      edges: edges.filter(([, target]) => visible.has(target)),
-    }
-    if (Buffer.byteLength(JSON.stringify(data)) > 10 * 1024 * 1024) fail('快照过大，请使用实时连接')
+    const data = { schemaVersion: 2, library: { id: l, name: lib.name }, documents }
+    if (Buffer.byteLength(JSON.stringify(data)) > 10 * 1024 * 1024) fail('快照大于 10 MiB，请改用实时连接')
     return data
   }
 }

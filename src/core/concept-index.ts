@@ -43,7 +43,7 @@ export function conceptProgress(s: Store, l: string, i: Row = {}) {
     LEFT JOIN kb_concept_progress p ON p.libraryId=d.libraryId AND p.doc=d.id AND p.rev=d.revision
     LEFT JOIN kb_concept_paused a ON a.libraryId=d.libraryId AND a.sourceId=d.sourceId
     LEFT JOIN kb_concept_failures f ON f.libraryId=d.libraryId AND f.doc=d.id AND f.rev=d.revision
-    WHERE d.libraryId=? AND d.kind='doc' AND d.status='available' AND d.review=0
+    WHERE d.libraryId=? AND d.kind='doc' AND d.status='available' AND d.review=0 AND NOT EXISTS (SELECT 1 FROM kb_code_files cf WHERE cf.libraryId=d.libraryId AND cf.id=d.id)
       AND (?='' OR d.sourceId=?) AND (?='' OR d.id=?)`
   const args = [l, source, source, doc, doc]
   const summary = s.one(

@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { scan } from './files.ts'
+import { revisionInspector } from './continuity.ts'
 import { compare, prepare, type Decision, type Diff, type Mapping, type Detail } from './collect.ts'
 import { SyncStore, type Row } from './store.ts'
 import { pullGit, pullWiki } from './remote.ts'
 import { upcoming, type Timing } from './time.ts'
 import { ensure, SyncFailure } from './process.ts'
-import type { Environment, RecordData, Source } from './types.ts'
+import { digest, type Environment, type RecordData, type Source } from './types.ts'
 import { clearStage, libraryRoot, storage } from './storage.ts'
 
 const storageColumns = [
@@ -301,6 +302,7 @@ export class Runner {
     const { libraryId: l, config } = source
     const { ingest } = this.env
     let stage: string | undefined
+    let uncommitted: Awaited<ReturnType<typeof prepare>> | undefined
     let details: Detail[] = [],
       skips: Detail[] = []
     let phase = '检查来源',
@@ -319,19 +321,31 @@ export class Runner {
         source,
         signal,
         credential,
-        hashes: new Map(
-          previous.filter((p) => p.status === 'available').map((p) => [p.key + '\0' + p.identity, p.hash]),
-        ),
+        hashes:
+          config.kind === 'git'
+            ? new Map(
+                previous
+                  .filter((p) => p.status === 'available')
+                  .map((p) => [p.key + '\0' + p.identity, p.hash]),
+              )
+            : undefined,
       }
       phase = '拉取'
-      if (config.kind === 'wiki') stage = paths.cachePath('staging', row.id)
+      if (config.kind !== 'local') stage = paths.cachePath('staging', row.id)
       const snapshot = await (config.kind === 'local'
-        ? scan(ctx)
+        ? scan(ctx, revisionInspector(this.env, source, previous))
         : config.kind === 'wiki'
           ? pullWiki({ ...ctx, runId: row.id })
-          : pullGit(ctx))
+          : pullGit({ ...ctx, runId: row.id }))
       phase = '核对'
-      const result = compare(source, previous, snapshot, row.decision ? JSON.parse(row.decision) : undefined)
+      const guard = this.env.continuityGuards?.bind(this.env, l)
+      const result = compare(
+        source,
+        previous,
+        snapshot,
+        row.decision ? JSON.parse(row.decision) : undefined,
+        guard,
+      )
       diff = result.diff
       details = result.details
       skips = snapshot.skippedItems || []
@@ -340,7 +354,17 @@ export class Runner {
       phase = '提取'
       checkLibrary()
       stage = paths.cachePath('staging', row.id)
-      const docs = await prepare(source, result.changes, diff, paths.libraryDir, stage, signal, details)
+      const docs = await prepare(
+        source,
+        result.changes,
+        diff,
+        paths.libraryDir,
+        stage,
+        signal,
+        details,
+        this.env.prepareVersion,
+      )
+      uncommitted = docs
       phase = '提交'
       signal.throwIfAborted()
       checkLibrary()
@@ -356,13 +380,42 @@ export class Runner {
         )
         const job = this.db.job(l, row.id)
         ensure(job.status === 'running' && job.lease === source.lease, '本次执行已失效')
+        // A tag, grant or manual revision can change while extraction awaits
+        // I/O. Recheck within the write transaction, before any item is ingested.
+        if (result.ids.length) {
+          const current = this.db.rows(
+            'SELECT id,key,revision,status,hash,identity FROM sync_docs WHERE sourceId=? AND id IN (SELECT value FROM json_each(?))',
+            source.id,
+            JSON.stringify(result.ids),
+          )
+          const latest = guard?.(result.ids)
+          ensure(
+            current.length === result.ids.length &&
+              current.every((doc) => {
+                const old = result.risks.get(doc.id)
+                return (
+                  old &&
+                  old.key === doc.key &&
+                  old.revision === doc.revision &&
+                  old.status === doc.status &&
+                  old.hash === doc.hash &&
+                  old.identity === doc.identity &&
+                  latest?.get(doc.id) === result.guards?.get(doc.id)
+                )
+              }),
+            '资料版本、标签、说明或授权已变化，请重新同步',
+          )
+        }
         if (config.kind === 'wiki') this.commitWikiVersions(source.id, snapshot.rows)
         const statement = this.db.db.prepare(upsert)
-        for (const { mapping, item, body } of docs) {
-          ingest(body ? { ...item, ...JSON.parse(readFileSync(body, 'utf8')), runId: row.id } : item)
+        for (const { mapping, item, body, inline, checksum } of docs) {
+          const encoded = body ? readFileSync(body, 'utf8') : inline
+          if (body) ensure(encoded && digest(encoded) === checksum, '同步期间暂存文件发生变化，请重试')
+          ingest(encoded ? { ...item, ...JSON.parse(encoded), runId: row.id } : item)
           statement.run(source.id, ...storageColumns.map((c) => mapping[c]))
         }
         this.db.run('UPDATE sync_sources SET cursor=? WHERE id=?', snapshot.cursor ?? null, source.id)
+        this.env.sourceCommitted?.(source, snapshot.cursor)
         const count = docs.length
         const msg = [
           count ? count + ' 份变更' : '无变更',
@@ -383,6 +436,7 @@ export class Runner {
         )
         this.db.bump(l)
       })
+      uncommitted = undefined
     } catch (err) {
       const job = this.db.one('SELECT status,attempt,retries FROM sync_runs WHERE id=?', row.id)
       if (job?.status !== 'running') return
@@ -415,6 +469,8 @@ export class Runner {
         this.db.bump(l)
       })
     } finally {
+      if (uncommitted)
+        for (const { item } of uncommitted) await item.preparedVersion?.discard().catch(() => {})
       if (stage) await clearStage(this.env, row.id, stage).catch(() => {})
     }
   }

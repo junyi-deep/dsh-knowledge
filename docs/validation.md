@@ -1,5 +1,58 @@
 # 验证记录
 
+## 0.8.0 · DSH 0.4 兼容与跨内核升级
+
+在 macOS arm64 使用 DSH Tauri 的打包内核和临时 Web profile。测试使用合成资料、隔离的 HOME 与本机模型响应服务。每次直接运行待测内核，启动前检查版本和 DSH 的兼容性判断。0.4 系列的实机目标为 `0.4.0-rc.1`，其他补丁版本只核对兼容范围。
+
+- [原生会话](../scripts/test-live-dsh.mjs)在 0.3.0-rc.4 和 0.4.0-rc.1 均验证工具调用、授权会话命中、未授权会话与子代理隔离、请求中撤权、停用再启用和重启。0.4 的插件开关位于已安装插件的详情页。
+- [跨内核升级](../scripts/test-live-storage.mjs)先在 0.3.0-rc.4 安装正式版 0.7.0，再用同一份配置和资料切到 0.4.0-rc.1 安装 0.8.0。检查 142 份资料、其中 19 份提取失败的记录、123 份可用资料的图谱，以及标签、来源、旧权限、备份与迁移。外置目录离线时不会在空挂载点另建库。重连、继承全局目录和两次重启后，CLI 与 MCP 仍可按范围读取。
+- [授权界面](../scripts/test-live-grants.mjs)与[检索设置](../scripts/test-live-retrieval.mjs)覆盖多库选择、来源搜索、标签授权、草稿、撤权、窄屏提示、参数保存和还原。检索「灰度 发布 回滚 预案」时，宽松返回 3 条，均衡过滤了只含「灰度」的设计文档，严格仅保留同时包含回滚预案的检查清单。
+- [独立 MCP](../scripts/test-live-mcp.mjs)在 0.4.0-rc.1 内核用正式包验证只读与管理连接、写入去重、来源和标签范围、按章节读取、CLI 引用、即时撤权与跨客户端隔离。
+- [版本边界](../scripts/test-dsh-compatibility.mjs)分别检查内核声明与工具依赖，接受约定的 0.3 和 0.4 范围，拒绝 0.4 早期 alpha 及 0.5 预发布。下载测试模拟低空间与正常空间，实际安装器保留磁盘保护。
+
+在装有 DSH Tauri 的 Mac 上，`DSH_TEST_CORE` 指向目标的 `core.asar`，`DSH_TEST_VERSION` 用来防止误测其他版本。跨内核升级还需指定 `DSH_TEST_LEGACY_CORE`。仅在隔离测试中使用这些变量。
+
+```sh
+export DSH_TEST_CORE=/path/to/0.4.0-rc.1/core.asar
+export DSH_TEST_VERSION=0.4.0-rc.1
+export DSH_TEST_LEGACY_CORE=/path/to/0.3.0-rc.4/core.asar
+node scripts/test-live-dsh.mjs ./dsh-knowledge-0.8.0.tgz
+node scripts/test-live-storage.mjs ./dsh-knowledge-0.8.0.tgz 0.7.0
+```
+
+## 0.8.0-dev.1 · 同一来源的文档与代码
+
+macOS ARM64，隔离 DSH Tauri 内核 0.3.0-rc.4。以下测试只使用合成仓库和临时 profile。每个脚本的打包测试可将本地插件 tgz 路径作为首个参数。
+
+- [端到端](../scripts/test-live-codegraph.mjs)实际安装 CodeGraph 1.6.0 和托管 XERJ，验证纯文档 2 份、纯源码 4 份、混合 1 份文档与 4 份源码。问题「订单取消后如何释放库存」在本地和开启神经索引时均命中说明文档及两个英文函数。另测调用者、登录令牌、删除、改名、换分支、不变文件复用、新出现源码的确认，以及 Git 与未提交文件的隔离。真实 MCP 进程验证旧权限、限定来源、续读与撤权。
+- [原生会话](../scripts/test-live-code-chat.mjs)使用真实 DSH 输入框和本地定序响应，中文问题返回授权 TypeScript 的相对路径与行号。此项验证工具执行和返回值，不评估线上模型自主调用的概率。
+- [界面](../scripts/test-live-code-ui.mjs)验证预览、确认、文档和源码筛选、按行及符号阅读、联合图谱、增量更新、390px 窄屏、组件下载入口、会话与 MCP 授权。
+- [索引边界](../scripts/test-code-boundary.mjs)记录本机 HTTP 测试服务收到的请求。允许的文档能写入，源码正文、文件路径和跨库代码问题未发给外部检索接口。[图谱测试](../scripts/test-code-graph.mjs)验证增量校验、旧索引恢复和未支持语言的降级。[安装测试](../scripts/test-codegraph-tool.mjs)验证取消、摘要异常、受管目录和本机检测。
+- 中文到英文依靠术语扩展、标识符拆词和可选本机语义排序。这里列的是具体样例，不代表任意项目的准确率。隔离测试曾因同盘临时数据触发 XERJ 写保护，释放测试占用后重试通过。插件仍保留磁盘写保护，低于门槛时本地全文检索可用。
+
+## 0.8.0-dev.0 · 原文、权限与检索
+
+在 macOS arm64 的 DSH Tauri 内核 0.3.0-rc.4 上使用临时 HOME、独立 profile 和合成资料验证。通过后使用同一归档在本机 Tauri 从 0.7.0 升级。在启用新版本前保留旧配置、插件和资料备份。升级后核对已启用的插件、其余插件的依赖声明、已装入口文件、SQLite 完整性、旧表数据和正文版本文件，均与预期一致。图谱可正常打开，原有可读和提取失败数量未变。
+
+| 范围 | 已验证结果 |
+| --- | --- |
+| 原生 DSH | [会话](../scripts/test-live-dsh.mjs)独立安装知识库，无需 Agent Bridge、Claude Code 或 XERJ。通过本机定序响应验证主会话工具、PDF 第 2 页引文、子会话隔离、在途撤权、停用与重启。 |
+| 真实模型 | [Claude Code 经 Bridge](../scripts/test-claude-auto.mjs)只用自然问题询问一份 8 页的合成 PDF，问题未指定工具名。观察到 1 次检索、4 次阅读，返回的片段覆盖第 1 至 7 页。回答包含第 1、2、6 页的全部 3 个随机标记，未返回未授权资料的干扰值。客户端有 6 次单次审批。撤权后知识库工具消失。这是一个真实样例，不能保证任意提问都触发工具。 |
+| 客户端 | [Bridge 定序回归](../scripts/test-live-bridge.mjs)另测按章节定位、继续向后读、无关问题跳过、越权拒绝和撤销。独立 [MCP 与 CLI](../scripts/test-live-mcp.mjs)验证两类连接、管理写入、连续阅读、跨连接拒绝与即时撤权。 |
+| 范围控制 | [会话选择](../scripts/test-live-grants.mjs)、[范围校验](../scripts/test-scope.mjs)和[阅读](../scripts/test-deep-read.mjs)覆盖来源和标签动态更新、旧单篇授权、跨会话和跨库拒绝、同一资料的页码、章节、上下文和顺序续读，以及撤权或换版导致旧命中失效。 |
+| 大量数据 | [实际 DSH 面板](../scripts/test-live-bulk.mjs)累计创建 59 个库、56 个源、54 份带标签的资料和 13 个连接。核对跨页全选、过滤后取消选择、整库含后续新建源、来源选择不含新源、滚动和翻页，覆盖 360 × 500 和 390 × 635 小窗口。另测快照预览、空间占用、日志、定时任务。 |
+| 标签与样式 | [标签建议](../scripts/test-tags.mjs)验证长文取样、按需采纳、改名与并发冲突、整批回滚和来源标签同步。[面板](../scripts/test-panel.mjs)覆盖取消、手动录入、搜索、窄屏、鼠标和键盘气泡。[单行控件](../scripts/test-live-inputs.mjs)检查 15 处控件的高度、边框与焦点。 |
+| 同步与图谱 | [性能对照](performance.md)包含三源同步、全文索引和 10 万条图谱关系的耗时，也列出首次构建与冷查询的额外开销。Word、PDF、macOS 文字识别、图片授权和原文图谱通过。 |
+| 下载网络 | [真实面板](../scripts/test-live-network.mjs)验证开关、键盘操作、跨库共享、HTTP 代理失败时停止下载、返回安装入口和窄屏。[本地 HTTPS 测试](../scripts/test-download-network.mjs)通过自签发证书测试直连、代理隧道、跨站重定向、校验开关和文件摘要。macOS 使用实机系统代理，Windows 和 Linux 使用[解析样例](../scripts/test-system-proxy.mjs)。 |
+| 可选 XERJ | [本机安装](../scripts/test-live-xerj-install.mjs)验证引导、取消、重试、启用、检索、停用和进程退出。[检索对照](xerj.md)中，32 个可答问题的关键词、语义和混合检索分别有 30、31 和 32 个在前五名命中正确原文及出处。增加具体对象与编号核对后，3 种模式对 4 个反例都返回空结果。 |
+| 升级 | [迁移测试](../scripts/test-upgrade.mjs)验证旧记录留存、旧任务停止、接口停用、原文检索和快照。[两次隔离升级](../scripts/test-live-storage.mjs)从 0.7.0 迁移 142 份合成资料，其中 123 份可读、19 份保留失败记录。目录迁移、磁盘离线后恢复、两次重启、旧权限、CLI 和 MCP 均通过。 |
+
+**安装器兼容性**　隔离环境中，DSH 自带的 pnpm 11.7.0 在第二次 `plugin add` 已写入新版文件后 240 秒未退出。更换 Node 后仍复现。[隔离脚本](../scripts/dsh-pnpm.mjs)检测到此版本时优先使用已安装的兼容版本，也可以用 `DSH_TEST_PNPM` 指定可执行文件。本机升级使用官方 DSH 插件管理器和 pnpm 12.6.0。未替换 DSH 自带工具，单独使用原版 11.7.0 仍可能遇到该问题。
+
+[多库选择](screens/grants-many-libraries.png) · [来源搜索](screens/grants-sources.png) · [小窗口](screens/grants-many-short.png) · [切换知识库](screens/grants-many-switcher.png) · [按标签授权](screens/grants-tags.png) · [标签建议](screens/tags-analyze.png) · [一键安装](screens/xerj-initial.png)
+
+以下记录按当时的版本保留，已下线能力以历史版本为准。
+
 ## 0.7.0 图片出处、长文与授权
 
 - [PDF 与图片](../scripts/test-media.mjs)使用合成 PDF 验证字体映射产生的空字符、缺字页、传真图形解码、预览和尺寸限制。[导入](../scripts/test-imports.mjs)覆盖保留原件、重复上传和本机识别。
@@ -14,7 +67,7 @@
 - [真实模型检索](../scripts/test-claude-auto.mjs)在独立的本机 DSH 配置中安装知识库和 dsh-agent-bridge，以 Claude Code 作为内核。测试临时生成一个随机验收编号，只授权包含该编号的一份原文。另一份同名项目的资料包含错误编号。测试直接问「AuroraPier 项目的验收编号是多少？」，检查本机匹配、模型实际检索、命中文档 ID 和最终编号。随后用一条算术题检查工具没有被调用，最后撤权。允许本轮合成资料的知识库工具通过正常审批，不变更权限策略。测试结论只覆盖本次模型、问题和配置。
 - [可重复的 Bridge 测试](../scripts/test-live-bridge.mjs)采用相同的真实宿主、Bridge 和 Claude Code，但由本机响应服务控制每步推理。验证三种模式、按需发现工具、未命中、越权、命中、保存本轮问答到待审核、追问、明确要求跳过及撤销。[预检测试](../scripts/test-retrieval.mjs)验证单份文档授权和会话持久化，检查仅本地可见的回看凭据不能用于外部读取。
 - [原文图谱](../scripts/test-concepts.mjs)覆盖中英文、原文引句、模型补充、同义关系、反向关系拒绝、版本变化、跨库隔离、冲突、恢复和两跳检索。[图谱面板](../scripts/test-live-relations.mjs)检查零主题时的图谱、交互、冲突对照、出处、增量、文档与来源视图和窄屏布局。
-- [主题维护](../scripts/test-topics.mjs)验证同句多来源、同文多主题、冲突、人工编辑保护、分段与失败重试。[DSH 发布](../scripts/test-live-publish.mjs)另用两个文件和独立只读 MCP 客户端验证跨资料合并及更新后清除旧引文。主题生成使用固定格式的合成模型结果，测试不衡量开放文本的主题判断质量。
+- 原 0.6.0 主题维护测试验证同句多来源、同文多主题、冲突、人工编辑保护、分段与失败重试。旧版 DSH 发布测试另用两个文件和独立只读 MCP 客户端验证跨资料合并及更新后清除旧引文。主题生成使用固定格式的合成模型结果，测试不衡量开放文本的主题判断质量。
 - [升级](../scripts/test-live-storage.mjs)用独立的 0.5.1 资料库升级，等候 123 份成功原文在本机补建图谱，并检查失败的 19 份资料、原有会话权限及 MCP 角色。
 
 ## 0.5.1 Windows Word、会话权限与工具反馈
@@ -32,7 +85,7 @@
 | 01、24、25 | [当前会话](../scripts/session-documents.mjs)检查未发送的问题、授权确认与取消、工具返回、页码定位、同源其他文件、按来源扩展和撤销 |
 | 01–03、05–09、22 | [资料页与检索](../scripts/test-live-owner.mjs)覆盖托管导入、重启、重复添加、编辑保护、12 万字以上 PDF 第 121 页、搜索返回、证据不足及服务中断。两库共用测试端点，故意混入另一索引的候选结果，核对标题、正文、引文和计数 |
 | 04、10–14 | [同步与恢复](../scripts/test-live-sync.mjs)涵盖 390 × 660 面板、跨页检索、失败与跳过、扫描件、身份歧义、增量失败与游标。macOS Vision 在本机执行。自动化捕获系统打开请求，对比原件路径并验证移走和替换后拒绝打开。另用合成文本实测 macOS 已接受后台打开请求 |
-| 15–21 | [整理与发布](../scripts/test-live-publish.mjs)通过另一个只读 MCP 进程核对发布前后可见性、重复同步、20 与 35 分钟的冲突、过期引文、两个窗口的版本冲突及历史恢复。额外验证手动来源、试跑、补处理与撤回 |
+| 15–21 | 旧版整理与发布测试通过另一个只读 MCP 进程核对发布前后可见性、重复同步、20 与 35 分钟的冲突、过期引文、两个窗口的版本冲突及历史恢复。额外验证手动来源、试跑、补处理与撤回 |
 | 23、26 | [会话隔离](../scripts/test-live-dsh.mjs)验证其他主会话与子会话无权，在检索响应前撤销访问并再次调用旧工具 |
 | 27–30 | [MCP 与 CLI](../scripts/test-live-mcp.mjs)验证两种角色和原文范围独立、跨库拒绝、管理新增与提议修改、进程存活及重新启动后的撤权。[实际客户端](../scripts/test-ipc.mjs)使用隔离的 Claude Code 和 Codex 配置验证工具调用 |
 | 31–33 | [升级与存储](../scripts/test-live-storage.mjs)从旧标签构建 0.3.0 和 0.4.0，核对既有权限、撤销记录、旧同步明细、历史和独立库离线恢复。磁盘断连通过移走临时目录模拟 |
@@ -77,26 +130,27 @@
 
 ## 复测
 
-先执行首页构建与常规测试。宿主测试需要已安装上述 macOS 版 DSH Tauri、其命令行依赖和 Playwright Chromium。升级回归还需要本地 Git 标签 `v0.3.0`、`v0.4.0`、`v0.5.0` 和 `v0.5.1`。目录检查不通过时脚本会拒绝运行。
+先执行首页构建与常规测试。宿主测试需要 macOS 版 DSH Tauri、其命令行依赖和 Playwright Chromium。升级回归还需要本地 Git 标签 `v0.7.0`。脚本为每次测试创建隔离的 HOME、DSH_HOME、工作区与测试资料。
 
 ```sh
 npm pack --ignore-scripts --pack-destination /tmp
-pkg=/tmp/dsh-knowledge-0.6.0.tgz
-node scripts/test-live-storage.mjs "$pkg" 0.5.1
+pkg="/tmp/dsh-knowledge-$(node -p 'require("./package.json").version').tgz"
+pnpm test:performance
+pnpm test:network  # 本地自签发证书测试需安装 openssl
+node scripts/test-live-network.mjs "$pkg"
+node scripts/test-live-storage.mjs "$pkg" 0.7.0
+node scripts/test-live-grants.mjs "$pkg"
+node scripts/test-live-bulk.mjs "$pkg"
+node scripts/test-live-vision.mjs "$pkg"
 node scripts/test-live-relations.mjs "$pkg"
 node scripts/test-live-bridge.mjs "$pkg" /path/to/dsh-agent-bridge.tgz
 node scripts/test-live-dsh.mjs "$pkg" --documents
 node scripts/test-live-owner.mjs "$pkg"
-node scripts/test-live-publish.mjs "$pkg"
 node scripts/test-live-mcp.mjs "$pkg"
-node scripts/test-live-storage.mjs "$pkg" 0.5.0
-node scripts/test-live-storage.mjs "$pkg" 0.4.0
-node scripts/test-live-storage.mjs "$pkg" 0.3.0
 node scripts/test-panel.mjs "$pkg"
 node scripts/test-live-sync.mjs "$pkg"
 node scripts/test-live-sync.mjs "$pkg" --details
 node scripts/test-live-dsh.mjs "$pkg"
-DSH_TEST_GENERATOR="$PWD/scripts/dsh-generator.mjs" node scripts/test-live-dsh.mjs "$pkg"
 node scripts/test-ipc.mjs --clients
 node scripts/test-live-inputs.mjs "$pkg"
 node scripts/test-word.mjs
@@ -106,7 +160,7 @@ node scripts/test-sync.mjs --scale --ui
 
 真实模型复测可单独执行 `node scripts/test-claude-auto.mjs "$pkg" /path/to/dsh-agent-bridge.tgz --live`。需要 macOS 本机 Claude Code 的模型环境已在 `~/.claude/settings.json` 配置。仅测试进程读取模型路由和认证配置，合成问题与命中的合成资料会发送给已配置的提供方，可能消耗额度。测试不会向真实知识库写入合成资料。
 
-`test-live-dsh` 默认使用本机定序响应。设置生成器的测试需要已登录 Codex CLI，会消耗模型额度，仅允许合成输入。XERJ 测试须先按[引擎说明](xerj.md)准备独立二进制和模型。CI 在 macOS 运行构建、类型检查、许可清单、离线 UI、本地核心测试和 Word 测试，在 Windows 独立构建并执行 Word 专项测试。
+`test-live-dsh` 默认使用本机定序响应。设置生成器的测试需要已登录 Codex CLI，会消耗模型额度，仅允许合成输入。本机安装验证可另行执行 `node scripts/test-live-xerj-install.mjs "$pkg"`，向临时目录下载约 125 MB。独立的检索对照须先按[引擎说明](xerj.md)准备二进制和模型。CI 在 macOS 运行构建、类型检查、许可清单、离线 UI、本地核心测试和 Word 测试，在 Windows 独立构建并执行 Word 专项测试。
 
 ## 公开安装复核
 

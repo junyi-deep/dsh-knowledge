@@ -1,13 +1,16 @@
 import { useState, useEffect, useId } from 'react'
-import { ChevronDown, Copy, Download, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Copy, Download, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Btn, Input, Modal, Textarea } from '../ui'
+import { RetrievalSettings } from './RetrievalSettings'
 import { Processing } from './Processing'
 import { Storage } from './Storage'
-import { ScopePicker, serialize, selected, scopeLabel, notifyGrants } from './Grant'
+import { DownloadNetwork, NetworkSettings } from './Network'
+import { CodeGraphSettings } from './CodeGraph'
+import { ScopePicker, serialize, selected, scopeLabel } from './Grant'
 import {
-  Choose,
   Save,
   NameDialog,
+  Paged,
   useData,
   usePages,
   Filter,
@@ -33,81 +36,99 @@ function Tabs({ names, tab, set }: { names: string[]; tab: string; set: (v: stri
 function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?: string }) {
   const [id, set] = useState(sessionId || ''),
     [q, query] = useState('')
-  const { items, pager, loading } = usePages(call, 'session.list', { query: q, limit: 20 }, epoch)
+  const {
+    items,
+    pager,
+    page,
+    loading,
+    error: listError,
+  } = usePages(call, 'session.list', { query: q, limit: 20 }, epoch)
   const { value, error } = useData(call, id ? 'grant.get' : '', { sessionId: id }, epoch)
-  const [access, change] = useState('')
-  const [raw, setRaw] = useState(selected(undefined))
+  const [busy, setBusy] = useState(false)
+  const [edit, setEdit] = useState<{
+    session: string
+    version: number
+    choice: ReturnType<typeof selected>
+  }>()
+  const raw = edit?.session === id && edit.version === value?.version ? edit.choice : selected(value)
   useEffect(() => {
     if (sessionId) set(sessionId)
   }, [sessionId])
-  useEffect(() => {
-    change('')
-    setRaw(selected(value))
-  }, [id, value])
+  async function save(revoke = false) {
+    setBusy(true)
+    try {
+      await call('grant.set', {
+        sessionId: id,
+        raw: revoke ? null : serialize(raw),
+        expectedRevision: value.version,
+      })
+      setEdit(undefined)
+      refresh()
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <>
-      <p className="k-hint">
-        为主会话单独设置「{lib.name}」的知识主题权限和原文范围。子会话不会继承，撤销后已进入对话的内容仍保留。
-      </p>
+      <p className="k-hint">选择可读取「{lib.name}」的主会话。撤销后，已发送的内容仍会保留在会话中。</p>
+      <Filter query={q} set={query} hint="搜索 DSH 会话" />
       {id && (
         <div className="k-setting">
           <div>
             <strong>{items.find((i) => i.id === id)?.name || '已选会话'}</strong>
-            <p className="k-hint">{id}</p>
+            <span className="k-hint"> · {id.slice(-8)}</span>
           </div>
-          {error && <span role="alert">{error}</span>}
-          {value && (
+          {error ? (
+            <span role="alert">{error}</span>
+          ) : !value ? (
+            <span role="status">正在读取权限…</span>
+          ) : (
             <div className="k-session-access">
-              <label>
-                已发布知识主题（{value.inventory?.pages ?? lib.pages} 篇可读）
-                <select
-                  data-tip="设置此会话的知识主题权限"
-                  aria-label="会话权限"
-                  value={access || value.access}
-                  onChange={(e) => change(e.target.value)}
-                >
-                  <option value="off">未授权</option>
-                  <option value="read">只读</option>
-                  <option value="propose">读取并提议修改</option>
-                </select>
-              </label>
-              {!(raw.documents.length + raw.sources.length) && (
-                <p className="k-hint">
-                  {value.inventory?.docs ? '本库有 ' + value.inventory.docs + ' 份可用原文。' : ''}
-                  {value.inventory && !value.inventory.pages && (access || value.access) !== 'off'
-                    ? '当前没有可读知识主题。请选择资料或知识源，让会话直接检索原文。'
-                    : '知识主题权限不包含同步的原文。需要问文档时，请在下方单独选择。'}
-                </p>
+              {value.raw && ['priority', 'manual'].includes(value.mode) && (
+                <div className="k-inline">
+                  <span className="k-hint">
+                    此会话沿用旧设置，{value.mode === 'manual' ? '仅按需检索' : '优先检索资料'}。
+                  </span>
+                  <Save
+                    className=""
+                    tip="恢复此会话的智能检索"
+                    run={async () => {
+                      await call('grant.mode', { sessionId: id, mode: 'smart' })
+                      refresh()
+                    }}
+                  >
+                    恢复智能检索
+                  </Save>
+                </div>
               )}
-              <ScopePicker value={raw} call={call} onChange={setRaw} />
+              <ScopePicker
+                value={raw}
+                call={call}
+                busy={busy}
+                onChange={(choice) => !busy && setEdit({ session: id, version: value.version, choice })}
+              />
+              <p className="k-hint">
+                {raw.includeCode
+                  ? '已纳入的源码片段可能发送给会话模型。'
+                  : '当前仅授权文档，勾选后保存即可读取源码。'}
+              </p>
               <div className="k-inline">
                 <Save
                   tip="保存会话权限"
                   run={async () => {
-                    await call('grant.set', {
-                      sessionId: id,
-                      access: access || value.access,
-                      raw: serialize(raw),
-                      expectedRevision: value.version,
-                    })
-                    notifyGrants()
-                    refresh()
+                    if (busy) return
+                    if (!serialize(raw)) throw Error('请选择知识库、知识源或标签')
+                    await save()
                   }}
                 >
                   保存权限
                 </Save>
-                {(value.access !== 'off' || value.raw) && (
+                {value.raw && (
                   <Save
                     className=""
                     tip="撤销当前会话对本库的全部权限"
                     run={async () => {
-                      await call('grant.set', {
-                        sessionId: id,
-                        access: 'off',
-                        expectedRevision: value.version,
-                      })
-                      notifyGrants()
-                      refresh()
+                      if (!busy) await save(true)
                     }}
                   >
                     撤销全部
@@ -118,38 +139,36 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
           )}
         </div>
       )}
-      <Filter query={q} set={query} hint="搜索 DSH 会话" />
-      <div>
+      <div className="k-settings-list scroll" key={page}>
         {items.map((i) => (
           <Btn
             key={i.id}
             className="nav"
             tip={'设置「' + i.name + '」的知识库权限'}
             aria-pressed={i.id === id}
-            onClick={() => set(i.id)}
+            disabled={busy}
+            onClick={() => {
+              setEdit(undefined)
+              set(i.id)
+            }}
           >
             <span className="k-truncate">{i.name}</span>
             <small>{i.id.slice(-8)}</small>
           </Btn>
         ))}
-        {!loading && !items.length && <p className="k-hint">未找到会话，请先在 DSH 新建会话。</p>}
+        {!listError && !loading && !items.length && (
+          <p className="k-hint">{q ? '没有匹配的会话。' : '未找到会话，请先在 DSH 新建会话。'}</p>
+        )}
       </div>
       {pager}
     </>
   )
 }
 const permissions = {
-  read: {
-    label: '只读',
-    hint: '可搜索、读取本库已发布的知识主题，查看直接关联的页面。',
-  },
-  manage: {
-    label: '管理知识',
-    hint: '含只读权限，可直接发布新知识主题，设置标签、分类和来源。已有页只能提交修改草稿，需审核后发布。不能删除知识或修改权限。',
-  },
+  read: { label: '只读', hint: '可检索和连续阅读授权范围内的资料。' },
+  manage: { label: '管理知识', hint: '可读取和新增资料。不能修改、删除已有资料或管理权限。' },
 }
 type Permission = keyof typeof permissions
-
 function CreateConnection({
   call,
   library,
@@ -162,15 +181,17 @@ function CreateConnection({
   save: (name: string, access: Permission, raw: Row) => Promise<void>
 }) {
   const group = useId()
+  const [access, setAccess] = useState<Permission>('read')
   const [raw, setRaw] = useState(selected(undefined))
   const [name, setName] = useState('')
-  const [access, setAccess] = useState<Permission>('read')
   const [pending, setPending] = useState(false)
-  const label = access === 'manage' ? '创建管理连接' : '创建'
+  const manage = access === 'manage'
   return (
     <Modal
       title="新建连接"
-      description={'授权外部 Agent 访问「' + library + '」。连接长期有效，可随时撤销。'}
+      description={
+        '授权外部 Agent 访问「' + library + '」内所选资料。片段可能发送给外部模型。连接长期有效，可随时撤销。'
+      }
       close={() => !pending && close()}
     >
       <Input
@@ -187,41 +208,41 @@ function CreateConnection({
         {(['read', 'manage'] as const).map((key) => (
           <label key={key}>
             <input
-              type="radio"
               name={group}
+              type="radio"
               value={key}
               checked={access === key}
               aria-label={permissions[key].label}
-              aria-describedby={group + key}
+              aria-describedby={group + 'hint'}
               onChange={() => setAccess(key)}
             />
-            <span>
-              {permissions[key].label}
-              <span className="k-hint" id={group + key}>
-                {permissions[key].hint}
-              </span>
-            </span>
+            {permissions[key].label}
           </label>
         ))}
+        <p id={group + 'hint'} className="k-hint">
+          {permissions[access].hint}
+        </p>
       </fieldset>
-      <ScopePicker value={raw} onChange={setRaw} call={call} />
+      <ScopePicker value={raw} onChange={setRaw} call={call} busy={pending} manage={manage} />
       <footer>
         <Btn tip="放弃并关闭" disabled={pending} onClick={close}>
           取消
         </Btn>
         <Save
-          tip={label}
+          tip="创建"
           run={async () => {
             if (!name.trim()) throw new Error('请输入连接名称')
+            const scope = serialize(manage ? { ...raw, sources: [] } : raw)
+            if (!scope) throw Error(manage ? '请选择整个知识库或标签' : '请选择整个知识库、知识源或标签')
             setPending(true)
             try {
-              await save(name.trim(), access, serialize(raw))
+              await save(name.trim(), access, scope)
             } finally {
               setPending(false)
             }
           }}
         >
-          {label}
+          创建
         </Save>
       </footer>
     </Modal>
@@ -233,13 +254,12 @@ function ClientConfig({
   row,
   bin,
   file,
-  access,
   notify,
-}: { bin: string; file: string; access: Permission; call: Call; row: Row } & Pick<Shared, 'notify'>) {
+}: { bin: string; file: string; call: Call; row: Row } & Pick<Shared, 'notify'>) {
   const [target, setTarget] = useState('Claude Code')
-  const manage = access === 'manage'
-  const server = (manage ? 'knowledge_manage_' : 'knowledge_') + row.id.replaceAll('-', '').slice(0, 12)
+  const server = 'knowledge_' + row.id.replaceAll('-', '').slice(0, 12)
   const [status, report] = useState('')
+  const permission = row.access === 'manage' ? permissions.manage : permissions.read
   const windows = /^(?:[a-z]:[\\/]|\\\\)/i.test(bin)
   const shell = (value: string) => "'" + value.replaceAll("'", windows ? "''" : "'\\''") + "'"
   const args = [bin, 'mcp', '--connection', file]
@@ -251,23 +271,14 @@ function ClientConfig({
         ? '[mcp_servers.' + server + ']\ncommand = "node"\nargs = ' + toml
         : 'node ' + shell(bin) + ' search ' + shell('关键词') + ' --connection ' + shell(file)
   const copy =
-    target === 'CLI'
-      ? '复制 CLI 命令'
-      : manage
-        ? '复制 ' + target + ' 管理配置'
-        : target === 'Claude Code'
-          ? '复制 MCP 配置'
-          : '复制 Codex 配置'
+    target === 'CLI' ? '复制 CLI 命令' : target === 'Claude Code' ? '复制 MCP 配置' : '复制 Codex 配置'
   return (
     <section className="k-connection-code">
-      <p>
-        <strong>{permissions[access].label}</strong>
-        {' · '}
-        {target === 'CLI'
-          ? '此命令仅查询。' + (manage ? '此连接文件仍可通过 MCP 发布新页，请勿共享。' : '')
-          : permissions[access].hint}
+      <p className="k-connection-scope scroll">
+        <strong>{permission.label}</strong> · {scopeLabel(row)} ·{' '}
+        {row.raw?.includeCode ? '含已纳入的源码' : '不含源码，需新建连接以授权源码'}
       </p>
-      <p className="k-hint">原文 · {scopeLabel(row)}</p>
+      {row.access === 'manage' && <p className="k-hint">{permission.hint}请保管好连接文件。</p>}
       <div className="k-inline">
         <Save
           className=""
@@ -315,13 +326,11 @@ function ClientConfig({
         tip={copy}
         run={async () => {
           await navigator.clipboard.writeText(code)
-          notify(
-            target === 'CLI' ? 'CLI 命令已复制' : target + ' ' + permissions[access].label + '配置已复制',
-          )
+          notify(target === 'CLI' ? 'CLI 命令已复制' : target + ' ' + permission.label + '配置已复制')
         }}
       >
         <Copy />
-        {target === 'CLI' ? '复制命令' : manage ? '复制管理配置' : '复制配置'}
+        {target === 'CLI' ? '复制命令' : '复制配置'}
       </Save>
     </section>
   )
@@ -334,17 +343,14 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
     [active, select] = useState('')
   return (
     <>
-      <p className="k-hint">
-        MCP 默认只读，选择「管理知识」可在本库直接发布新页。CLI 查询和离线快照均为只读。实时连接需要 DSH
-        保持运行。连接文件含访问凭据，请仅保留在本机。
-      </p>
+      <p className="k-hint">连接需要 DSH 保持运行。连接文件含访问凭据，请仅保留在本机。</p>
       <div className="k-inline">
         <Btn className="primary" tip="新建连接，默认只读，可选管理知识" onClick={() => show(true)}>
           <Plus /> 新建连接
         </Btn>
         <Save
           className=""
-          tip="下载已发布内容的独立副本，撤权后仍可使用"
+          tip="下载原文的独立副本，撤权后仍可使用"
           run={async () => preview(await call('snapshot'))}
         >
           <Download /> 导出离线快照
@@ -355,17 +361,15 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
         <Modal
           title="导出离线快照"
           close={() => preview(undefined)}
-          description="导出的是明文副本，不含原件。撤销权限后仍能读取，无法远程收回。"
+          description="导出本库全部可用资料的明文全文，不受会话和连接范围限制。副本不含原始文件，撤销权限后仍能读取。"
         >
           <p>
-            「{lib.name}」 · {snapshot.pages.length} 个已发布页 · {snapshot.sources.length} 条引文
+            「{lib.name}」 · {snapshot.documents.length} 份资料
           </p>
-          <div className="k-choices scroll">
-            {snapshot.pages.map((p: Row) => (
-              <div key={p.id}>{p.name}</div>
-            ))}
-          </div>
-          <p className="k-hint">请核对正文和引文中是否包含隐私、敏感路径或链接。</p>
+          <Paged className="k-choices" items={snapshot.documents} size={25}>
+            {(p: Row) => <div key={p.id}>{p.name}</div>}
+          </Paged>
+          <p className="k-hint">请核对原文中是否包含隐私、敏感路径或链接。</p>
           <footer>
             <Btn tip="放弃并关闭" onClick={() => preview(undefined)}>
               取消
@@ -387,54 +391,50 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
           </footer>
         </Modal>
       )}
-      {value?.items.map((r: Row) => {
-        const access = r.access === 'manage' ? 'manage' : 'read'
-        const expired = r.status === 'expired'
-        return (
-          <div className="k-connection" key={r.id}>
-            <div className="k-inline">
-              {expired ? (
-                <div className="k-connection-expired">
-                  <span className="k-truncate">{r.name}</span>
-                  <small>已失效 · 如需继续使用，请新建连接</small>
-                </div>
-              ) : (
-                <Btn
-                  className="nav"
-                  tip={'查看 ' + r.name + ' 的接入配置'}
-                  aria-pressed={active === r.id}
-                  aria-description={permissions[access].label + '，长期有效'}
-                  onClick={() => select(r.id)}
+      <Paged key={value?.items[0]?.id} items={value?.items || []} size={10}>
+        {(r: Row) => {
+          const unscoped = r.status === 'unscoped' || r.access === 'off'
+          const expired = r.status === 'expired' || unscoped
+          const permission = r.access === 'manage' ? permissions.manage : permissions.read
+          return (
+            <div className="k-connection" key={r.id}>
+              <div className="k-inline">
+                {expired ? (
+                  <div className="k-connection-expired">
+                    <span className="k-truncate">{r.name}</span>
+                    <small>{unscoped ? '未选择资料' : '已失效'} · 如需继续使用，请新建连接</small>
+                  </div>
+                ) : (
+                  <Btn
+                    className="nav"
+                    tip={'查看 ' + r.name + ' 的接入配置'}
+                    aria-pressed={active === r.id}
+                    aria-description={permission.label + '，长期有效'}
+                    onClick={() => select(r.id)}
+                  >
+                    <span className="k-truncate">{r.name}</span>
+                    <strong>{permission.label}</strong>
+                    <small>长期有效</small>
+                  </Btn>
+                )}
+                <Save
+                  className=""
+                  tip={expired ? '移除此失效连接记录' : '立即撤销此连接'}
+                  run={async () => {
+                    await call('connection.revoke', { id: r.id })
+                    refresh()
+                  }}
                 >
-                  <span className="k-truncate">{r.name}</span>
-                  <strong data-access={access}>{permissions[access].label}</strong>
-                  <small>长期有效</small>
-                </Btn>
+                  {expired ? '移除记录' : '撤销'}
+                </Save>
+              </div>
+              {!expired && active === r.id && (
+                <ClientConfig call={call} row={r} bin={value.bin} file={r.file} notify={notify} />
               )}
-              <Save
-                className=""
-                tip={expired ? '移除此失效连接记录' : '立即撤销此连接'}
-                run={async () => {
-                  await call('connection.revoke', { id: r.id })
-                  refresh()
-                }}
-              >
-                {expired ? '移除记录' : '撤销'}
-              </Save>
             </div>
-            {!expired && active === r.id && (
-              <ClientConfig
-                call={call}
-                row={r}
-                bin={value.bin}
-                file={r.file}
-                access={access}
-                notify={notify}
-              />
-            )}
-          </div>
-        )
-      })}
+          )
+        }}
+      </Paged>
       {create && (
         <CreateConnection
           call={call}
@@ -451,19 +451,57 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
     </>
   )
 }
-function Engine({ call, epoch, refresh, notify }: Shared) {
+function Engine({ call, epoch, refresh, notify, network }: Shared & { network: () => void }) {
   const { value, error } = useData(call, 'index.status', {}, epoch)
   const [cfg, set] = useState<Row>({})
+  const [local, update] = useState<Row>()
+  const [problem, warn] = useState('')
+  const [reload, poll] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    const check = async () => {
+      try {
+        const status = await call('index.local', {}, controller.signal)
+        if (controller.signal.aborted) return
+        update(status)
+        warn('')
+        if (status.phase) timer = setTimeout(check, 850)
+      } catch (e: any) {
+        if (!controller.signal.aborted) warn(e.message)
+      }
+    }
+    void check()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [call, epoch, reload])
   const config = { ...value, ...cfg }
+  const managed = cfg.managed ?? (value?.managed || (!value?.enabled && !value?.credentialRef))
+  const change = (managed: boolean) =>
+    set({
+      managed,
+      includeRaw: false,
+      enabled: false,
+      url: value?.managed ? 'http://127.0.0.1:9200' : value?.url,
+      credentialRef: value?.managed ? '' : value?.credentialRef,
+    })
+  const install = async (cancel: boolean) => {
+    update(await call(cancel ? 'index.cancel' : 'index.install', { confirmed: !cancel }))
+    poll((n) => n + 1)
+  }
   const save = async (op: string) => {
+    if (op === 'index.config' && config.enabled && !config.includeRaw)
+      throw Error('请先同意将本库原文用于索引')
     const r = await call(
       op,
       op === 'index.config'
         ? {
-            url: config.url,
+            managed,
             enabled: !!config.enabled,
             includeRaw: !!config.includeRaw,
-            credentialRef: config.credentialRef,
+            ...(!managed ? { url: config.url, credentialRef: config.credentialRef } : {}),
           }
         : {},
     )
@@ -473,66 +511,159 @@ function Engine({ call, epoch, refresh, notify }: Shared) {
   }
   return (
     <>
-      <h3>语义检索与图谱索引</h3>
-      <p className="k-hint">
-        默认本地关键词检索。启用后向指定 XERJ
-        实例写入已发布知识主题、分块和关联，原始资料需另行开启。停用后需在服务端清理已有副本。
-      </p>
+      <h3>原文语义检索</h3>
+      <p className="k-hint">不启用 XERJ 也能全文检索和查看图谱。启用后仅为当前库建立语义索引。</p>
       {error && <span role="alert">{error}</span>}
       {value && (
         <>
           <p>
-            {value.ready ? 'XERJ · ' + value.backend : '本地检索'} · 已索引 {value.indexed} · 排队{' '}
-            {value.pending} {value.rebuilding ? ' · 重建中' : ''}
+            {value.ready ? 'XERJ · ' + value.backend : '本地关键词检索'} · 已索引 {value.indexed} · 排队{' '}
+            {value.pending}
+            {value.rebuilding ? ' · 重建中' : ''}
           </p>
           {value.error && <p className="k-danger">{value.error}</p>}
-          <label>
-            XERJ 地址
-            <Input value={config.url} onChange={(e) => set({ ...cfg, url: e.target.value })} />
-          </label>
-          <label>
-            DSH 凭据名称
-            <Input
-              value={config.credentialRef}
-              placeholder="XERJ_API_KEY"
-              onChange={(e) => set({ ...cfg, credentialRef: e.target.value })}
-            />
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={!!config.enabled}
-              onChange={(e) => set({ ...cfg, enabled: e.target.checked })}
-            />{' '}
-            启用 XERJ
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={!!config.includeRaw}
-              onChange={(e) => set({ ...cfg, includeRaw: e.target.checked })}
-            />{' '}
-            同时索引原始资料
-          </label>
           <div className="k-inline">
-            <Save tip="保存并连接索引服务" run={() => save('index.config')}>
-              保存
-            </Save>
-            {value.enabled && (
-              <>
-                <Save className="" tip="重试未完成的索引任务" run={() => save('index.sync')}>
-                  <RefreshCw />
-                  同步
-                </Save>
-                <Save className="" tip="新建索引，成功后切换" run={() => save('index.rebuild')}>
-                  重建索引
-                </Save>
-              </>
-            )}
-            <Btn className="icon" tip="刷新索引状态" onClick={refresh}>
-              <RefreshCw />
+            <Btn
+              tip="使用插件管理的本机 XERJ"
+              aria-pressed={managed}
+              onClick={() => !managed && change(true)}
+            >
+              本机安装
+            </Btn>
+            <Btn
+              tip="连接已有的本机或远程服务"
+              aria-pressed={!managed}
+              onClick={() => managed && change(false)}
+            >
+              已有服务
             </Btn>
           </div>
+          {managed ? (
+            <div className="k-setting">
+              {problem && (
+                <p className="k-danger" role="alert">
+                  {problem}
+                </p>
+              )}
+              {!local && !problem ? (
+                <span role="status">正在检查本机组件…</span>
+              ) : (
+                local && (
+                  <>
+                    {local.external && !local.installed && (
+                      <p className="k-hint">
+                        检测到系统中的 XERJ，可以切换至「已有服务」。本机安装会使用独立副本。
+                      </p>
+                    )}
+                    {local.phase ? (
+                      <div className="k-inline">
+                        <span role="status">
+                          {local.phase} · {(local.bytes / 1048576).toFixed(1)} MiB
+                        </span>
+                        <Save className="" tip="取消本次安装" run={() => install(true)}>
+                          取消安装
+                        </Save>
+                      </div>
+                    ) : !local.supported ? (
+                      <p>当前系统缺少支持的安装包或 tar 解压工具，请连接已有服务。</p>
+                    ) : (
+                      <>
+                        <strong>
+                          {local.installed ? '已安装' : '尚未安装'} · XERJ {local.version}
+                        </strong>
+                        {!local.installed && (
+                          <p className="k-hint">
+                            从 GitHub 和 Hugging Face 下载引擎与 MiniLM 模型，约 125
+                            MB。校验后安装到本机，不上传资料。安装后可在下方启用。
+                          </p>
+                        )}
+                        <p className="k-hint" style={{ overflowWrap: 'anywhere' }}>
+                          {local.folder}
+                        </p>
+                        {(!local.installed || (!local.running && value.error)) && (
+                          <div className="k-inline k-download-actions">
+                            <DownloadNetwork settings={local.network} open={network} />
+                            <Save tip="下载并校验 XERJ 与本机模型" run={() => install(false)}>
+                              <Download />
+                              {local.installed ? '重新安装' : '一键安装'}
+                            </Save>
+                          </div>
+                        )}
+                      </>
+                    )}
+                    {local.error && (
+                      <p role="alert" className="k-danger">
+                        {local.error}
+                      </p>
+                    )}
+                  </>
+                )
+              )}
+            </div>
+          ) : (
+            <>
+              <label>
+                XERJ 地址
+                <Input
+                  value={config.url || ''}
+                  onChange={(e) => set({ ...cfg, url: e.target.value, includeRaw: false })}
+                />
+              </label>
+              <label>
+                DSH 凭据名称
+                <Input
+                  value={config.credentialRef || ''}
+                  placeholder="XERJ_API_KEY"
+                  onChange={(e) => set({ ...cfg, credentialRef: e.target.value })}
+                />
+              </label>
+            </>
+          )}
+          {(!managed || local?.installed || value.enabled) && (
+            <>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={!!config.enabled}
+                  onChange={(e) => set({ ...cfg, enabled: e.target.checked })}
+                />{' '}
+                启用 XERJ
+              </label>
+              {config.enabled && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={!!config.includeRaw}
+                    onChange={(e) => set({ ...cfg, includeRaw: e.target.checked })}
+                  />{' '}
+                  {managed ? '允许在本机为本库原文建立索引' : '允许向指定 XERJ 发送原文用于索引'}
+                </label>
+              )}
+              <p className="k-hint">
+                {managed ? '服务仅监听本机，首次检索或建索引时启动。' : '启用后将发送本库原文和查询词。'}
+                停用或切换服务不会删除已有索引副本。
+              </p>
+              <div className="k-inline">
+                <Save tip="保存并连接索引服务" run={() => save('index.config')}>
+                  保存
+                </Save>
+                {value.enabled && value.managed === managed && (
+                  <>
+                    <Save className="" tip="重试未完成的索引任务" run={() => save('index.sync')}>
+                      <RefreshCw />
+                      同步
+                    </Save>
+                    <Save className="" tip="新建索引，成功后切换" run={() => save('index.rebuild')}>
+                      重建索引
+                    </Save>
+                  </>
+                )}
+                <Btn className="icon" tip="刷新索引状态" onClick={refresh}>
+                  <RefreshCw />
+                </Btn>
+              </div>
+            </>
+          )}
         </>
       )}
     </>
@@ -556,7 +687,7 @@ function Backups({ call, epoch, refresh }: Shared) {
   return (
     <>
       <p className="k-hint">
-        备份包含当前 DSH 配置下所有库的数据库、知识主题和提取文本。原始文件、凭据和外部索引请单独备份。
+        备份包含当前 DSH 配置下所有库的数据库和提取文本。原始文件、凭据和外部索引请单独备份。
       </p>
       <p className="k-hint">{value?.folder || error}</p>
       <Save
@@ -583,16 +714,18 @@ function Backups({ call, epoch, refresh }: Shared) {
           </Save>
         </>
       )}
-      {value?.items.map((r: Row) => (
-        <div className="k-setting" key={r.id}>
-          <div>
-            {new Date(r.ts).toLocaleString()} · {r.count} 个文件<p className="k-hint">{r.id}</p>
+      <Paged key={value?.items[0]?.id} items={value?.items || []} size={10}>
+        {(r: Row) => (
+          <div className="k-setting" key={r.id}>
+            <div>
+              {new Date(r.ts).toLocaleString()} · {r.count} 个文件<p className="k-hint">{r.id}</p>
+            </div>
+            <Btn tip="准备恢复所有库" disabled={value.pending} onClick={() => set(r.id)}>
+              恢复
+            </Btn>
           </div>
-          <Btn tip="准备恢复所有库" disabled={value.pending} onClick={() => set(r.id)}>
-            恢复
-          </Btn>
-        </div>
-      ))}
+        )}
+      </Paged>
       {restore && (
         <Modal
           title="恢复全部知识库？"
@@ -616,43 +749,57 @@ function Backups({ call, epoch, refresh }: Shared) {
 }
 function Log({ call, epoch }: Shared) {
   const [stack, set] = useState<number[]>([])
-  const { value, error } = useData(call, 'audit.list', { before: stack.at(-1), limit: 50 }, epoch)
+  const size = 30
+  const { value, error } = useData(call, 'audit.list', { before: stack.at(-1), limit: size + 1 }, epoch)
+  const items = value?.items.slice(0, size) || []
+  const next = value?.items.length > size
   return (
     <>
       {error && <span>{error}</span>}
-      {value?.items.map((r: Row) => (
-        <div className="k-inline" key={r.id}>
-          <span className="k-hint">{date(r.ts)}</span>
-          {r.event}
-          <span className="k-hint k-truncate">{r.subject}</span>
-        </div>
-      ))}
-      <div className="k-inline">
-        <Btn tip="返回较新的记录" disabled={!stack.length} onClick={() => set(stack.slice(0, -1))}>
-          上一页
-        </Btn>
-        <Btn
-          tip="查询更早的记录"
-          disabled={value?.items.length !== 50}
-          onClick={() => set([...stack, value.items.at(-1).id])}
-        >
-          下一页
-        </Btn>
+      <div className="k-settings-list scroll" key={stack.length}>
+        {items.map((r: Row) => (
+          <div className="k-inline" key={r.id}>
+            <span className="k-hint">{date(r.ts)}</span>
+            {r.event}
+            <span className="k-hint k-truncate">{r.subject}</span>
+          </div>
+        ))}
       </div>
+      {(stack.length > 0 || next) && (
+        <div className="k-pager">
+          <Btn tip="返回较新的记录" disabled={!stack.length} onClick={() => set(stack.slice(0, -1))}>
+            上一页
+          </Btn>
+          <Btn tip="查询更早的记录" disabled={!next} onClick={() => set([...stack, items.at(-1).id])}>
+            下一页
+          </Btn>
+        </div>
+      )}
     </>
   )
 }
 export function Settings(
-  props: Shared & Pick<PanelProps, 'pickDirectory'> & { removed: () => void; storageCall: Call },
+  props: Shared &
+    Pick<PanelProps, 'pickDirectory'> & { removed: () => void; storageCall: Call; initialTab?: string },
 ) {
   const { lib, call, notify, refresh, removed } = props
-  const [tab, set] = useState('常规'),
+  const [tab, set] = useState(props.initialTab || '常规'),
     [config, edit] = useState(lib),
     [del, show] = useState(false)
   return (
     <div className="k-settings scroll">
       <Tabs
-        names={['常规', '手动资料与图片', '存储管理', 'XERJ', '备份与恢复', '操作记录']}
+        names={[
+          '常规',
+          '检索设置',
+          '手动资料与图片',
+          '存储管理',
+          'XERJ',
+          'CodeGraph',
+          '网络',
+          '备份与恢复',
+          '操作记录',
+        ]}
         tab={tab}
         set={set}
       />
@@ -667,7 +814,7 @@ export function Settings(
             />
           </label>
           <label>
-            整理规则
+            问答要求
             <Textarea
               rows={5}
               placeholder="例如，保留术语原文，注明冲突信息的来源和日期。"
@@ -691,10 +838,10 @@ export function Settings(
               checked={!!config.model}
               onChange={(e) => edit({ ...config, model: e.target.checked })}
             />{' '}
-            使用 DSH 默认模型整理与问答
+            使用 DSH 默认模型回答库内提问
           </label>
           <p className="k-hint">
-            开启后，提问时会把问题、整理规则和命中的资料发送至当前 DSH 模型提供商。关闭时仅在本地提取片段。
+            开启后，提问时会把问题、问答要求和命中的资料发送至当前 DSH 模型提供商。关闭时仅在本地提取片段。
           </p>
           <div className="k-inline">
             <Save
@@ -732,6 +879,8 @@ export function Settings(
             />
           )}
         </>
+      ) : tab === '检索设置' ? (
+        <RetrievalSettings {...props} />
       ) : tab === '手动资料与图片' ? (
         <Processing call={call} sourceId="manual" refresh={refresh} />
       ) : tab === '存储管理' ? (
@@ -744,7 +893,11 @@ export function Settings(
           notify={notify}
         />
       ) : tab === 'XERJ' ? (
-        <Engine {...props} />
+        <Engine {...props} network={() => set('网络')} />
+      ) : tab === 'CodeGraph' ? (
+        <CodeGraphSettings {...props} network={() => set('网络')} />
+      ) : tab === '网络' ? (
+        <NetworkSettings {...props} />
       ) : tab === '备份与恢复' ? (
         <Backups {...props} />
       ) : (

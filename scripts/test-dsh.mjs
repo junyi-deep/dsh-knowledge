@@ -66,20 +66,14 @@ try {
     .map((t) => t.name)
     .filter((n) => n.startsWith('mcp__kb__'))
     .sort()
-  assert.deepEqual(discovered, [
-    'mcp__kb__knowledge_neighbors',
-    'mcp__kb__knowledge_read',
-    'mcp__kb__knowledge_search',
-  ])
+  assert.deepEqual(discovered, ['mcp__kb__knowledge_read', 'mcp__kb__knowledge_search'])
   const { results } = await call('search', { query: 'LLM Wiki' })
   assert.equal(results[0].id, 'wiki')
-  const { page, sources } = await call('read', { pageId: 'wiki' })
+  const { page } = await call('read', { pageId: results[0].pageId })
+  assert.equal(page.kind, 'doc')
   assert.equal(page.name, 'LLM Wiki')
-  assert(sources.some((s) => s.id === 'gist'))
-  const { results: links } = await call('neighbors', { pageId: 'wiki' })
-  assert(links.some((e) => e.page.id === 'rag'))
   assert.equal((await call('search', { query: '回调幂等' })).total, 0)
-  console.log('DSH ToolRuntime → dsh-mcp-client → 本地快照的搜索、读取、关联调用通过。')
+  console.log('DSH ToolRuntime → dsh-mcp-client → 本地快照的搜索、读取调用通过。')
 } finally {
   await ctx.fiber.dispose()
 }

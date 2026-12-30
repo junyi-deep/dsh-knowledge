@@ -95,7 +95,7 @@ async function verify() {
   const name = '支付服务 ' + Date.now()
   const { id: libraryId } = await call('library.create', { name })
   const add = (title, text) => call('doc.add', { libraryId, title, text })
-  const a = await add(
+  await add(
     '支付规范',
     '支付网关依赖风控服务。风控服务使用 Redis。支付网关的默认端口为 8443。支付网关调用订单服务。',
   )
@@ -112,7 +112,9 @@ async function verify() {
     const g = await graph()
     return g.documents === 3 ? g : null
   }, 'local indexing')
-  assert.equal((await call('library.info', { libraryId })).pages, 0)
+  const info = await call('library.info', { libraryId })
+  assert.equal(info.docs, 3)
+  assert.equal('pages' in info, false)
   assert.equal(data.conflicts, 2)
   assert.equal(data.progress.percent, 100)
   assert.equal((await call('concept.progress', { libraryId, sourceId: 'manual' })).documents, 3)
@@ -198,24 +200,19 @@ async function verify() {
   await button('查看节点 风控服务').waitFor()
   await click('全屏查看图谱')
   await click('退出专注模式')
-  const doc = await call('item.get', { libraryId, id: a.id })
-  const draft = await call('draft.create', {
-    libraryId,
-    title: '网关主题',
-    body: doc.text,
-    refs: [{ doc: doc.id, sourceRev: doc.revision, quote: '支付网关依赖风控服务。' }],
-  })
-  await call('draft.decide', { libraryId, id: draft.id, expectedRevision: 1, state: 'approved' })
+  await add('独立资料', '审批系统使用印章平台。')
   await click('查看来源关系')
-  await button('查看节点 网关主题').waitFor()
+  await button('查看节点 增量变更').waitFor()
+  await button('查看节点 独立资料').waitFor()
   const fileQuery = page.getByRole('textbox', { name: '查找文档或来源' })
   await fileQuery.fill('不会命中的资料')
   await page.getByText('没有匹配的关系').waitFor()
-  await fileQuery.fill('网关主题')
-  await button('查看节点 网关主题').waitFor()
-  await click('图谱高级视图')
-  await page.getByRole('menuitem', { name: '知识主题关系' }).click()
-  await button('网关主题').waitFor()
+  await fileQuery.fill('支付规范')
+  await button('查看节点 支付规范').waitFor()
+  assert.equal(await button('图谱高级视图').count(), 0)
+  // Source search includes the matching document and its one-hop neighbors.
+  await button('查看节点 增量变更').waitFor()
+  await button('查看节点 独立资料').waitFor({ state: 'hidden' })
   await click('查看实体关系')
   await page.setViewportSize({ width: 390, height: 813 })
   await gateway.waitFor()
@@ -234,7 +231,7 @@ async function verify() {
   )
   assert.deepEqual(pageErrors, [])
   console.log(
-    'DSH graph OK · 0 topics, evidence, keyboard, drag, zoom, conflicts, provenance, similarity, incremental update, compact layout',
+    'DSH graph OK · original documents, evidence, keyboard, drag, zoom, conflicts, provenance, similarity, incremental update, compact layout',
   )
 }
 try {

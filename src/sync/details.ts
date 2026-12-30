@@ -1,3 +1,4 @@
+import { language } from './code.ts'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { lstat, realpath } from 'node:fs/promises'
@@ -16,7 +17,8 @@ const paging = z.object({
   page: z.int().min(1).max(10000000).default(1),
   limit: z.int().min(1).max(100).default(20),
 })
-const canOpen = (doc: Row) => !!doc.path && ['available', 'error'].includes(doc.status)
+const canOpen = (doc: Row) =>
+  !language(doc.key || doc.path || '') && !!doc.path && ['available', 'error'].includes(doc.status)
 function selection(x: Row) {
   const { query, page, limit } = paging.parse(x)
   return { q: query.toLowerCase(), page, limit, offset: (page - 1) * limit }
@@ -63,6 +65,7 @@ export function sourceFiles(db: SyncStore, l: string, x: Row) {
     return {
       ...row,
       error: explainOldWordError(row.error),
+      code: !!language(row.key),
       canOpen: canOpen({ ...row, path }),
       ocr,
       level,
@@ -82,7 +85,7 @@ export function sourceFiles(db: SyncStore, l: string, x: Row) {
 export function runFiles(db: SyncStore, l: string, x: Row) {
   const run = db.job(l, x.id)
   const { q, page, limit, offset } = selection(x)
-  const kind = z.enum(['', 'changed', 'skipped', 'error']).default('').parse(x.kind)
+  const kind = z.enum(['', 'changed', 'skipped', 'error', 'review']).default('').parse(x.kind)
   const legacy = run.diff?.detailsVersion !== 1
   if (legacy) {
     // Old runs contain at most 100 examples. Never fill in omissions using a
@@ -90,6 +93,7 @@ export function runFiles(db: SyncStore, l: string, x: Row) {
     const entries: Row[] = (run.diff?.examples ?? []).filter(
       (r: Row) =>
         kind !== 'skipped' &&
+        kind !== 'review' &&
         (kind !== 'error' || !!r.reason) &&
         [r.to, r.from, r.reason].some((v) => v?.toLowerCase().includes(q)),
     )
@@ -108,10 +112,15 @@ export function runFiles(db: SyncStore, l: string, x: Row) {
     })
     return { items, total: entries.length, page, limit, legacy }
   }
+  // Review stops the job before extraction. In such a run, the reason on a
+  // changed file is an identity note, never an extraction error.
+  const review = !!run.diff?.confirmation
+  const explained = "f.kind<>'跳过' AND f.reason IS NOT NULL"
   const types = {
     changed: "f.kind<>'跳过'",
     skipped: "f.kind='跳过'",
-    error: "f.kind<>'跳过' AND f.reason IS NOT NULL",
+    error: review ? '0' : explained,
+    review: review ? explained : '0',
     '': '1',
   }
   const where = `WHERE f.runId=? AND ${types[kind]} AND
@@ -130,8 +139,11 @@ export function runFiles(db: SyncStore, l: string, x: Row) {
   return {
     items: rows.map(({ path, status, ...row }) => ({
       ...row,
-      reason: explainOldWordError(row.reason, true),
-      canOpen: canOpen({ path, status }),
+      ...(review && row.kind !== '跳过' && row.reason
+        ? { note: row.reason, reason: undefined }
+        : { reason: explainOldWordError(row.reason, true) }),
+      code: !!language(row.to),
+      canOpen: canOpen({ path, status, key: row.to }),
     })),
     total,
     page,

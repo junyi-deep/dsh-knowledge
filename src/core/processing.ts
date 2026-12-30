@@ -33,6 +33,17 @@ const mediaFile = (path: string) => formatOf(path) === 'pdf' || isImage(formatOf
 const unique = (pages: number[]) => [...new Set(pages)].sort((a, b) => a - b)
 const label = (fmt: string, p: number) => (isImage(fmt) ? '图片 1' : '第 ' + p + ' 页')
 const currentSQL = "p.kind='doc' AND p.status IN ('available','error') AND p.path<>''"
+// Batch and automatic processing share one deduplicated set. The broader
+// policy also supports explicit single-page requests (e.g. vector diagrams).
+function visionCandidates(q: Quality, cfg: Config, format: string) {
+  if (cfg.vision === 'off') return []
+  if (isImage(format)) return [1]
+  return unique([
+    ...q.emptyPages,
+    ...(q.sparsePages || []),
+    ...(cfg.vision === 'figures' ? q.imagePages || [] : []),
+  ])
+}
 function cleanAnalysis(output: string | undefined) {
   let result
   try {
@@ -173,11 +184,10 @@ export class Processing {
       for (const n of page ? [page] : missing) if (!seen.has(n) || page) todo.push({ kind: 'ocr', page: n })
     }
     if (mode === 'vision' || (mode === 'auto' && cfg.autoVision && cfg.vision !== 'off')) {
-      const candidates = page
-        ? [page]
-        : isImage(format)
-          ? [1]
-          : unique([...missing, ...(cfg.vision === 'figures' ? q.imagePages : [])])
+      const allowed = visionCandidates(q, cfg, format)
+      if (page && cfg.vision !== 'figures')
+        check(allowed.includes(page), '授权范围不包含该页，请先更改图片解析范围')
+      const candidates = page ? [page] : allowed
       for (const n of candidates)
         if (
           page ||
@@ -267,7 +277,7 @@ export class Processing {
       j.mode === 'audit' ||
       j.mode === 'repair' ||
       previous.recoverable ||
-      (previous.audit && j.mode === 'vision' && cfg.vision === 'figures')
+      (previous.audit && j.mode === 'vision')
     ) {
       const scanned = await scanMedia(bytes, format, signal, {
         audit: j.mode === 'audit' || j.mode === 'repair',
@@ -662,6 +672,7 @@ export class Processing {
       const cfg = checked.data
       if (cfg.vision !== 'off')
         check(cfg.provider && cfg.model && i.allowImages === true, '请明确允许向指定视觉模型发送所选图片')
+      else cfg.autoVision = false
       if (cfg.ocr) check(i.allowOCR === true, '请确认在本机识别无文字的页面')
       return s.tx(() => {
         s.run(
@@ -731,9 +742,9 @@ export class Processing {
       check(doc && Number.isSafeInteger(i.page) && i.page > 0 && i.page <= 5000, '请选择有效的文档页')
       const q = this.quality(l, id, doc.revision)
       if (q?.pageCount) check(i.page <= q.pageCount, '页码超出有效范围')
-      if (mode === 'vision' && current.config.vision === 'missing')
+      if (mode === 'vision' && current.config.vision === 'missing' && q?.pageCount && !q.audit)
         check(
-          (q && [...q.emptyPages, ...(q.sparsePages || [])].includes(i.page)) || isImage(formatOf(doc.path)),
+          visionCandidates(q, current.config, formatOf(doc.path)).includes(i.page),
           '授权范围不包含该页，请先更改图片解析范围',
         )
     }
@@ -755,7 +766,7 @@ export class Processing {
         const q = this.quality(l, row.id, row.revision)
         if (
           q?.pageCount &&
-          !(q.audit && mode === 'vision' && current.config.vision === 'figures') &&
+          !(q.audit && mode === 'vision') &&
           ['ocr', 'vision'].includes(mode) &&
           !this.plan(q, current.config, mode, i.page || 0, formatOf(row.path)).length
         )
