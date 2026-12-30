@@ -111,7 +111,7 @@ try {
   assert.equal((await status()).failed, 0)
   assert.equal((await call('media.preview', { ...target, page: 1 })).mimeType, 'image/jpeg')
   await assert.rejects(call('media.preview', { ...target, page: 2 }))
-  const config = { vision: 'figures', provider: 'test', model: 'vision', daily: 10, autoVision: true }
+  const config = { vision: 'figures', provider: 'test', model: 'vision', daily: 20, autoVision: true }
   await assert.rejects(call('media.save', { sourceId, version: 0, config }), /允许/)
   await call('media.save', { sourceId, version: 0, config, allowImages: true })
   const task = { ...target, mode: 'vision', version: 1, confirmed: true }
@@ -143,6 +143,10 @@ try {
   await poll(canceled.id, 'running')
   const parallelImage = await upload('独立队列.jpg', canvas.toBuffer('image/jpeg'))
   await poll(parallelImage.id, 'running')
+  // Running includes rendering. Wait until both requests have consumed quota
+  // before cancelling so the usage assertions are independent of worker speed.
+  for (let i = 0; i < 300 && attempts < 7; i++) await wait(50)
+  assert.equal(attempts, 7)
   assert.equal((await status()).running, 2)
   await call('media.control', {
     sourceId,
@@ -236,6 +240,8 @@ try {
   const next = await call('item.get', { id: illustrated.id })
   assert.equal((await call('media.start', { ...diagram, revision: next.revision, version: 4 })).count, 0)
   const used = (await status()).usage
+  assert.equal(used, 11)
+  assert.equal(used, attempts)
   const saveLimit = (version, daily, allowImages = true) =>
     call('media.save', { sourceId, version, config: { ...config, daily }, allowImages })
   await assert.rejects(saveLimit(4, null, false), /允许/)
