@@ -13,6 +13,18 @@
       },
       "versions": [
         {
+          "version": "0.8.1",
+          "publishTimestamp": 1798635184,
+          "engines": {
+            "dsh": ">=0.3.0-rc.4 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/junyi-deep/dsh-knowledge",
+            "commit": "1459ba9377693715ffd3f0785015bf46b8238b9e"
+          }
+        },
+        {
           "version": "0.8.0",
           "publishTimestamp": 1798606949,
           "engines": {
