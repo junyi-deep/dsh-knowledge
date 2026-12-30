@@ -17,17 +17,20 @@
     "test:dsh": "node scripts/test-dsh.mjs",
     "build:demo": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test:core": "node scripts/test-dsh-compatibility.mjs && node scripts/test-core.mjs && node scripts/test-storage.mjs && node scripts/test-ipc.mjs && node scripts/test-mcp-access.mjs && node scripts/test-sync.mjs && node scripts/test-sync-continuity.mjs && node scripts/test-sync-details.mjs && node scripts/test-imports.mjs && node scripts/test-scope.mjs && node scripts/test-tags.mjs && node scripts/test-retrieval.mjs && node scripts/test-retrieval-settings.mjs && node scripts/test-retrieval-revoke.mjs && node scripts/test-concepts.mjs && node scripts/test-upgrade.mjs && node scripts/test-deep-read.mjs && node scripts/test-media.mjs && node scripts/test-processing.mjs",
+    "test:core": "node scripts/test-dsh-compatibility.mjs && node scripts/test-core.mjs && node scripts/test-storage.mjs && node scripts/test-ipc.mjs && node scripts/test-mcp-access.mjs && node scripts/test-sync.mjs && node scripts/test-sync-continuity.mjs && node scripts/test-sync-details.mjs && node scripts/test-imports.mjs && node scripts/test-scope.mjs && node scripts/test-tags.mjs && node scripts/test-retrieval.mjs && node scripts/test-retrieval-settings.mjs && node scripts/test-retrieval-revoke.mjs && node scripts/test-concepts.mjs && node scripts/test-upgrade.mjs && node scripts/test-deep-read.mjs && node scripts/test-media.mjs && node scripts/test-source-media.mjs && node scripts/test-processing.mjs",
     "check:dist": "node scripts/notice.mjs --check --artifacts",
     "test:panel": "node scripts/test-panel.mjs",
+    "test:search-ui": "node scripts/test-search-ui.mjs",
     "test:live": "node scripts/test-live-dsh.mjs"
   },
   "dependencies": {
     "@file-viewer/doc": "3.4.3",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@napi-rs/canvas": "1.0.11",
+    "ignore": "7.0.5",
     "pdfjs-dist": "6.4.299",
     "saxes": "6.0.0",
+    "sharp": "0.34.5",
     "undici": "8.12.4",
     "yauzl": "3.4.0",
     "zod": "4.6.7"
@@ -64,6 +67,8 @@
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",
     "esbuild": "0.28.2",
+    "highlight.js": "11.11.1",
+    "lowlight": "3.3.0",
     "lucide-react": "1.96.0",
     "motion": "15.0.3",
     "playwright": "1.65.2",
@@ -81,7 +86,7 @@
       "@tailwindcss/oxide"
     ]
   },
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Local-first knowledge libraries, attributed retrieval, and multi-source sync for DeepSeek Harness",
   "engines": {
     "node": ">=24.0.0",

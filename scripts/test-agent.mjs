@@ -22,6 +22,11 @@ const fixture = {
       text: '保持资料更新。',
       revision: 'a1',
       location: '第 3 节',
+      source: '开发规范',
+      sourceKind: 'git',
+      relativePath: 'docs/spec.md',
+      sourceId: 'src-1',
+      commit: 'a'.repeat(40),
     },
     { id: 'raw', name: '原始资料', tags: ['Wiki'], text: '保留原文。', revision: 'b1', location: '图片 1' },
     {
@@ -76,6 +81,8 @@ try {
   assert.deepEqual(read.page, { ...fixture.documents[0], docId: 'wiki', kind: 'doc' })
   assert.equal(read.sources[0].location, '第 3 节')
   assert.equal(read.sources[0].revision, 'a1')
+  assert.equal(search.results[0].relativePath, 'docs/spec.md')
+  assert.equal(read.sources[0].source, '开发规范')
   cli(['neighbors', 'wiki'], false)
   for (const args of [
     ['search', ' '],

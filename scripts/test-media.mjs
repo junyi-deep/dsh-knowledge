@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createCanvas, loadImage } from '@napi-rs/canvas'
 import { accepts, extract } from '../src/sync/files.ts'
-import { scanMedia, renderMedia, mediaLevel } from '../src/sync/media.ts'
+import { scanMedia, renderMedia, mediaLevel, imageTiles } from '../src/sync/media.ts'
 import { ocrStatus, recognizeMedia } from '../src/sync/ocr.ts'
 
 // ASCII stream plus an explicit ToUnicode entry mapping X to the zero scalar.
@@ -118,7 +118,16 @@ for (const format of ['png', 'jpeg', 'jpg', 'webp']) {
   await assert.rejects(read(format, bytes), (e) => e.quality?.level === 'missing' && /待本机/.test(e.message))
 }
 await assert.rejects(read('png', Buffer.from('<svg>image masquerading as png</svg>')), /格式/)
-await assert.rejects(read('jpg', png), /格式/)
+assert.equal((await scanMedia(png, 'jpg', signal)).quality.pageCount, 1)
+const { default: sharp } = await import('sharp')
+const largeImage = await sharp({ create: { width: 8200, height: 4000, channels: 3, background: '#fff' } })
+  .png()
+  .toBuffer()
+const previewLarge = await renderMedia(largeImage, 'jpg', 1, signal)
+assert.equal((await loadImage(Buffer.from(previewLarge.data, 'base64'))).width, 2100)
+const tiles = await imageTiles(largeImage, signal)
+assert.equal(tiles.indices.length, 8)
+assert.equal((await loadImage(Buffer.from(await tiles.raster(0), 'base64'))).width, 2048)
 const large = Buffer.from(png)
 large.writeUInt32BE(0x7fffffff, 16)
 await assert.rejects(read('png', large), /尺寸/)

@@ -28,34 +28,31 @@ export type MediaScan = {
 export type MediaImage = { mimeType: 'image/jpeg'; data: string }
 
 export const isImage = (format: string) => /^(png|jpe?g|webp)$/i.test(format)
-const maxPixels = 32_000_000
+const maxPixels = 128_000_000
 const restrictedMessage = 'PDF 限制复制，请使用有权提取文字的版本'
 const invalidImage = '图片格式与扩展名不符或文件损坏，请重新导出 PNG、JPEG 或 WebP 图片'
 
 function sizeCheck(width: number, height: number) {
   ensure(
     width > 0 && height > 0 && width <= 32768 && height <= 32768 && width * height <= maxPixels,
-    '图片尺寸异常或超过 3200 万像素，请先缩小尺寸',
+    '图片尺寸异常或超过 1.28 亿像素或单边 32768，请先缩小尺寸',
   )
+  return width * height
 }
 
 // Check dimensions before invoking a native pixel decoder. Pass only bytes,
 // never an untrusted path, URL, HTML or SVG to loadImage.
-function checkImageHeader(b: Buffer, format: string) {
+function checkImageHeader(b: Buffer) {
   ensure(b.length >= 24, invalidImage)
-  if (
-    format === 'png' &&
-    b.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
-    b.toString('ascii', 12, 16) === 'IHDR'
-  ) {
-    sizeCheck(b.readUInt32BE(16), b.readUInt32BE(20))
+  if (b.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' && b.toString('ascii', 12, 16) === 'IHDR') {
+    const pixels = sizeCheck(b.readUInt32BE(16), b.readUInt32BE(20))
     for (let p = 8; p + 12 <= b.length; p += b.readUInt32BE(p) + 12) {
       const tag = b.toString('ascii', p + 4, p + 8)
       ensure(tag !== 'acTL', '暂不支持动态图，请导出静态图片')
-      if (tag === 'IDAT') return
+      if (tag === 'IDAT') return pixels
     }
   }
-  if (format === 'webp' && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') {
+  if (b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') {
     for (let p = 12; p + 8 <= b.length;) {
       const tag = b.toString('ascii', p, p + 4)
       const n = b.readUInt32LE(p + 4)
@@ -73,7 +70,7 @@ function checkImageHeader(b: Buffer, format: string) {
       p += 8 + n + (n & 1)
     }
   }
-  if (/^jpe?g$/.test(format) && b.readUInt16BE(0) === 0xffd8) {
+  if (b.readUInt16BE(0) === 0xffd8) {
     for (let p = 2; p + 4 < b.length && b[p] === 0xff;) {
       while (b[p] === 0xff) p++
       if (p + 3 > b.length) break
@@ -96,8 +93,66 @@ async function canvasModule() {
   }
 }
 
-async function decodeImage(bytes: Buffer, format: string, signal: AbortSignal) {
-  checkImageHeader(bytes, format)
+async function resizer() {
+  return (
+    await import('sharp').catch(() => {
+      throw new SyncFailure('无法加载大图缩放组件，请重新安装插件')
+    })
+  ).default
+}
+
+// A 2100px preview loses small labels on large diagrams. Keep a bounded
+// 64 MiB luminance plane for OCR, and encode only one tile at a time.
+export async function imageTiles(bytes: Buffer, signal: AbortSignal) {
+  if (checkImageHeader(bytes) <= 32_000_000) return
+  const sharp = await resizer()
+  const { data, info } = await sharp(bytes, { limitInputPixels: maxPixels, sequentialRead: true })
+    .rotate()
+    .resize(8192, 8192, { fit: 'inside', withoutEnlargement: true })
+    .flatten({ background: '#fff' })
+    .greyscale()
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  signal.throwIfAborted()
+  const { width, height } = info
+  const tiles: { left: number; top: number; width: number; height: number }[] = []
+  for (let top = 0; top < height; top += 2048)
+    for (let left = 0; left < width; left += 2048)
+      tiles.push({ left, top, width: Math.min(2048, width - left), height: Math.min(2048, height - top) })
+  return {
+    indices: tiles.map((_, k) => k),
+    raster: async (k: number) => {
+      signal.throwIfAborted()
+      const tile = tiles[k]
+      const pixels = Buffer.allocUnsafe(tile.width * tile.height)
+      for (let y = 0; y < tile.height; y++) {
+        const offset = (y + tile.top) * width + tile.left
+        data.copy(pixels, y * tile.width, offset, offset + tile.width)
+      }
+      return (
+        await sharp(pixels, { raw: { width: tile.width, height: tile.height, channels: 1 } })
+          .jpeg({ quality: 94 })
+          .toBuffer()
+      ).toString('base64')
+    },
+  }
+}
+
+async function decodeImage(bytes: Buffer, signal: AbortSignal) {
+  const pixels = checkImageHeader(bytes)
+  if (pixels > 32_000_000) {
+    // Downsample in the decoder before allocating a full-size canvas.
+    const sharp = await resizer()
+    bytes = await sharp(bytes, { limitInputPixels: maxPixels, sequentialRead: true })
+      .rotate()
+      .resize(2100, 2100, { fit: 'inside' })
+      .png()
+      .toBuffer()
+      .catch(() => {
+        throw new SyncFailure(invalidImage)
+      })
+    signal.throwIfAborted()
+  }
   const { loadImage } = await canvasModule()
   const picture = await loadImage(bytes).catch(() => {
     throw new SyncFailure(invalidImage)
@@ -206,7 +261,7 @@ export async function scanMedia(
   }
   const segments: MediaScan['segments'] = []
   if (isImage(format)) {
-    await decodeImage(bytes, format.toLowerCase(), signal)
+    await decodeImage(bytes, signal)
     quality.emptyPages.push(1)
     quality.imagePages.push(1)
   } else {
@@ -313,7 +368,7 @@ export async function renderMedia(
     return { mimeType: 'image/jpeg', data: data.toString('base64') }
   }
   if (isImage(format)) {
-    const img = await decodeImage(bytes, format.toLowerCase(), signal)
+    const img = await decodeImage(bytes, signal)
     const scale = Math.min(1, maxEdge / Math.max(img.width, img.height))
     const canvas = create(img.width * scale, img.height * scale)
     const ctx = canvas.getContext('2d')

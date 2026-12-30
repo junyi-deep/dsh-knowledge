@@ -13,7 +13,7 @@ const records = new Map()
 const scopes = ['插件', '原型', '运行依赖', '宿主提供']
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 function record(name, license, body, scope) {
-  assert(['MIT', 'ISC', 'Apache-2.0'].includes(license), name + ' 新增许可，发布前请审查')
+  assert(['MIT', 'ISC', 'Apache-2.0', 'BSD-3-Clause'].includes(license), name + ' 新增许可，发布前请审查')
   assert(/copyright/i.test(body) && body.length > 400, '缺少许可正文 ' + name)
   const prev = records.get(name)
   if (prev) {
@@ -25,7 +25,7 @@ function record(name, license, body, scope) {
 function addPackage(dir, scope) {
   const { name, version, license } = JSON.parse(read(join(dir, 'package.json')))
   const files = readdirSync(dir)
-    .filter((n) => /^(licen[sc]e|notice|copying)(\.(md|txt))?$/i.test(n))
+    .filter((n) => /^(licen[sc]e(?:-MIT)?|notice|copying)(\.(md|txt))?$/i.test(n))
     .sort()
   // The saxes 6.0.0 tarball omits the license file. Preserve the full
   // attribution, including sax, from its exact upstream release tag.
@@ -48,6 +48,8 @@ for (const [scope, artifact, options] of [
     {
       entryPoints: ['src/client/index.tsx'],
       format: 'cjs',
+      // Keep whitespace in bundled grammar strings escaped across Windows checkouts.
+      supported: { 'template-literal': false },
       jsx: 'automatic',
       external: ['react', 'react-dom', 'react/jsx-runtime', 'react-dom/client'],
     },

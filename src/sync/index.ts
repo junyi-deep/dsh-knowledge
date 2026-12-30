@@ -133,9 +133,12 @@ export function createSync(env: Environment) {
     const ticket = lookup(l, x.token, 'config')
     const source = ticket.source as Source
     if (ticket.content?.code) ensure(x.codeConfirmed === true, '请先确认将源码加入知识库')
-    else if (source.config.content !== 'docs') {
+    else if (source.config.content === 'code' || source.config.content === 'auto') {
       ensure(source.config.content !== 'code', '未检测到可纳入的源码，请检查文件类型和筛选条件')
-      ensure(ticket.content?.documents, '没有可纳入的文件，请检查预览中的跳过原因或调整筛选条件')
+      ensure(
+        ticket.content?.documents || ticket.content?.images,
+        '没有可纳入的文件，请检查预览中的跳过原因或调整筛选条件',
+      )
       source.config.content = 'docs'
       if (source.config.kind === 'git') source.proof = digest(JSON.stringify(source.config))
     }
@@ -477,8 +480,22 @@ export function createSync(env: Environment) {
               "SELECT count(*) AS n FROM sync_docs WHERE sourceId=? AND status<>'deleted'",
               x.id,
             )?.n,
-            errors: db.one("SELECT count(*) AS n FROM sync_docs WHERE sourceId=? AND status='error'", x.id)
-              ?.n,
+            ...db.one(
+              'SELECT ' +
+                ['error', 'waiting', 'queued', 'running', 'paused', 'blank']
+                  .map(
+                    (state) =>
+                      "count(*) FILTER(WHERE displayStatus='" +
+                      state +
+                      "') AS " +
+                      (state === 'error' ? 'errors' : state),
+                  )
+                  .join(',') +
+                ' FROM ' +
+                db.mediaDocs() +
+                ' WHERE sourceId=?',
+              x.id,
+            ),
             plans: db.one('SELECT count(*) AS n FROM sync_schedules WHERE sourceId=?', x.id)?.n,
           }
         }

@@ -134,6 +134,8 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
   }))
   const selected = choices.find((m) => modelKey(m) === modelKey(draft))
   const local = useData(call, 'source.ocrStatus', {})
+  const lastLimit = useRef<number>(data.config.daily ?? 20)
+  const onlyLimit = JSON.stringify({ ...data.config, daily: draft.daily }) === JSON.stringify(draft)
   const dirty = JSON.stringify(draft) !== JSON.stringify(data.config)
   return (
     <div className="k-proc-form">
@@ -210,18 +212,35 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
           <Toggle checked={draft.autoVision} set={(autoVision) => amend({ autoVision })}>
             自动解析新增和更新的资料（关闭时需手动发起）
           </Toggle>
-          <label>
-            每天最多调用{' '}
-            <Input
-              type="number"
-              min={1}
-              max={10000}
-              aria-label="每日图片调用上限"
-              value={draft.daily}
-              onChange={(e) => amend({ daily: Number(e.target.value) })}
-            />{' '}
-            次 · 今天已用 {data.usage} 次（UTC）
-          </label>
+          <Toggle
+            checked={draft.daily === null}
+            set={(unlimited) => {
+              if (unlimited && Number.isInteger(draft.daily) && draft.daily >= 1 && draft.daily <= 10000)
+                lastLimit.current = draft.daily
+              amend({ daily: unlimited ? null : lastLimit.current })
+            }}
+          >
+            不限制每日图片调用次数
+          </Toggle>
+          <div className="k-proc-row">
+            {draft.daily === null ? (
+              <span className="k-danger">插件不限制调用次数，自动解析可能持续产生费用。</span>
+            ) : (
+              <label>
+                每天最多调用{' '}
+                <Input
+                  type="number"
+                  min={1}
+                  max={10000}
+                  aria-label="每日图片调用上限"
+                  value={draft.daily}
+                  onChange={(e) => amend({ daily: e.target.value === '' ? '' : Number(e.target.value) })}
+                />{' '}
+                次
+              </label>
+            )}
+            <span>今天已用 {data.usage} 次（UTC）</span>
+          </div>
           <p className="k-hint">
             模型接收单张图片或 PDF 整页预览，包含页面上的正文。DSH
             可能保留附件，提供方可能收费。转写和图像解读将单独标注，并按该资料已有的会话和索引设置使用。请对照原图核实。
@@ -235,14 +254,22 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
       )}
       {dirty && (
         <div className="k-proc-row">
-          {data.active + data.paused + data.failed > 0 && (
-            <span className="k-danger">修改设置将取消尚未完成的识别与解析任务。</span>
-          )}
+          {data.active + data.paused + data.failed > 0 &&
+            (onlyLimit ? (
+              <span className="k-hint">只修改额度会保留进度。已暂停的任务需点「继续」恢复。</span>
+            ) : (
+              <span className="k-danger">修改识别或模型设置将取消尚未完成的识别与解析任务。</span>
+            ))}
           <Save
             key={JSON.stringify([draft, allow])}
             tip="应用此来源的识别与图片设置"
             run={async () => {
               if (draft.vision !== 'off' && (!configured || !allow)) throw Error('请先选择模型并确认图片授权')
+              if (
+                draft.daily !== null &&
+                (!Number.isInteger(draft.daily) || draft.daily < 1 || draft.daily > 10000)
+              )
+                throw Error('请输入 1 至 10000 的整数，或勾选不限制每日图片调用次数')
               await call('media.save', {
                 ...scope,
                 version: data.version,
@@ -277,7 +304,6 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
   const changed = useRef(false)
   const scope = { sourceId, ...(docId ? { docId } : {}) }
   const update = () => rerun((v) => v + 1)
-  const busy = !!data?.active || !!data?.graph?.pending
   useEffect(() => {
     const c = new AbortController()
     let timer: number | undefined
@@ -287,6 +313,7 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
         if (c.signal.aborted) return
         set(value)
         report('')
+        if (value.active) changed.current = true
         if ((changed.current || data?.active) && !value.active) {
           changed.current = false
           refresh?.()
@@ -350,6 +377,12 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
             <b>
               可读 {data.readable || 0} / {data.docs}
             </b>
+            <span>图片待识别 {data.waiting}</span>
+            <span>排队中 {data.queued}</span>
+            <span>处理中 {data.running}</span>
+            <span>已暂停 {data.paused}</span>
+            {!!data.blank && <span>未检测到文字 {data.blank}</span>}
+            <span className={data.failed ? 'k-danger' : ''}>失败 {data.failed}</span>
             <span>待补文字 {data.missing} 页</span>
             <span>正文不足 {data.sparse} 份</span>
             <span>可修复 {data.ready} 份</span>
@@ -390,7 +423,9 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
               ' · ' +
               visionScopes[data.config.vision] +
               ' · ' +
-              data.config.model}
+              data.config.model +
+              ' · ' +
+              (data.config.daily === null ? '不限次数' : data.usage + '/' + data.config.daily + ' 次')}
         </summary>
         <Policy
           key={sourceId + ':' + data.version}
@@ -405,6 +440,15 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
         {data.ready > 0 && start('repair', single)}
         {start('audit', single)}
         {start('ocr', single)}
+        {!docId && data.pendingImages > 0 && (
+          <Btn
+            tip="只在本机识别尚无任务的图片，跳过 PDF"
+            onClick={() => ask({ mode: 'ocr', imagesOnly: true, version: data.version })}
+          >
+            <ScanText />
+            仅识别图片 ({data.pendingImages})
+          </Btn>
+        )}
         {data.config.vision !== 'off' && start('vision', single)}
       </div>
       {single?.pages > 1 && (
@@ -436,7 +480,10 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
       {confirm && (
         <div className="k-proc-form">
           <strong>
-            {modes[confirm.mode]} · {confirm.r?.title || '当前来源全部适用的资料（不受列表搜索条件影响）'}{' '}
+            {modes[confirm.mode]} ·{' '}
+            {confirm.imagesOnly
+              ? '仅本来源尚无任务的图片'
+              : confirm.r?.title || '当前来源全部适用的资料（不受列表搜索条件影响）'}{' '}
             {confirm.p ? '第 ' + confirm.p + ' 页' : ''}
           </strong>
           <span>
@@ -451,7 +498,9 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
               : confirm.mode === 'audit'
                 ? '仅在本机重新检查文字层，不会重写已有正文。'
                 : confirm.mode === 'ocr'
-                  ? '仅在本机分批识别图片和缺字页。'
+                  ? confirm.imagesOnly
+                    ? '跳过 PDF 和已有任务，不向模型发送图片。'
+                    : '仅在本机分批识别图片和缺字页。'
                   : '只恢复能直接提取出文字的失败项。'}
             {confirm.mode !== 'audit' && '处理成功后建立新版本，沿用既有访问权限及索引、整理策略。'}
           </span>
@@ -462,6 +511,7 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
                 await act('media.start', {
                   ...target(confirm.r),
                   mode: confirm.mode,
+                  imagesOnly: confirm.imagesOnly,
                   page: confirm.p,
                   confirmed: true,
                   allowImages: confirm.mode === 'vision',
@@ -483,14 +533,14 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
       {!docId && (
         <>
           <div className="k-proc-line">
-            {busy && (
+            {data.active > 0 && (
               <span>
-                处理中 {data.active} 份 · {data.done}/{data.total} 页次
+                累计进度 {data.done}/{data.total} 页次
               </span>
             )}
             {data.active > 0 && manage('pause')}
             {data.paused > 0 && manage('resume')}
-            {data.failed > 0 && manage('retry')}
+            {data.retryable > 0 && manage('retry')}
             <span className="k-hint">
               已识别 {data.ocr} 页 · 模型已解析 {data.vision} 页
             </span>
@@ -529,10 +579,21 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
               )}
               <span
                 className={
-                  r.level === 'complete' ? 'k-proc-ok' : r.level === 'partial' ? 'k-proc-note' : 'k-danger'
+                  r.image &&
+                  r.state !== 'failed' &&
+                  r.status === 'error' &&
+                  /^图片已(保存|识别)/.test(r.error)
+                    ? 'k-hint'
+                    : r.level === 'complete'
+                      ? 'k-proc-ok'
+                      : r.level === 'partial'
+                        ? 'k-proc-note'
+                        : 'k-danger'
                 }
               >
-                {fmt(r)}
+                {r.image && (r.state || r.error?.startsWith('图片已识别')) && r.status === 'error'
+                  ? '图片'
+                  : fmt(r)}
               </span>{' '}
               {r.pages ? r.textPages + '/' + r.pages + ' 页有文字' : ''}{' '}
               {r.repaired > 0 && ' · ' + r.repaired + ' 处异常字符'}

@@ -79,6 +79,18 @@ const policies = {
 export type View = keyof typeof policies
 export class SyncStore {
   db: DatabaseSync
+  // Standalone sync consumers can run without the knowledge worker. Keep the
+  // persisted availability flag independent from the live media task state.
+  mediaDocs() {
+    const jobs = this.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_media_jobs'")
+    const rows = jobs
+      ? `SELECT d.*,j.state mediaState,j.message mediaMessage FROM sync_docs d
+      LEFT JOIN kb_media_jobs j ON j.source=d.sourceId AND j.doc=d.id AND j.rev=d.revision AND j.state<>'done'`
+      : 'SELECT d.*,NULL mediaState,NULL mediaMessage FROM sync_docs d'
+    return `(SELECT *,CASE WHEN status<>'error' THEN status WHEN mediaState='failed' THEN 'error'
+      WHEN mediaState IS NOT NULL THEN mediaState WHEN error LIKE '图片已保存%' THEN 'waiting' WHEN error LIKE '图片已识别%' THEN 'blank' ELSE status END AS displayStatus
+      FROM (${rows}))`
+  }
   constructor(db: DatabaseSync) {
     this.db = db
     this.tx(() => {

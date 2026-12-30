@@ -27,13 +27,16 @@ function selection(x: Row) {
 export function sourceFiles(db: SyncStore, l: string, x: Row) {
   const source = db.source(l, x.id)
   const { q, page, limit, offset } = selection(x)
-  const status = z.enum(['', 'available', 'error', 'missing', 'deleted']).default('').parse(x.status)
-  const from = `FROM sync_docs WHERE sourceId=? AND ${status ? 'status=?' : "status<>'deleted'"} AND
+  const status = z
+    .enum(['', 'available', 'error', 'missing', 'deleted', 'waiting', 'queued', 'running', 'paused', 'blank'])
+    .default('')
+    .parse(x.status)
+  const from = `FROM ${db.mediaDocs()} WHERE sourceId=? AND ${status ? 'displayStatus=?' : "status<>'deleted'"} AND
    (instr(lower(key),?) OR instr(lower(title),?) OR instr(lower(error),?))`
   const params = [source.id, ...(status ? [status] : []), q, q, q]
   const total = db.one('SELECT count(*) n ' + from, ...params)!.n
   const rows = db.rows(
-    `SELECT id,key,title,status,error,path,revision ${from}
+    `SELECT id,key,title,status,displayStatus,mediaState,mediaMessage,error,path,revision ${from}
    ORDER BY CASE status WHEN 'error' THEN 0 WHEN 'missing' THEN 1 ELSE 2 END,key LIMIT ? OFFSET ?`,
     ...params,
     limit,
@@ -64,10 +67,18 @@ export function sourceFiles(db: SyncStore, l: string, x: Row) {
         (row.status === 'available' && !!emptyPages?.length))
     return {
       ...row,
-      error: explainOldWordError(row.error),
+      status: row.displayStatus,
+      error:
+        row.mediaMessage ||
+        (['running', 'queued', 'paused'].includes(row.displayStatus) ? '' : explainOldWordError(row.error)),
       code: !!language(row.key),
       canOpen: canOpen({ ...row, path }),
-      ocr,
+      ocr:
+        (!row.mediaState && ocr) ||
+        (row.status === 'error' &&
+          !row.mediaState &&
+          row.displayStatus !== 'blank' &&
+          /\.(png|jpe?g|webp)$/i.test(path || '')),
       level,
       pageCount,
       textPages,
@@ -119,7 +130,7 @@ export function runFiles(db: SyncStore, l: string, x: Row) {
   const types = {
     changed: "f.kind<>'跳过'",
     skipped: "f.kind='跳过'",
-    error: review ? '0' : explained,
+    error: review ? '0' : explained + " AND f.reason NOT LIKE '图片已保存%'",
     review: review ? explained : '0',
     '': '1',
   }
@@ -139,7 +150,7 @@ export function runFiles(db: SyncStore, l: string, x: Row) {
   return {
     items: rows.map(({ path, status, ...row }) => ({
       ...row,
-      ...(review && row.kind !== '跳过' && row.reason
+      ...((review || row.reason?.startsWith('图片已保存')) && row.kind !== '跳过' && row.reason
         ? { note: row.reason, reason: undefined }
         : { reason: explainOldWordError(row.reason, true) }),
       code: !!language(row.to),
@@ -159,7 +170,9 @@ export async function inspectLocal(db: SyncStore, env: Environment, l: string, x
   const snapshot = await scan({ source, signal, preview: true, ...(await storage(env, l)) })
   ensure(db.source(l, x.id).revision === source.revision, '来源已更改，请重新核对')
   const errors = new Set(
-    db.rows("SELECT key FROM sync_docs WHERE sourceId=? AND status='error'", source.id).map((r) => r.key),
+    db
+      .rows('SELECT key FROM ' + db.mediaDocs() + " WHERE sourceId=? AND displayStatus='error'", source.id)
+      .map((r) => r.key),
   )
   return {
     matched: snapshot.rows.length,

@@ -5,7 +5,7 @@ import { constants } from 'node:fs'
 import { z } from 'zod'
 import { digest, type Config, type FetchContext, type Snapshot, type RecordData } from './types.ts'
 import { ensure, execute, pathEnv, SyncFailure } from './process.ts'
-import { rejection, formatOf, readStable } from './files.ts'
+import { IgnoreRules, rejection, formatOf, readStable } from './files.ts'
 import { externalPath, isPrivate } from './storage.ts'
 
 const safeUrl = z
@@ -326,52 +326,14 @@ export async function pullGit({
   const rows: RecordData[] = []
   const skippedItems: NonNullable<Snapshot['skippedItems']> = []
   const prefix = c.subdir ? c.subdir + '/' : ''
-  let found = !prefix
-  for (const line of listing) {
-    if (!line) continue
-    const tab = line.indexOf('\t'),
-      key = line.slice(tab + 1)
-    if (!key.startsWith(prefix)) continue
-    found = true
-    const [mode, kind, oid, size] = line.slice(0, tab).split(/\s+/)
-    const reason =
-      mode === '120000'
-        ? '符号链接'
-        : !/^100(644|755)$/.test(mode) || kind !== 'blob'
-          ? '非普通文件'
-          : origin && isPrivate(privateRoots, join(origin, key))
-            ? '插件内部目录'
-            : excludedPath(key) ||
-              (prefix && prefix.split('/').some((p) => p.startsWith('.'))
-                ? '隐藏文件或目录'
-                : rejection(c, key.slice(prefix.length))) ||
-              (Number(size) > c.maxMB * 1024 * 1024 ? '超过 ' + c.maxMB + ' MiB' : '')
-    if (reason) {
-      skippedItems.push({ kind: '跳过', to: key, reason })
-      continue
-    }
-    const rename = renames.get(key)
-    const old = hashes?.get(key + '\0' + oid)
-    rows.push({
-      key,
-      hash: old || '',
-      size: Number(size),
-      format: formatOf(key),
-      identity: oid,
-      title: basename(key),
-      remote: current,
-      location: c.location + ' @ ' + current + ' · ' + key,
-      previous: rename?.key,
-      uncertain: rename?.uncertain,
-    })
-  }
-  ensure(found, '未找到配置的 Git 子目录，请检查分支与路径')
-  if (!preview) {
-    const requested = rows.filter((r) => !r.hash)
+  async function readBlobs(
+    requested: Pick<RecordData, 'hash' | 'identity' | 'size' | 'bytes' | 'staged'>[],
+    rulesOnly = false,
+  ) {
     // Read immutable blobs, never check out files or apply repository filters.
     // Keep one bounded batch in memory. Stage larger imports in the
     // private run directory so cancellation and commit share cleanup.
-    const spill = runId && requested.reduce((n, r) => n + r.size!, 0) > 8 * 1024 * 1024
+    const spill = !rulesOnly && runId && requested.reduce((n, r) => n + r.size!, 0) > 8 * 1024 * 1024
     if (spill) await mkdir(cachePath('staging', runId!), { recursive: true, mode: 0o700 })
     let cursor = 0
     while (cursor < requested.length) {
@@ -408,6 +370,73 @@ export async function pullGit({
         offset = header + 2 + size
       }
     }
+  }
+  const rules = new IgnoreRules()
+  if (c.gitignore !== false) {
+    const files: { base: string; identity: string; size: number; hash: string; bytes?: Buffer }[] = []
+    let total = 0
+    for (const line of listing) {
+      const tab = line.indexOf('\t'),
+        key = line.slice(tab + 1)
+      if (key !== '.gitignore' && !key.endsWith('/.gitignore')) continue
+      const base = key.slice(0, -10)
+      if (!(base.startsWith(prefix) || prefix.startsWith(base)) || excludedPath(key)) continue
+      const [mode, kind, oid, size] = line.slice(0, tab).split(/\s+/)
+      if (!/^100(644|755)$/.test(mode) || kind !== 'blob') continue
+      total += Number(size)
+      ensure(
+        files.length < 2048 && Number(size) <= 256 * 1024 && total <= 4 * 1024 * 1024,
+        '来源中的 .gitignore 规则过大，请精简规则',
+      )
+      files.push({ base, identity: oid, size: Number(size), hash: '' })
+    }
+    await readBlobs(files, true)
+    for (const file of files) rules.add(file.base, file.bytes!)
+  }
+  let found = !prefix
+  for (const line of listing) {
+    if (!line) continue
+    const tab = line.indexOf('\t'),
+      key = line.slice(tab + 1)
+    if (!key.startsWith(prefix)) continue
+    found = true
+    const [mode, kind, oid, size] = line.slice(0, tab).split(/\s+/)
+    const reason =
+      mode === '120000'
+        ? '符号链接'
+        : !/^100(644|755)$/.test(mode) || kind !== 'blob'
+          ? '非普通文件'
+          : origin && isPrivate(privateRoots, join(origin, key))
+            ? '插件内部目录'
+            : excludedPath(key) ||
+              (prefix && prefix.split('/').some((p) => p.startsWith('.'))
+                ? '隐藏文件或目录'
+                : rules.excludes(key)
+                  ? '匹配 .gitignore'
+                  : rejection(c, key.slice(prefix.length))) ||
+              (Number(size) > c.maxMB * 1024 * 1024 ? '超过 ' + c.maxMB + ' MiB' : '')
+    if (reason) {
+      skippedItems.push({ kind: '跳过', to: key, reason })
+      continue
+    }
+    const rename = renames.get(key)
+    const old = hashes?.get(key + '\0' + oid)
+    rows.push({
+      key,
+      hash: old || '',
+      size: Number(size),
+      format: formatOf(key),
+      identity: oid,
+      title: basename(key),
+      remote: current,
+      location: c.location + ' @ ' + current + ' · ' + key,
+      previous: rename?.key,
+      uncertain: rename?.uncertain,
+    })
+  }
+  ensure(found, '未找到配置的 Git 子目录，请检查分支与路径')
+  if (!preview) {
+    await readBlobs(rows.filter((r) => !r.hash))
   }
   return { rows, full: true, skipped: skippedItems.length, skippedItems, rewritten, cursor: current }
 }

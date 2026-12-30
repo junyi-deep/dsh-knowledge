@@ -1,4 +1,4 @@
-import { waitingForImage } from './upload'
+import { waitingForImage, mediaLabels, mediaNotice } from './upload'
 import { useState, useCallback, useEffect, useRef, type ReactNode } from 'react'
 import {
   ArrowLeft,
@@ -638,7 +638,7 @@ function Workspace(
                         {lib.pendingIndex ? ' · ' + lib.pendingIndex + ' 份建索引中' : ''}
                       </span>
                       {rule.issue && items.length > 0 ? (
-                        <Btn tip="批量重试本页异常资料" onClick={() => modal('repair', { items })}>
+                        <Btn tip="批量重试本页待识别和异常资料" onClick={() => modal('repair', { items })}>
                           <RefreshCw />
                           批量重试
                         </Btn>
@@ -646,10 +646,20 @@ function Workspace(
                         !!lib.issues && (
                           <Btn
                             tip="只看无法使用的资料"
-                            className="k-danger"
+                            className={lib.failures ? 'k-danger' : ''}
                             onClick={() => reset('doc', { issue: true })}
                           >
-                            {lib.issues} 份异常
+                            {[
+                              ['待识别', lib.waiting],
+                              ['排队中', lib.queued],
+                              ['处理中', lib.running],
+                              ['已暂停', lib.paused],
+                              ['未检测到文字', lib.blank],
+                              ['异常', lib.failures ?? lib.issues],
+                            ]
+                              .filter(([, n]) => n)
+                              .map(([label, n]) => label + ' ' + n)
+                              .join(' · ')}
                           </Btn>
                         )
                       )}
@@ -731,7 +741,9 @@ function Workspace(
                             <b className="k-truncate">{r.title}</b>
                             <span className="k-truncate">
                               {r.error ? (
-                                <span className={waitingForImage(r) ? 'k-hint' : 'k-danger'}>{r.error}</span>
+                                <span className={waitingForImage(r) ? 'k-hint' : 'k-danger'}>
+                                  {mediaNotice(r)}
+                                </span>
                               ) : r.code ? (
                                 [r.source, r.code.language, r.code.path].filter(Boolean).join(' · ')
                               ) : (
@@ -750,7 +762,7 @@ function Workspace(
                             </span>
                           </span>
                           {waitingForImage(r) ? (
-                            <span className="k-hint">待识别</span>
+                            <span className="k-hint">{mediaLabels[r.mediaState] || '待识别'}</span>
                           ) : (
                             status[r.status] && <span className="k-danger">{status[r.status]}</span>
                           )}

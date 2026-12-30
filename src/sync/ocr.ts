@@ -1,5 +1,5 @@
 import { execute, ensure, SyncFailure } from './process.ts'
-import { isImage, renderMedia } from './media.ts'
+import { isImage, renderMedia, imageTiles } from './media.ts'
 import { windowsOcr, windowsOcrLanguages } from './windows-ocr.ts'
 
 const windows = process.platform === 'win32'
@@ -121,6 +121,7 @@ export async function recognizeMedia(
   format: string,
   pages: number[],
   signal: AbortSignal,
+  onPage?: (page: number, text: string) => void,
 ): Promise<string[]> {
   signal.throwIfAborted()
   ensure(bytes.length > 0 && bytes.length <= 100 * 1024 * 1024, '文件大小异常')
@@ -131,16 +132,27 @@ export async function recognizeMedia(
     '页码无效',
   )
   if (!pages.length) return []
+  if (isImage(format)) {
+    const tiles = await imageTiles(bytes, signal)
+    if (tiles) {
+      const results: string[] = []
+      if (windows) results.push(...(await windowsOcr(tiles.indices, tiles.raster, signal)))
+      else
+        for (const index of tiles.indices) {
+          const jpeg = Buffer.from(await tiles.raster(index), 'base64')
+          results.push(...(await recognizeMedia(jpeg, 'jpeg', [1], signal)))
+        }
+      const text = results.filter(Boolean).join('\n')
+      return pages.map((page) => {
+        onPage?.(page, text)
+        return text
+      })
+    }
+  }
+  const raster = async (page: number) => (await renderMedia(bytes, format, page, signal)).data
+  if (windows) return windowsOcr(pages, raster, signal, onPage)
   const info = await ocrStatus(signal)
   ensure(info.available, info.message)
-  const raster = async (page: number) =>
-    Buffer.from((await renderMedia(bytes, format, page, signal)).data, 'base64')
-  if (windows) {
-    const output: string[] = []
-    for (const page of pages)
-      output.push((await windowsOcr(await raster(page), signal)).replaceAll('\0', ' '))
-    return output
-  }
   const indices = pages.map((page) => page - 1)
   const output = await execute(
     '/usr/bin/osascript',
@@ -151,7 +163,7 @@ export async function recognizeMedia(
       label: '本地文字识别',
       timeout: 100000 + pages.length * 5000,
       maxBytes: 20 * 1024 * 1024,
-      input: format === 'pdf' ? bytes : await raster(1),
+      input: format === 'pdf' ? bytes : Buffer.from(await raster(1), 'base64'),
     },
   )
   let rows: unknown
@@ -162,5 +174,9 @@ export async function recognizeMedia(
     throw new SyncFailure('PDF 限制复制，请使用有权提取文字的版本')
   if (!Array.isArray(rows) || rows.length !== indices.length || rows.some((r) => typeof r !== 'string'))
     throw new SyncFailure('本地识别结果不完整，请拆分 PDF 或补上文字层后重试')
-  return rows.map((v: string) => v.replaceAll('\0', ' '))
+  return rows.map((v: string, k: number) => {
+    const text = v.replaceAll('\0', ' ')
+    onPage?.(pages[k], text)
+    return text
+  })
 }

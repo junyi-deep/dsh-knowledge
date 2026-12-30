@@ -253,6 +253,7 @@ export function RetryImports({
   const docs = rows.filter((r) => r.sourceId === 'manual')
   async function retry() {
     const messages: string[] = []
+    let mediaQueued = 0
     let completed = 0,
       queued = 0
     try {
@@ -270,7 +271,22 @@ export function RetryImports({
       for (const d of docs) {
         set(d.title)
         try {
-          const result = await call('import.retry', { id: d.id })
+          if (['running', 'queued', 'paused', 'blank'].includes(d.mediaState)) continue
+          if (d.mediaState === 'failed') {
+            const r = await call('media.control', {
+              sourceId: 'manual',
+              docId: d.id,
+              revision: d.revision,
+              action: 'retry',
+            })
+            mediaQueued += r.count
+            continue
+          }
+          const result = await call('import.retry', { id: d.id, confirmed: true })
+          if (result.queued) {
+            mediaQueued++
+            continue
+          }
           if (result.status === 'available') completed++
           else messages.push(d.title + ' · ' + result.error)
         } catch (e: any) {
@@ -281,11 +297,20 @@ export function RetryImports({
       set('')
       refresh()
     }
-    show(['来源已排队 ' + queued + ' 个 · 已恢复手动资料 ' + completed + ' 份', ...messages])
+    show([
+      '来源已排队 ' +
+        queued +
+        ' 个 · 识别任务已排队 ' +
+        mediaQueued +
+        ' 份 · 已恢复手动资料 ' +
+        completed +
+        ' 份',
+      ...messages,
+    ])
   }
   return (
     <Modal
-      title="重试本页异常项"
+      title="重试本页待识别和异常项"
       close={() => {
         if (!progress) close()
       }}
@@ -309,7 +334,7 @@ export function RetryImports({
           </p>
           {!!sources.length && (
             <p className="k-hint">
-              同步会检查这些来源的全部文件，沿用识别和图片解析设置，可能运行拉取脚本或向已授权模型发送资料。
+              待识别图片会在本机识别，已暂停任务保持暂停。同步会检查这些来源的全部文件，沿用识别和图片解析设置，可能运行拉取脚本或向已授权模型发送资料。
             </p>
           )}
           <div className="k-filequeue scroll">

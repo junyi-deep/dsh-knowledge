@@ -32,6 +32,9 @@ const states: Record<string, [typeof CheckCircle2, string]> = {
   已启用: [CheckCircle2, 'ok'],
   已同步: [CheckCircle2, 'ok'],
   运行中: [LoaderCircle, 'info'],
+  待识别: [Clock3, 'muted'],
+  处理中: [LoaderCircle, 'info'],
+  未检测到文字: [CircleMinus, 'muted'],
   排队中: [Clock3, 'info'],
   已取消: [Ban, 'muted'],
   已暂停: [CirclePause, 'warn'],
@@ -94,6 +97,11 @@ export function SkipReasons({ reasons }: { reasons?: Record<string, number> }) {
 const labels: Record<string, string> = {
   available: '已同步',
   error: '提取失败',
+  blank: '未检测到文字',
+  waiting: '待识别',
+  queued: '排队中',
+  running: '处理中',
+  paused: '已暂停',
   missing: '失联',
   deleted: '移除',
 }

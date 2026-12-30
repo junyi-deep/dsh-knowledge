@@ -1,3 +1,4 @@
+import ignore from 'ignore'
 import { constants } from 'node:fs'
 import { parallel } from './parallel.ts'
 import { lstat, open, readdir, stat } from 'node:fs/promises'
@@ -26,6 +27,51 @@ function protectedName(name: string) {
   if (excludedPath(name)) return excludedPath(name)
   if (sensitive.test(name)) return '临时、依赖或敏感文件'
 }
+// Bases use slash-separated paths relative to the source and end in '/'.
+// Test each ancestor so a nested negation cannot resurrect a pruned directory.
+export class IgnoreRules {
+  private sets = new Map<string, ReturnType<typeof ignore>>()
+  private bytes = 0
+  add(base: string, bytes: Buffer) {
+    this.bytes += bytes.length
+    ensure(
+      bytes.length <= 256 * 1024 && this.bytes <= 4 * 1024 * 1024 && this.sets.size < 2048,
+      '来源中的 .gitignore 规则过大，请精简规则',
+    )
+    this.sets.set(base, ignore({ ignorecase: process.platform === 'win32' }).add(bytes.toString('utf8')))
+  }
+  excludes(key: string) {
+    if (!this.sets.size) return false
+    const bases = ['']
+    for (let i = key.indexOf('/'); ; i = key.indexOf('/', i + 1)) {
+      const target = i < 0 ? key : key.slice(0, i + 1)
+      let excluded = false
+      for (const base of bases) {
+        const result = this.sets.get(base)?.test(target.slice(base.length))
+        if (result?.ignored) excluded = true
+        if (result?.unignored) excluded = false
+      }
+      if (excluded) return true
+      if (i < 0 || target === key) return false
+      if (this.sets.has(target)) bases.push(target)
+    }
+  }
+}
+function matchRules(list: string, key: string) {
+  return list
+    .split(',')
+    .map((p) => p.trim().replaceAll('\\', '/'))
+    .filter(Boolean)
+    .some((p) => matchesGlob(p.includes('/') ? key : basename(key), p))
+}
+function excludedByUser(c: Config, key: string, dir = false) {
+  if (!c.exclude) return false
+  const parts = key.split('/')
+  return parts.some((_, i) => {
+    const path = parts.slice(0, i + 1).join('/')
+    return matchRules(c.exclude, path) || ((dir || i < parts.length - 1) && matchRules(c.exclude, path + '/'))
+  })
+}
 export function rejection(c: Config, key: string) {
   for (const part of key.split('/')) {
     const reason = protectedName(part)
@@ -39,15 +85,10 @@ export function rejection(c: Config, key: string) {
       '不支持的格式 · ' +
       (/^[a-z0-9]{1,12}$/.test(format) ? format.toUpperCase() : format ? '其他' : '无扩展名')
     )
-  function match(list: string) {
-    return list
-      .split(',')
-      .map((p) => p.trim())
-      .filter(Boolean)
-      .some((p) => matchesGlob(p.includes('/') ? key : basename(key), p))
-  }
-  if (c.include && !match(c.include)) return '未匹配包含规则'
-  if (match(c.exclude)) return '匹配排除规则'
+  if (c.include && !matchRules(c.include, key)) return '未匹配包含规则'
+  if (excludedByUser(c, key)) return '匹配排除规则'
+  if (c.content === 'images' && !isImage(format)) return '仅纳入图片'
+  if (c.content === 'documents' && isImage(format)) return '仅纳入文档'
   if (code && c.content !== 'auto' && c.content !== 'code') return omittedCode
   if (!code && c.content === 'code') return '仅纳入源码'
 }
@@ -99,6 +140,7 @@ export async function scan(
   const root = await stat(canonical, { bigint: true })
   const rows: RecordData[] = []
   const skippedItems: NonNullable<Snapshot['skippedItems']> = []
+  const rules = new IgnoreRules()
   const visit = async (file: string) => {
     signal.throwIfAborted()
     const key = isFile ? basename(file) : relativeName(canonical, file)
@@ -112,9 +154,18 @@ export async function scan(
     }
     const entry = await lstat(file)
     if (entry.isSymbolicLink()) return skip('符号链接')
+    if (key && rules.excludes(key + (entry.isDirectory() ? '/' : ''))) return skip('匹配 .gitignore')
     if (entry.isDirectory()) {
+      if (key && excludedByUser(c, key, true)) return skip('匹配排除规则')
       if (!c.recursive && key) return skip('未启用递归扫描')
       const entries = await readdir(file)
+      if (c.gitignore !== false && entries.includes('.gitignore')) {
+        const ruleFile = join(file, '.gitignore')
+        if ((await lstat(ruleFile)).isFile()) {
+          ensure(inside(canonical, await externalPath(privateRoots, ruleFile)), '排除规则路径越界')
+          rules.add(key ? key + '/' : '', (await readStable(ruleFile, 256 * 1024, signal)).bytes)
+        }
+      }
       for (const child of entries) await visit(join(file, child))
       return
     }

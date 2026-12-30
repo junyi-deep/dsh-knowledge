@@ -1,4 +1,5 @@
 import { Children, useState, useEffect, useRef, type ReactNode } from 'react'
+import { CodeSnippet } from './Syntax'
 import { Original } from './Original'
 import { AnalyzeTags, TagEditor } from './Tags'
 import Markdown from 'react-markdown'
@@ -42,6 +43,14 @@ export function Markup({
       <Markdown
         skipHtml
         components={{
+          code: ({ children, className }) => {
+            const language = className?.match(/(?:^|\s)language-([^\s]+)/)?.[1]
+            return language && typeof children === 'string' ? (
+              <CodeSnippet language={language} text={children.replace(/\n$/, '')} />
+            ) : (
+              <code className={className}>{children}</code>
+            )
+          },
           p: ({ children }) => <p>{linkCitations(children)}</p>,
           li: ({ children }) => <li>{linkCitations(children)}</li>,
           img: ({ alt }) => <span>{alt}</span>,
@@ -285,6 +294,7 @@ export function Ask({
       segment: e.segment,
       offset: e.offset,
       code: e.code,
+      query: e.code ? result?.question : undefined,
     })
   }
   const body = (
@@ -359,7 +369,17 @@ export function Ask({
                 [{j + 1}] {e.hops ? e.hops + ' 跳关联 · ' : ''}
                 {e.title} · {e.locator}
               </span>
-              {result.mode === 'extract' && <span className="k-evidence-text">{e.text}</span>}
+              {result.mode === 'extract' &&
+                (e.code ? (
+                  <CodeSnippet
+                    text={e.text}
+                    language={e.code.language}
+                    start={e.code.start}
+                    query={result.question}
+                  />
+                ) : (
+                  <span className="k-evidence-text">{e.text}</span>
+                ))}
             </Btn>
           ))}
           {result.mode !== 'empty' && result.evidence.length > 0 && (

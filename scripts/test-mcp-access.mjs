@@ -19,7 +19,11 @@ function raw({ endpoint, id, token }, op, input = {}, fields = {}) {
     const client = createConnection(endpoint)
     let reply = ''
     client.setEncoding('utf8')
-    client.once('connect', () => client.end(JSON.stringify({ id, token, op, input, ...fields })))
+    client.once('connect', () => {
+      const payload = JSON.stringify({ id, token, op, input, ...fields })
+      if (process.platform === 'win32') client.write(payload + '\n')
+      else client.end(payload)
+    })
     client.on('data', (s) => (reply += s))
     client.once('error', fail)
     client.once('end', () => {

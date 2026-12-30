@@ -36,20 +36,35 @@ function Wait-RecognitionOperation($operation, [Type] $type) {
 $language = $available | Where-Object { $_.LanguageTag -like 'zh-Hans*' -or $_.LanguageTag -like 'zh-CN*' } | Select-Object -First 1
 if (-not $language) { $language = $available | Select-Object -First 1 }
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($language)
-$buffer = New-Object System.IO.MemoryStream
-[Console]::OpenStandardInput().CopyTo($buffer)
-$stream = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
-$writer = [Windows.Storage.Streams.DataWriter]::new($stream.GetOutputStreamAt(0))
-$writer.WriteBytes($buffer.ToArray())
-$null = Wait-RecognitionOperation ($writer.StoreAsync()) ([uint32])
-$stream.Seek(0)
-$decoder = Wait-RecognitionOperation ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$bitmap = Wait-RecognitionOperation ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$result = Wait-RecognitionOperation ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-foreach ($line in $result.Lines) { [Console]::WriteLine($line.Text) }
+while ($null -ne ($line = [Console]::ReadLine())) {
+  if (!$line.Length) { break }
+  $stream = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
+  $writer = [Windows.Storage.Streams.DataWriter]::new($stream.GetOutputStreamAt(0))
+  $bitmap = $null
+  try {
+    $writer.WriteBytes([Convert]::FromBase64String($line))
+    $null = Wait-RecognitionOperation ($writer.StoreAsync()) ([uint32])
+    $stream.Seek(0)
+    $decoder = Wait-RecognitionOperation ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $bitmap = Wait-RecognitionOperation ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $result = Wait-RecognitionOperation ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+    $text = ($result.Lines | ForEach-Object { $_.Text }) -join [char]10
+    [Console]::WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$text)))
+    [Console]::Out.Flush()
+  } finally {
+    if ($bitmap) { $bitmap.Dispose() }
+    $writer.Dispose()
+    $stream.Dispose()
+  }
+}
 `
 
-async function invoke(program: string, signal: AbortSignal, input?: Buffer) {
+async function invoke(
+  program: string,
+  signal: AbortSignal,
+  exchange?: Parameters<typeof execute>[2]['exchange'],
+  pages = 0,
+) {
   const root = process.env.SystemRoot || 'C:\\Windows'
   return execute(
     join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
@@ -59,9 +74,9 @@ async function invoke(program: string, signal: AbortSignal, input?: Buffer) {
       env: { SystemRoot: root, windir: root, TEMP: process.env.TEMP || join(root, 'Temp') },
       cwd: root,
       label: 'Windows 本地文字识别',
-      timeout: input ? 60000 : 15000,
-      maxBytes: input ? 2 * 1024 * 1024 : 8192,
-      input,
+      timeout: exchange ? 60000 + pages * 15000 : 15000,
+      maxBytes: 8192,
+      exchange,
     },
   )
 }
@@ -74,11 +89,42 @@ export async function windowsOcrLanguages(signal: AbortSignal) {
     .filter((v) => /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(v))
 }
 
-export async function windowsOcr(input: Buffer, signal: AbortSignal) {
-  try {
-    return (await invoke(recognize, signal, input)).toString('utf8').trim()
-  } catch {
-    signal.throwIfAborted()
-    throw new SyncFailure('Windows 文字识别失败，请检查是否安装了对应的 OCR 语言包，或选择支持图片的模型')
-  }
+// Keep only one page in flight. A blank request closes the process, while
+// a blank response is a valid page without text. Base64 preserves line breaks.
+export async function windowsOcr(
+  pages: number[],
+  raster: (page: number) => Promise<string>,
+  signal: AbortSignal,
+  onPage?: (page: number, text: string) => void,
+) {
+  const output: string[] = []
+  await invoke(
+    recognize,
+    signal,
+    async (stream, send) => {
+      const next = async () => {
+        signal.throwIfAborted()
+        send((output.length === pages.length ? '' : await raster(pages[output.length])) + '\n')
+      }
+      await next()
+      let pending = ''
+      for await (const chunk of stream) {
+        pending += chunk.toString('ascii')
+        if (pending.length > 3 * 1024 * 1024) throw new SyncFailure('单页识别结果过大')
+        if (!pending.endsWith('\n')) continue
+        const encoded = pending.trim()
+        const bytes = Buffer.from(encoded, 'base64')
+        if (output.length >= pages.length || bytes.toString('base64') !== encoded)
+          throw new SyncFailure('识别结果无效')
+        const text = bytes.toString('utf8').replaceAll('\0', ' ').trim()
+        onPage?.(pages[output.length], text)
+        output.push(text)
+        pending = ''
+        await next()
+      }
+    },
+    pages.length,
+  )
+  if (output.length !== pages.length) throw new SyncFailure('Windows 文字识别结果不完整')
+  return output
 }

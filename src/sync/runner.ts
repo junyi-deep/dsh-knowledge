@@ -312,7 +312,10 @@ export class Runner {
       const checkLibrary = () =>
         ensure(libraryRoot(this.env, l) === paths.libraryDir, '知识库目录已变更，请重新同步')
       signal.throwIfAborted()
-      const previous = this.db.rows('SELECT * FROM sync_docs WHERE sourceId=?', source.id) as Mapping[]
+      const previous = this.db.rows(
+        'SELECT * FROM ' + this.db.mediaDocs() + ' WHERE sourceId=?',
+        source.id,
+      ) as Mapping[]
       const credential = config.credential ? await this.env.resolveCredential(config.credential) : undefined
       ensure(!config.credential || credential, '凭据未配置，请检查凭据引用')
       signal.throwIfAborted()
@@ -345,6 +348,7 @@ export class Runner {
         snapshot,
         row.decision ? JSON.parse(row.decision) : undefined,
         guard,
+        !!this.env.retryMedia,
       )
       diff = result.diff
       details = result.details
@@ -416,9 +420,13 @@ export class Runner {
         }
         this.db.run('UPDATE sync_sources SET cursor=? WHERE id=?', snapshot.cursor ?? null, source.id)
         this.env.sourceCommitted?.(source, snapshot.cursor)
+        const retried =
+          row.decision && JSON.parse(row.decision).retryErrors ? this.env.retryMedia?.(l, source.id) : 0
         const count = docs.length
         const msg = [
           count ? count + ' 份变更' : '无变更',
+          retried ? retried + ' 份识别任务已排队' : '',
+          diff!.counts['待识别'] ? diff!.counts['待识别'] + ' 张图片待识别' : '',
           diff!.counts['提取失败'] ? diff!.counts['提取失败'] + ' 份提取失败' : '',
           diff!.unchanged ? diff!.unchanged + ' 份未变化' : '',
           diff!.unchangedErrors ? diff!.unchangedErrors + ' 份上次失败未重试' : '',

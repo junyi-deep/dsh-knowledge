@@ -29,6 +29,7 @@ type Options = {
   input?: string | Buffer
   maxBytes?: number
   consume?: (stream: AsyncIterable<Buffer>) => Promise<void>
+  exchange?: (stream: AsyncIterable<Buffer>, send: (input: string) => void) => Promise<void>
   timeout?: number
   label: string
   git?: boolean
@@ -69,7 +70,13 @@ export function execute(command: string, args: string[], options: Options) {
       error = ''
     // A streaming consumer drives the pipe with backpressure. The byte budget
     // applies only to commands that intentionally return a single Buffer.
-    const consuming = options.consume?.(child.stdout).catch((err) => {
+    const consuming = (
+      options.exchange
+        ? options.exchange(child.stdout, (line) => {
+            child.stdin.write(line)
+          })
+        : options.consume?.(child.stdout)
+    )?.catch((err) => {
       stop(err instanceof Error ? err : new SyncFailure(label + '输出无效'))
     })
     if (!consuming) {
@@ -86,7 +93,7 @@ export function execute(command: string, args: string[], options: Options) {
       failure ??= new SyncFailure(label + '启动失败，请确认所需程序与目录可用')
     })
     child.stdin.on('error', () => {})
-    child.stdin.end(input)
+    if (!options.exchange) child.stdin.end(input)
     child.on('close', async (code) => {
       // A child can close its pipe while the final record is being staged.
       await consuming

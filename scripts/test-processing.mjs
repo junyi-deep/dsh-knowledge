@@ -107,6 +107,8 @@ try {
   const old = await call('item.get', { id: image.id })
   const target = { docId: image.id, sourceId, revision: old.revision }
   assert.equal((await status()).missing, 1)
+  assert.equal((await status()).waiting, 1)
+  assert.equal((await status()).failed, 0)
   assert.equal((await call('media.preview', { ...target, page: 1 })).mimeType, 'image/jpeg')
   await assert.rejects(call('media.preview', { ...target, page: 2 }))
   const config = { vision: 'figures', provider: 'test', model: 'vision', daily: 10, autoVision: true }
@@ -139,6 +141,16 @@ try {
   block = true
   const canceled = await upload('二页图.pdf', raster(2))
   await poll(canceled.id, 'running')
+  const parallelImage = await upload('独立队列.jpg', canvas.toBuffer('image/jpeg'))
+  await poll(parallelImage.id, 'running')
+  assert.equal((await status()).running, 2)
+  await call('media.control', {
+    sourceId,
+    docId: parallelImage.id,
+    revision: (await call('item.get', { id: parallelImage.id })).revision,
+    action: 'cancel',
+  })
+  assert.equal((await status()).running, 1)
   const stop = {
     sourceId,
     docId: canceled.id,
@@ -223,7 +235,33 @@ try {
   assert.equal(attempts, prior + 2)
   const next = await call('item.get', { id: illustrated.id })
   assert.equal((await call('media.start', { ...diagram, revision: next.revision, version: 4 })).count, 0)
-  await call('media.save', { sourceId, version: 4, config: { vision: 'off', autoVision: true } })
+  const used = (await status()).usage
+  const saveLimit = (version, daily, allowImages = true) =>
+    call('media.save', { sourceId, version, config: { ...config, daily }, allowImages })
+  await assert.rejects(saveLimit(4, null, false), /允许/)
+  for (const invalid of [0, -1, 1.5, 10001, '']) await assert.rejects(saveLimit(4, invalid), /额度/)
+  await saveLimit(4, used + 1)
+  const capped = await upload('额度.pdf', raster(4))
+  const paused = await poll(capped.id, 'paused')
+  assert.equal(paused.done, 1)
+  const calls = attempts
+  await saveLimit(5, null)
+  assert.equal((await status()).config.daily, null)
+  const retained = await poll(capped.id, 'paused')
+  assert.equal(retained.token, paused.token)
+  assert.equal(retained.done, 1)
+  assert.equal(attempts, calls)
+  await k.close()
+  k = await start()
+  await poll(capped.id, 'paused')
+  await call('media.control', { sourceId, docId: capped.id, revision: paused.revision, action: 'resume' })
+  assert.equal((await poll(capped.id, 'done')).done, 4)
+  assert.equal(attempts, calls + 3)
+  assert.equal((await status()).usage, used + 4)
+  await saveLimit(6, 1)
+  const limited = await upload('恢复上限.pdf', raster(5))
+  assert.equal((await poll(limited.id, 'paused')).done, 0)
+  await call('media.save', { sourceId, version: 7, config: { vision: 'off', autoVision: true } })
   assert.equal((await call('media.policy', { sourceId })).config.autoVision, false)
   console.log(
     'Legacy audit, repair, image consent, visual citations, page selection, automatic vision, retry, pause, restart, revocation passed',
@@ -238,6 +276,20 @@ try {
       mode: 'ocr',
       confirmed: true,
     })
+    if (process.platform === 'win32') {
+      let progress
+      for (let k = 0; k < 1200; k++) {
+        progress = (await status()).items.find((r) => r.id === many.id)
+        if (progress.done > 0) break
+        await wait(60)
+      }
+      assert(progress.done > 0 && progress.done < 32)
+      const target = { sourceId, docId: many.id, revision: d.revision }
+      await call('media.control', { ...target, action: 'pause' })
+      const paused = await poll(many.id, 'paused')
+      assert(paused.done >= progress.done)
+      await call('media.control', { ...target, action: 'resume' })
+    }
     const done = await poll(many.id, 'done', 380000)
     assert.equal(done.ocr, 33)
     assert.equal(done.done, 33)

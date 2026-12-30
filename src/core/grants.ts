@@ -212,6 +212,37 @@ export function publicUrl(value: unknown) {
   return url.href
 }
 
+// Read provenance only after scope and revision validation. The sync key
+// is relative for files, but may be an opaque external ID for scripts.
+// Never pass kb_items.path/location, credentials or the source root through.
+export function publicOrigin(s: Store, libraryId: string, id: string, revision: string, sourceId: string) {
+  if (sourceId === 'manual') return { sourceId, source: '手动添加', sourceKind: 'manual' }
+  const row = s.one(
+    `SELECT a.name,a.kind,d.key,d.remote,d.url FROM sync_sources a JOIN sync_docs d ON d.sourceId=a.id
+     WHERE a.libraryId=? AND a.id=? AND a.deleted=0 AND d.id=? AND d.revision=? AND d.status='available'`,
+    libraryId,
+    sourceId,
+    id,
+    revision,
+  )
+  if (!row) return {}
+  const source = /^(?:[/\\]|[a-z]:|[\w+.-]+:\/\/)/i.test(row.name) ? '知识源' : row.name
+  const base = { sourceId, source, sourceKind: row.kind }
+  if (row.kind === 'wiki') {
+    const url = publicUrl(row.url)
+    return url ? { ...base, url } : base
+  }
+  const relativePath =
+    typeof row.key === 'string' &&
+    row.key.length <= 4096 &&
+    !/[:\\\p{Cc}]|(?:^|\/)(?:\.{0,2})(?:\/|$)/u.test(row.key)
+      ? row.key
+      : undefined
+  const commit =
+    row.kind === 'git' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(row.remote) ? row.remote : undefined
+  return { ...base, ...(relativePath ? { relativePath } : {}), ...(commit ? { commit } : {}) }
+}
+
 // A reference is an opaque ticket to the excerpt already returned in this
 // session. An expansion rechecks the current grant and document revision.
 type Ticket = {
@@ -272,7 +303,8 @@ export function agentHit(s: Store, actor: Actor, g: Row, r: Row, kind: string) {
     pageId: ticket,
     revision: item.revision,
     name: item.title,
-    ...(r.code ? { code: r.code, source: r.source } : {}),
+    ...publicOrigin(s, g.libraryId, item.id, item.revision, item.sourceId),
+    ...(r.code ? { code: r.code } : {}),
     locator,
     segment: r.segment,
     offset: r.offset,
@@ -286,7 +318,7 @@ function resolveTicket(s: Store, actor: Actor, g: Row, ticket: string) {
   if (!t || t.actor !== key(actor) || t.libraryId !== g.libraryId || t.version !== g.version) return
   s.paths.require('library', g.libraryId)
   const row = eligible(s, g, t.id, t.revision)
-  if (row && row.kind === t.kind) return { ...t, title: row.title }
+  if (row && row.kind === t.kind) return { ...t, title: row.title, sourceId: row.sourceId }
 }
 export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string, input: Row) {
   const hit = resolveTicket(s, actor, g, ticket)
@@ -298,13 +330,8 @@ export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string, inpu
     id,
     revision,
   )
-  const origin = code
-    ? {
-        code,
-        source: s.one('SELECT name FROM sync_sources WHERE libraryId=? AND id=?', libraryId, code.sourceId)
-          ?.name,
-      }
-    : {}
+  const origin = publicOrigin(s, libraryId, id, revision, hit.sourceId)
+  const metadata = code ? { ...origin, code } : origin
   if (positionRequested(input)) {
     const { chunks, ...navigation } = readWindow(
       s,
@@ -322,6 +349,7 @@ export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string, inpu
     const sources = chunks.map((c) => ({
       doc: id,
       title,
+      ...origin,
       locator: publicLocator(c.location) || '第 ' + ((c.segment ?? 0) + 1) + ' 段',
       sourceRev: revision,
       quote: c.quote,
@@ -344,7 +372,7 @@ export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string, inpu
         docId: id,
         libraryId,
         name: title,
-        ...origin,
+        ...metadata,
         revision,
         text,
         tags: [],
@@ -361,7 +389,7 @@ export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string, inpu
       docId: id,
       libraryId,
       name: title,
-      ...origin,
+      ...metadata,
       revision,
       text: quote,
       tags: [],
@@ -370,6 +398,7 @@ export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string, inpu
       {
         doc: id,
         title,
+        ...origin,
         locator,
         segment: hit.segment,
         offset: hit.offset,

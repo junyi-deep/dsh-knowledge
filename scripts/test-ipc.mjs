@@ -284,6 +284,10 @@ try {
   const read = await json('read', pageId)
   assert.equal(read.page.text, quote)
   assert.equal(read.sources[0].id, doc.id)
+  for (const item of [search.results[0], read.page, read.sources[0]]) {
+    assert.equal(item.source, '手动添加')
+    assert.equal(item.sourceKind, 'manual')
+  }
   assert.equal((await json('read', pageId, '--segment', '0')).page.text, quote)
   assert.equal((await json('search', '他库密文')).total, 0)
   assert.doesNotMatch(JSON.stringify({ search, read }), forbidden)

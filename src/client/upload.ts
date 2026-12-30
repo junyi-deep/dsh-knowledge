@@ -1,6 +1,17 @@
 import type { Call, Row } from './common'
 
-export const waitingForImage = (doc: Row) => doc.status === 'error' && doc.error?.startsWith('图片已保存')
+export const mediaLabels: Row = {
+  blank: '未检测到文字',
+  waiting: '待识别',
+  queued: '排队中',
+  running: '处理中',
+  paused: '已暂停',
+  failed: '处理失败',
+}
+export const waitingForImage = (doc: Row) =>
+  doc.status === 'error' &&
+  (doc.mediaState ? doc.mediaState !== 'failed' : doc.error?.startsWith('图片已保存'))
+export const mediaNotice = (doc: Row) => doc.mediaMessage || mediaLabels[doc.mediaState] || doc.error
 export const hasMedia = (f: File) => /\.(pdf|jpe?g|png|webp)$/i.test(f.name)
 export function autoImageNotice(policy?: Row) {
   const c = policy?.config

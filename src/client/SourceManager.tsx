@@ -331,6 +331,7 @@ function RunOverview({
             尝试: row.attempt != null ? row.attempt + ' 次' : null,
             匹配: diff?.matched,
             文档: content?.documents,
+            图片: content?.images,
             源码: content?.code,
             运行编号: row.id,
           }}
@@ -345,12 +346,7 @@ function RunOverview({
             {!committed ? (
               <strong>预计变更 · 尚未写入</strong>
             ) : (
-              diff.matched != null && (
-                <span>
-                  可用{' '}
-                  {Math.max(0, diff.matched - (diff.counts?.['提取失败'] || 0) - (diff.unchangedErrors || 0))}
-                </span>
-              )
+              diff.matched != null && <span>匹配 {diff.matched}</span>
             )}
             {Object.entries(diff.counts || {}).map(([key, count]) =>
               (key === '跳过' || key === '提取失败') && diff.detailsVersion === 1 ? (
@@ -479,20 +475,28 @@ function Picker({
   )
 }
 
-const contentNames: Record<string, string> = { auto: '自动识别', docs: '仅文档', code: '仅源码' }
+const contentNames: Record<string, string> = {
+  auto: '自动识别',
+  docs: '文档和图片',
+  documents: '仅文档',
+  code: '仅源码',
+  images: '仅图片',
+}
 function ContentPreview({ content }: { content: Row }) {
   const languages = Object.entries(content.languages || {}).sort((a, b) => Number(b[1]) - Number(a[1]))
   return (
     <>
       <span>
-        {content.code
-          ? content.documents
-            ? '混合内容'
-            : '纯代码'
-          : content.documents
-            ? '纯文档'
-            : '未匹配到可读资料'}{' '}
-        · 文档 {content.documents} · 代码 {content.code}
+        {[content.code, content.documents, content.images].filter(Boolean).length > 1
+          ? '混合内容'
+          : content.code
+            ? '纯代码'
+            : content.documents
+              ? '纯文档'
+              : content.images
+                ? '纯图片'
+                : '未匹配到可读资料'}
+        · 文档 {content.documents} · 代码 {content.code} · 图片 {content.images || 0}
       </span>
       {!!languages.length && (
         <small>
@@ -514,6 +518,7 @@ const baseConfig: Row = {
   recursive: true,
   include: '',
   exclude: '',
+  gitignore: true,
   keep: false,
   trustTextPath: true,
   maxMB: 10,
@@ -556,7 +561,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
   const token = check?.token
   const script = c.kind === 'wiki',
     local = c.kind === 'local'
-  const withCode = !script && c.content !== 'docs' && check?.content?.code > 0
+  const withCode = !script && ['auto', 'code'].includes(c.content) && check?.content?.code > 0
   const emptyCode = c.content === 'code' && check && !withCode
   const blocked = busy || !!emptyCode || ((script || withCode) && !authorized)
   const graph = useData(call, withCode && c.codeGraph ? 'codegraph.status' : '', {})
@@ -722,7 +727,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
               )}
               <div className="sync-pair">
                 {field('include', '包含规则', '如 *.md,*.pdf')}
-                {field('exclude', '排除规则', '如 drafts/**')}
+                {field('exclude', '排除规则', '如 drafts/,**/*.test.ts,cache')}
               </div>
               <div className="sync-pair">
                 <div className="sync-field">
@@ -737,6 +742,13 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                 {field('maxMB', '单文件上限 (MiB)', '', true)}
               </div>
               <div className="sync-line">
+                <CheckBox
+                  label="遵循 .gitignore"
+                  checked={c.gitignore !== false}
+                  change={() => change('gitignore', c.gitignore === false)}
+                >
+                  遵循 .gitignore
+                </CheckBox>
                 <CheckBox
                   label="递归扫描子目录"
                   checked={c.recursive}
@@ -756,11 +768,15 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
               </div>
               <p className="hint">
                 {c.content === 'auto'
-                  ? '逐个识别文档与源码，检查后确认纳入范围。'
-                  : c.content === 'docs'
-                    ? '仅同步文档和图片，跳过源码。'
-                    : '仅同步源码，跳过文档和图片。'}
-                默认跳过隐藏文件、常见密钥、临时文件及符号链接。
+                  ? '自动识别文档、图片与源码，源码需单独确认。'
+                  : c.content === 'images'
+                    ? '仅同步静态 PNG、JPEG 和 WebP。'
+                    : c.content === 'documents'
+                      ? '跳过独立图片和源码，保留 PDF 等文档。'
+                      : c.content === 'docs'
+                        ? '同步文档和图片，跳过源码。'
+                        : '仅同步源码，跳过文档和图片。'}
+                默认跳过隐藏文件、依赖、构建产物、常见密钥、临时文件和符号链接。排除规则用英文逗号分隔。
               </p>
               {local && (
                 <>
@@ -778,7 +794,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                   </p>
                 </>
               )}
-              {c.content !== 'docs' && (
+              {['auto', 'code'].includes(c.content) && (
                 <details className="sync-code-options">
                   <summary data-tip="配置本机代码图谱和语义检索">源码索引选项</summary>
                   <CheckBox
@@ -825,7 +841,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                   .map((v: string, i: number) => <small key={i}>{v}</small>)}
               {emptyCode && <p role="alert">当前范围没有匹配的源码，请调整来源或索引内容后重新检查。</p>}
               {c.content === 'auto' && check.content && !withCode && (
-                <p className="hint">本次只纳入文档。后续新增源码时，请编辑来源并确认范围。</p>
+                <p className="hint">本次只纳入文档和图片。后续新增源码时，请编辑来源并确认范围。</p>
               )}
               <SkipReasons reasons={check.skipReasons} />
               {withCode && (
@@ -1623,7 +1639,7 @@ function Manager({
             />
             {context.config.kind !== 'wiki' &&
               context.config.content &&
-              context.config.content !== 'docs' && (
+              ['auto', 'code'].includes(context.config.content) && (
                 <>
                   <CodeProgress
                     call={call}
@@ -1671,13 +1687,37 @@ function Manager({
               </Btn>
             </div>
             <p className="k-hint">在会话输入框旁打开知识库，切换到「知识源」，勾选此来源并确认后即可提问。</p>
-            {context.errors > 0 && (
+            <div className="sync-line">
+              {Object.entries({
+                blank: '未检测到文字',
+                waiting: '待识别',
+                queued: '排队中',
+                running: '处理中',
+                paused: '已暂停',
+              }).map(([filter, label]) =>
+                context[filter] > 0 ? (
+                  <Btn
+                    key={filter}
+                    tip={'只看' + label + '的文件'}
+                    onClick={() => setFiles({ ...initialFiles, filter })}
+                  >
+                    <SyncStatus label={label} count={context[filter]} />
+                  </Btn>
+                ) : null,
+              )}
+            </div>
+            {(context.errors > 0 || context.waiting > 0) && (
               <div className="sync-retry">
-                <Btn tip="只看提取失败的文件" onClick={() => setFiles({ ...initialFiles, filter: 'error' })}>
-                  <SyncStatus label="提取失败" count={context.errors} />
-                </Btn>
+                {context.errors > 0 && (
+                  <Btn
+                    tip="只看提取失败的文件"
+                    onClick={() => setFiles({ ...initialFiles, filter: 'error' })}
+                  >
+                    <SyncStatus label="提取失败" count={context.errors} />
+                  </Btn>
+                )}
                 <span>
-                  正常同步并重试上次提取失败且未变化的文件。
+                  同步并重试失败文件，待识别图片将使用本机 OCR。已有任务沿用原授权与进度，暂停的任务不会恢复。
                   {context.config.kind === 'wiki' &&
                     context.config.mode === 'delta' &&
                     '增量脚本仅处理本次返回的记录。'}

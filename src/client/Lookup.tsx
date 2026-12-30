@@ -3,6 +3,10 @@ import {
   ArrowUp,
   BookOpen,
   ChevronRight,
+  Copy,
+  ChevronDown,
+  ChevronUp,
+  RefreshCw,
   FileCode2,
   Files,
   Layers,
@@ -11,6 +15,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
+import { Highlight, CodeSnippet } from './Syntax'
 import { Btn } from '../ui'
 import { levels, type Level } from '../shared/retrieval'
 import { Ask } from './Reader'
@@ -29,7 +34,20 @@ type Props = Shared & {
 
 // Keep the exact revision, segment and offset on the hit. A later sync must
 // never redirect a citation to the same file's latest contents.
-export function Lookup({ call, lib, epoch, state, keep, open, active, edit, setup, focusKey, save }: Props) {
+export function Lookup({
+  call,
+  notify,
+  lib,
+  epoch,
+  state,
+  keep,
+  open,
+  active,
+  edit,
+  setup,
+  focusKey,
+  save,
+}: Props) {
   const { local } = state
   const rerank = lib.retrieval?.rerank && lib.retrieval?.mode !== 'local'
   // Draft edits never become queries until the composer is submitted.
@@ -38,6 +56,8 @@ export function Lookup({ call, lib, epoch, state, keep, open, active, edit, setu
   // Restoring a previous draft or refreshing index progress must never
   // cause an opt-in model call without a new submission.
   const query = submission ? state.query : ''
+  const [filter, choose] = useState<'all' | 'code' | 'docs'>('all')
+  const [expanded, expand] = useState<Set<string>>(() => new Set())
   const [question, ask] = useState('')
   const list = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -62,6 +82,9 @@ export function Lookup({ call, lib, epoch, state, keep, open, active, edit, setu
   useEffect(() => {
     if (value && list.current) list.current.scrollTop = state.scroll || 0
   }, [value, question])
+  const items: Row[] = value?.items || []
+  const codes = items.filter((p) => p.code).length
+  const visible = items.filter((p) => filter === 'all' || Boolean(p.code) === (filter === 'code'))
   const hitMode =
     value?.mode === 'xerj' ? 'XERJ 与本地检索' : lib.codeCount ? '本地文档与代码检索' : '本地关键词检索'
   const enabled = lib.searchEndpoint?.includeRaw
@@ -69,6 +92,8 @@ export function Lookup({ call, lib, epoch, state, keep, open, active, edit, setu
   function resetResults(nextLocal = local) {
     ask('')
     open()
+    choose('all')
+    expand(new Set())
     keep({ query: '', local: nextLocal, scroll: 0 })
     input.current?.focus()
   }
@@ -104,6 +129,12 @@ export function Lookup({ call, lib, epoch, state, keep, open, active, edit, setu
                       (value.reranked ? ' · 已重排' : '')
                     : '正在检索…')}
               </span>
+              {error && (
+                <Btn tip="重试当前搜索" onClick={() => submit((n) => n + 1)}>
+                  <RefreshCw />
+                  重试
+                </Btn>
+              )}
               {value && (
                 <div className="k-inline k-search-actions">
                   <Btn tip="将搜索词保存为智能集合" className="icon" onClick={save}>
@@ -122,6 +153,27 @@ export function Lookup({ call, lib, epoch, state, keep, open, active, edit, setu
                   </Btn>
                 </div>
               )}
+            </div>
+          )}
+          {value && ((codes > 0 && codes < items.length) || filter !== 'all') && (
+            <div className="k-search-meta k-filter-hits" role="group" aria-label="筛选当前结果">
+              {(['all', 'docs', 'code'] as const).map((key) => {
+                const label = { all: '全部', docs: '文档', code: '源码' }[key]
+                return (
+                  <Btn
+                    key={key}
+                    tip={'筛选当前结果 · ' + label}
+                    aria-pressed={filter === key}
+                    onClick={() => {
+                      choose(key)
+                      open()
+                      if (list.current) list.current.scrollTop = 0
+                    }}
+                  >
+                    {label} {key === 'all' ? items.length : key === 'docs' ? items.length - codes : codes}
+                  </Btn>
+                )
+              })}
             </div>
           )}
           {value?.warning && (
@@ -145,7 +197,14 @@ export function Lookup({ call, lib, epoch, state, keep, open, active, edit, setu
               </div>
             )}
 
-            {value?.items.map((p: Row, i: number) => {
+            {value && items.length > 0 && !visible.length && (
+              <Btn tip="显示全部搜索结果" onClick={() => choose('all')}>
+                当前分类没有结果，显示全部
+              </Btn>
+            )}
+            {visible.map((p: Row) => {
+              const key = [p.id, p.revision, p.segment, p.offset, p.code?.start].join(':')
+              const full = expanded.has(key)
               const title = p.code?.symbol || p.name
               const source = [p.source || (!p.code && '手动添加'), p.code?.path, p.code?.remote?.slice(0, 10)]
                 .filter(Boolean)
@@ -158,29 +217,80 @@ export function Lookup({ call, lib, epoch, state, keep, open, active, edit, setu
                 active.offset === p.offset &&
                 active.code?.start === p.code?.start
               return (
-                <Btn
-                  key={[p.id, p.revision, p.segment, p.offset, p.code?.start, i].join(':')}
-                  className="k-result"
-                  aria-pressed={selected}
-                  tip={'查看原文「' + (p.code?.path || p.name) + '」 · ' + p.locator}
-                  onClick={() => {
-                    keep({ ...state, scroll: list.current?.scrollTop })
-                    open(p)
-                  }}
-                >
-                  {p.code ? <FileCode2 /> : <Files />}
-                  <span className="k-summary">
-                    <b className="k-truncate">{title}</b>
-                    <span className="k-hit-body">
-                      <Highlight text={p.excerpt} query={query.trim()} />
+                <div className="k-result-wrap" key={key}>
+                  <Btn
+                    className="k-result"
+                    aria-pressed={selected}
+                    tip={'查看原文「' + (p.code?.path || p.name) + '」 · ' + p.locator}
+                    onClick={() => {
+                      keep({ ...state, scroll: list.current?.scrollTop })
+                      open(p.code ? { ...p, query } : p)
+                    }}
+                  >
+                    {p.code ? <FileCode2 /> : <Files />}
+                    <span className="k-summary">
+                      <span className="k-hit-heading">
+                        <b className="k-truncate">
+                          <Highlight text={title} query={query} />
+                        </b>
+                        {p.code && <span>{p.code.language}</span>}
+                      </span>
+                      {p.code ? (
+                        <CodeSnippet
+                          text={p.excerpt}
+                          language={p.code.language}
+                          query={query}
+                          start={p.code.start}
+                          expanded={full}
+                        />
+                      ) : (
+                        <span className="k-hit-body">
+                          <Highlight text={p.excerpt} query={query} preview />
+                        </span>
+                      )}
+                      <span className="k-hit-source">
+                        <span className="k-truncate">{source}</span>
+                        <span className="k-truncate">{p.locator}</span>
+                      </span>
                     </span>
-                    <span className="k-hit-source">
-                      <span className="k-truncate">{source}</span>
-                      <span className="k-truncate">{p.locator}</span>
-                    </span>
-                  </span>
-                  <ChevronRight />
-                </Btn>
+                    <ChevronRight />
+                  </Btn>
+                  {p.code && (
+                    <div className="k-hit-tools">
+                      {p.excerpt.split('\n').length > 6 && (
+                        <Btn
+                          tip={full ? '收起代码片段' : '展开完整代码片段'}
+                          aria-expanded={full}
+                          onClick={() =>
+                            expand((prev) => {
+                              const next = new Set(prev)
+                              if (full) next.delete(key)
+                              else next.add(key)
+                              return next
+                            })
+                          }
+                        >
+                          {full ? <ChevronUp /> : <ChevronDown />}
+                          {full ? '收起' : '展开 ' + p.excerpt.split('\n').length + ' 行'}
+                        </Btn>
+                      )}
+                      <Btn
+                        tip="复制完整代码片段"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(p.excerpt)
+                            notify('已复制完整代码片段')
+                          } catch {
+                            notify('复制失败，请打开原文手动复制')
+                          }
+                        }}
+                      >
+                        <Copy />
+                        复制代码
+                      </Btn>
+                    </div>
+                  )}
+                </div>
               )
             })}
           </div>
@@ -221,6 +331,8 @@ export function Lookup({ call, lib, epoch, state, keep, open, active, edit, setu
           open()
           ask('')
           type(text)
+          choose('all')
+          expand(new Set())
           keep({ query: text, local, scroll: 0 })
           submit((n) => n + 1)
         }}
@@ -254,19 +366,5 @@ export function Lookup({ call, lib, epoch, state, keep, open, active, edit, setu
         </Btn>
       </form>
     </section>
-  )
-}
-
-function Highlight({ text, query }: { text: string; query: string }) {
-  const start = text.toLowerCase().indexOf(query.toLowerCase())
-  if (!query || start < 0) return <>{text}</>
-  const end = start + query.length
-  return (
-    <>
-      {start > 90 ? '…' : ''}
-      {text.slice(Math.max(0, start - 90), start)}
-      <mark>{text.slice(start, end)}</mark>
-      {text.slice(end)}
-    </>
   )
 }

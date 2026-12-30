@@ -161,7 +161,18 @@ try {
   await batch([{ ...second, expectedRevision: 1, raw: null }])
   await assert.rejects(foreignQuery())
 
-  assert.equal((await query('INDIGO802')).total, 1)
+  const sourced = await query('INDIGO802')
+  assert.equal(sourced.total, 1)
+  const hitDoc = sourced.results[0]
+  const hitRead = await invoke('read', hitDoc.pageId)
+  const exported = (await owner('snapshot')).documents.find((d) => d.id === hitDoc.id)
+  for (const item of [hitDoc, hitRead.page, hitRead.sources[0], exported]) {
+    assert.equal(item.source, '团队')
+    assert.equal(item.sourceId, sourceId)
+    assert.equal(item.sourceKind, 'local')
+    assert.equal(item.relativePath, 'first.txt')
+    assert(!JSON.stringify(item).includes(JSON.stringify(folder).slice(1, -1)))
+  }
   writeFileSync(join(folder, 'new.txt'), 'VIOLET381')
   await sync()
   assert.equal((await query('VIOLET381')).total, 1)

@@ -10,6 +10,7 @@ import {
   actorGrants,
   agentHit,
   publicLocator,
+  publicOrigin,
   readExcerpt,
   scopeFilter,
   type DocumentScope,
@@ -77,6 +78,7 @@ export class Catalog {
         old.subdir !== c.subdir ||
         old.include !== c.include ||
         old.exclude !== c.exclude ||
+        (old.gitignore === false && c.gitignore !== false) ||
         old.recursive !== c.recursive ||
         old.maxMB > c.maxMB
       const narrowed = changed || (c.content !== 'auto' && (old.content || 'docs') !== c.content)
@@ -87,7 +89,14 @@ export class Catalog {
           id,
         )
         for (const row of rows) {
-          if (!changed && (row.code ? c.content !== 'docs' : c.content !== 'code')) continue
+          const image = /\.(png|jpe?g|webp)$/i.test(row.path)
+          if (
+            !changed &&
+            (row.code
+              ? c.content === 'code'
+              : c.content === 'docs' || c.content === (image ? 'images' : 'documents'))
+          )
+            continue
           s.run("UPDATE sync_docs SET status='missing' WHERE sourceId=? AND id=?", id, row.id)
           this.ingest({
             libraryId: l,
@@ -102,8 +111,8 @@ export class Catalog {
         }
       }
     }
-    const graph = Number(c.codeGraph !== false && c.content !== 'docs')
-    const semantic = Number(c.codeSemantic === true && c.content !== 'docs')
+    const graph = Number(c.codeGraph !== false && ['auto', 'code'].includes(c.content))
+    const semantic = Number(c.codeSemantic === true && ['auto', 'code'].includes(c.content))
     const modified = s.all(
       'SELECT id,revision,semantic FROM kb_code_files WHERE libraryId=? AND sourceId=? AND (graph<>? OR semantic<>?)',
       l,
@@ -238,10 +247,7 @@ export class Catalog {
           l,
         )!.n,
         offline,
-        issues: s.one(
-          "SELECT count(*) n FROM kb_items WHERE libraryId=? AND kind='doc' AND status IN ('missing','error')",
-          l,
-        )!.n,
+        ...this.unavailable(l),
         pendingIndex: s.one('SELECT count(*) n FROM kb_dirty WHERE libraryId=?', l)!.n,
         searchEndpoint: s.one(
           'SELECT url,includeRaw,credentialRef=? AS managed FROM kb_xerj WHERE libraryId=? AND enabled=1',
@@ -527,6 +533,7 @@ export class Catalog {
       )
       for (const p of items) {
         if (codes.has(p.id)) p.code = codes.get(p.id)
+        Object.assign(p, this.mediaInfo(l, p))
         p.error = explainOldWordError(p.error)
         p.tags = marks.get(p.id) || []
       }
@@ -538,6 +545,46 @@ export class Catalog {
     }
   }
 
+  private unavailable(l: string) {
+    const issues = this.s.one(
+      "SELECT count(*) n FROM kb_items WHERE libraryId=? AND kind='doc' AND status IN ('missing','error')",
+      l,
+    )!.n
+    if (!this.media || !issues) return { issues }
+    const counts = this.s.one(
+      `SELECT
+      count(*) FILTER(WHERE j.state IS NULL AND p.error LIKE '图片已保存%') waiting,
+      count(*) FILTER(WHERE j.state IS NULL AND p.error LIKE '图片已识别%') blank,
+      count(*) FILTER(WHERE j.state='queued') queued,
+      count(*) FILTER(WHERE j.state='running') running,
+      count(*) FILTER(WHERE j.state='paused') paused
+      FROM kb_items p LEFT JOIN kb_media_jobs j ON j.l=p.libraryId AND j.doc=p.id AND j.rev=p.revision AND j.state<>'done'
+      WHERE p.libraryId=? AND p.kind='doc' AND p.status='error'`,
+      l,
+    )!
+    return {
+      issues,
+      ...counts,
+      failures: issues - counts.waiting - counts.blank - counts.queued - counts.running - counts.paused,
+    }
+  }
+  private mediaInfo(l: string, p: Row) {
+    if (!this.media || p.status !== 'error') return {}
+    const job = this.s.one(
+      "SELECT state AS mediaState,message AS mediaMessage FROM kb_media_jobs WHERE l=? AND doc=? AND rev=? AND state<>'done'",
+      l,
+      p.id,
+      p.revision,
+    )
+    return (
+      job ||
+      (p.error?.startsWith('图片已保存')
+        ? { mediaState: 'waiting' }
+        : p.error?.startsWith('图片已识别')
+          ? { mediaState: 'blank' }
+          : {})
+    )
+  }
   detail(l: string, id: string, revision?: string): Row {
     const s = this.s,
       p = s.row(l, id)
@@ -546,6 +593,7 @@ export class Catalog {
     const { folderId, star, ...doc } = p
     return {
       ...doc,
+      ...this.mediaInfo(l, p),
       code: codeMeta(s, l, id, v.revision),
       error: explainOldWordError(p.error),
       text: v.text,
@@ -901,7 +949,7 @@ export class Catalog {
     let size = 0
     for (const row of s.db
       .prepare(
-        "SELECT id,title,revision,location FROM kb_items WHERE libraryId=? AND kind='doc' AND status='available' AND review=0 AND NOT EXISTS(SELECT 1 FROM kb_code_files f WHERE f.libraryId=kb_items.libraryId AND f.id=kb_items.id) ORDER BY id",
+        "SELECT id,title,revision,location,sourceId FROM kb_items WHERE libraryId=? AND kind='doc' AND status='available' AND review=0 AND NOT EXISTS(SELECT 1 FROM kb_code_files f WHERE f.libraryId=kb_items.libraryId AND f.id=kb_items.id) ORDER BY id",
       )
       .iterate(l)) {
       const id = String(row.id)
@@ -909,6 +957,7 @@ export class Catalog {
         id,
         name: row.title,
         revision: row.revision,
+        ...publicOrigin(s, l, id, String(row.revision), String(row.sourceId)),
         location: publicLocator(row.location) || row.title,
         text: s.version(l, id, String(row.revision)).text,
         tags: s.marks(l, id).map((t) => t.label),

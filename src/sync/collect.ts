@@ -23,6 +23,7 @@ export type Mapping = {
   status: 'missing' | 'deleted' | 'available' | 'error'
   metadata: string
   error: string
+  mediaState?: string
 }
 type RecordChange = {
   file: RecordData
@@ -58,6 +59,7 @@ export function compare(
   snapshot: Snapshot,
   decision?: Decision,
   guard?: (ids: string[]) => ReadonlyMap<string, string>,
+  mediaQueue = false,
 ) {
   const { rows, full } = snapshot
   const removals = new Set(rows.filter((r) => r.removed).map((r) => r.key))
@@ -238,11 +240,19 @@ export function compare(
       (!file.path || !!source.config.keep === (old.path !== file.path)) &&
       !(
         old.status === 'error' &&
-        (decision?.retryErrors || (isMarkdown(file.format) && old.error?.startsWith('正文超过 400 万字符')))
+        ((decision?.retryErrors &&
+          !(mediaQueue && (old.mediaState || /^(?:png|jpe?g|webp)$/i.test(file.format)))) ||
+          (isMarkdown(file.format) && old.error?.startsWith('正文超过 400 万字符')))
       )
     ) {
       unchanged++
-      if (old.status === 'error') unchangedErrors++
+      if (
+        old.status === 'error' &&
+        (!old.mediaState || old.mediaState === 'failed') &&
+        (old.mediaState === 'failed' || !/^图片已(保存|识别)/.test(old.error)) &&
+        !(mediaQueue && decision?.retryErrors)
+      )
+        unchangedErrors++
       continue
     }
     if (original && !old && original.key === key) {
@@ -424,8 +434,13 @@ export async function prepare(
         if (error instanceof SyncFailure && 'quality' in error)
           item.quality = error.quality as Item['quality']
         item.error = error instanceof SyncFailure ? error.message : '无法提取正文，请检查加密、格式或文本编码'
-        diff.counts['提取失败'] = (diff.counts['提取失败'] || 0) + 1
-        if (details[i]) details[i].reason = item.error
+        const waiting = item.error.startsWith('图片已保存')
+        const category = waiting ? '待识别' : '提取失败'
+        diff.counts[category] = (diff.counts[category] || 0) + 1
+        if (details[i]) {
+          if (waiting) details[i].note = item.error
+          else details[i].reason = item.error
+        }
       }
       if (result) {
         const serialized = JSON.stringify(result)

@@ -57,16 +57,22 @@ export function connections(c: Catalog, home = c.s.dir) {
     socket.setTimeout(30000, () => socket.destroy())
     socket.on('error', () => socket.destroy())
     let text = ''
+    let handled = false
     socket.setEncoding('utf8')
     socket.on('data', (chunk) => {
+      if (handled) return
       text += chunk
       if (text.length > 1_500_000) {
         text = ''
         socket.destroy()
-      }
+      } else if (process.platform === 'win32' && text.endsWith('\n')) void handle()
     })
-    socket.on('end', async () => {
-      if (socket.destroyed) return
+    // Windows named pipes cannot half-close the write side. Accept one
+    // newline-terminated JSON frame there while retaining the Unix EOF protocol.
+    socket.once('end', handle)
+    async function handle() {
+      if (socket.destroyed || handled) return
+      handled = true
       try {
         const request = requestSchema.parse(JSON.parse(text))
         s.paths.require('root')
@@ -100,7 +106,7 @@ export function connections(c: Catalog, home = c.s.dir) {
         const error = err instanceof z.ZodError ? 'INPUT' : errors.has(err.code) ? err.code : 'DENIED'
         socket.end(JSON.stringify({ error }))
       }
-    })
+    }
   })
   function list(l: string) {
     return {

@@ -17,7 +17,7 @@ const configSchema = z.object({
   vision: z.enum(['off', 'missing', 'figures']).default('off'),
   provider: z.string().trim().max(200).default(''),
   model: z.string().trim().max(256).default(''),
-  daily: z.int().min(1).max(10000).default(20),
+  daily: z.int().min(1).max(10000).nullable().default(20),
 })
 type Config = z.infer<typeof configSchema>
 type Quality = MediaQuality & {
@@ -79,10 +79,12 @@ function cleanAnalysis(output: string | undefined) {
 
 export class Processing {
   private s: Store
-  private running?: { id: string; ctrl: AbortController; source: string; lib: string }
+  private running = new Map<
+    string,
+    { id: string; ctrl: AbortController; source: string; lib: string; work: Promise<void> }
+  >()
   private timer?: NodeJS.Timeout
   private stopped = false
-  private work?: Promise<void>
   private saving = false
   constructor(
     private catalog: Catalog,
@@ -96,6 +98,7 @@ export class Processing {
         l TEXT,doc TEXT,rev TEXT,source TEXT,token TEXT UNIQUE,mode TEXT,state TEXT,config TEXT,version INTEGER,
         page INTEGER DEFAULT 0,total INTEGER DEFAULT 0,done INTEGER DEFAULT 0,errors INTEGER DEFAULT 0,
         message TEXT DEFAULT '',at INTEGER,PRIMARY KEY(l,doc));
+      CREATE INDEX IF NOT EXISTS kb_media_source ON kb_media_jobs(source,doc,rev);
       CREATE INDEX IF NOT EXISTS kb_media_queue ON kb_media_jobs(state,at);
       CREATE TABLE IF NOT EXISTS kb_media_steps(
         token TEXT,kind TEXT,page INTEGER,body TEXT,error TEXT,PRIMARY KEY(token,kind,page));
@@ -150,7 +153,18 @@ export class Processing {
       ['running', 'queued', 'paused'].includes(old.state)
     )
       return false
-    if (this.running && this.running.id === old?.token) this.running.ctrl.abort()
+    if (
+      old &&
+      old.rev === revision &&
+      old.mode === mode &&
+      old.page === page &&
+      old.version === version &&
+      old.state === 'failed'
+    ) {
+      this.resumeFailed(old.token)
+      return true
+    }
+    this.abort(old?.token)
     this.s.run('DELETE FROM kb_media_jobs WHERE l=? AND doc=?', l, id)
     this.s.run(
       `INSERT INTO kb_media_jobs(l,doc,rev,source,token,mode,state,config,version,page,at)
@@ -168,6 +182,37 @@ export class Processing {
     )
     this.wake()
     return true
+  }
+  private abort(token: string) {
+    for (const job of this.running.values()) if (job.id === token) job.ctrl.abort()
+  }
+  private resumeFailed(token: string) {
+    // Blank OCR pages are normally valid. If there was no readable text at all,
+    // retry those pages without repeating any successful recognition.
+    this.s.run(
+      "DELETE FROM kb_media_steps WHERE token=? AND kind='ocr' AND body='[]' AND error='' AND NOT EXISTS (SELECT 1 FROM kb_media_steps WHERE token=? AND (body<>'[]' OR error<>''))",
+      token,
+      token,
+    )
+    this.s.run("UPDATE kb_media_jobs SET state='queued',message='' WHERE token=? AND state='failed'", token)
+    this.wake()
+  }
+  retrySource(l: string, source: string) {
+    let count = 0
+    for (const row of this.list(l, source, '')) {
+      if (row.state === 'failed' && row.status === 'error') {
+        this.resumeFailed(row.token)
+        count++
+      } else if (
+        !row.state &&
+        row.status === 'error' &&
+        !row.error?.startsWith('图片已识别') &&
+        isImage(formatOf(row.path)) &&
+        this.queue(row, 'ocr')
+      )
+        count++
+    }
+    return count
   }
   record(item: Item) {
     if (this.saving) return
@@ -225,7 +270,7 @@ export class Processing {
     )
     return stable.bytes
   }
-  private validate(j: Row, signal: AbortSignal) {
+  private validate(j: Row, signal: AbortSignal, savingStep = false) {
     signal.throwIfAborted()
     check(
       this.s.one(
@@ -235,19 +280,25 @@ export class Processing {
       ),
       '任务或资料已变化',
     )
-    if (j.source !== 'manual')
-      check(
-        !this.s.one("SELECT 1 FROM sync_runs WHERE sourceId=? AND status IN ('running','queued')", j.source),
-        '来源同步中，请稍后重试',
-      )
+    if (
+      !savingStep &&
+      j.source !== 'manual' &&
+      this.s.one("SELECT 1 FROM sync_runs WHERE sourceId=? AND status IN ('running','queued')", j.source)
+    ) {
+      this.s.run("UPDATE kb_media_jobs SET state='queued' WHERE token=?", j.token)
+      fail('等待来源同步完成')
+    }
   }
-  private quota(j: Row, cfg: Config) {
+  private quota(j: Row) {
+    // The limit can change while a long PDF is running. Keep accounting
+    // even in unlimited mode, so re-enabling a cap uses today's real total.
+    const { daily } = this.policy(j.l, j.source).config
     const day = new Date().toISOString().slice(0, 10)
     const n =
       this.s.one('SELECT n FROM kb_media_usage WHERE l=? AND source=? AND day=?', j.l, j.source, day)?.n || 0
-    if (n >= cfg.daily) {
+    if (daily !== null && n >= daily) {
       this.s.run(
-        "UPDATE kb_media_jobs SET state='paused',message='已达每日图片额度，请在次日恢复' WHERE token=?",
+        "UPDATE kb_media_jobs SET state='paused',message='已达每日图片额度，请在次日或调整额度后继续' WHERE token=?",
         j.token,
       )
       fail('额度不足')
@@ -326,7 +377,9 @@ export class Processing {
       j.token,
     )
     const save = (kind: string, page: number, data: Part[], err = '') => {
-      this.validate(j, signal)
+      // Retain an in-flight result even when a sync started while we waited.
+      // Recheck the source before the next step and before publishing.
+      this.validate(j, signal, true)
       s.run(
         'INSERT OR REPLACE INTO kb_media_steps VALUES(?,?,?,?,?)',
         j.token,
@@ -350,24 +403,24 @@ export class Processing {
       check(info.available, info.message)
       const batch = async (pages: number[]): Promise<void> => {
         this.validate(j, signal)
-        let results: string[]
+        let saved = 0
         try {
-          results = await recognizeMedia(bytes, format, pages, signal)
+          await recognizeMedia(bytes, format, pages, signal, (page, value) => {
+            const text = value.replaceAll('\0', ' ').trim()
+            s.tx(() => save('ocr', page, text ? [{ location: '文字识别', text }] : []))
+            saved++
+          })
         } catch (e) {
-          signal.throwIfAborted()
-          if (pages.length > 1) {
-            const split = Math.floor(pages.length / 2)
-            await batch(pages.slice(0, split))
-            return batch(pages.slice(split))
+          this.validate(j, signal)
+          const remaining = pages.slice(saved)
+          if (!remaining.length) return
+          if (remaining.length > 1) {
+            const split = Math.floor(remaining.length / 2)
+            await batch(remaining.slice(0, split))
+            return batch(remaining.slice(split))
           }
-          return save('ocr', pages[0], [], '第 ' + pages[0] + ' 页识别失败，请重试')
+          return save('ocr', remaining[0], [], '第 ' + remaining[0] + ' 页识别失败，请重试')
         }
-        s.tx(() =>
-          pages.forEach((p, k) => {
-            const text = results[k].replaceAll('\0', ' ').trim()
-            save('ocr', p, text ? [{ location: '文字识别', text }] : [])
-          }),
-        )
       }
       for (let k = 0; k < ocr.length; k += 32) await batch(ocr.slice(k, k + 32))
     }
@@ -377,7 +430,7 @@ export class Processing {
       check(cfg.vision !== 'off' && cfg.model && cfg.provider, '请先选择并授权可接收图片的模型')
       const img = await renderMedia(bytes, format, task.page, signal)
       this.validate(j, signal)
-      this.quota(j, cfg)
+      this.quota(j)
       try {
         const text = await this.vision({ data: img.data, provider: cfg.provider, model: cfg.model }, signal)
         save('vision', task.page, cleanAnalysis(text))
@@ -442,6 +495,33 @@ export class Processing {
     parts.push(...newParts)
     parts.sort((a, b) => pageOf(a) - pageOf(b))
     const text = parts.map((p) => p.text).join('\n\n')
+    if (!text.trim() && isImage(format) && blanks.has(1)) {
+      const message = '图片已识别，未检测到文字。图标或插图可按需授权视觉模型解析。'
+      s.tx(() => {
+        s.run('UPDATE kb_items SET error=? WHERE libraryId=? AND id=? AND revision=?', message, l, id, j.rev)
+        if (j.source !== 'manual') {
+          s.run(
+            'UPDATE sync_docs SET error=? WHERE sourceId=? AND id=? AND revision=?',
+            message,
+            j.source,
+            id,
+            j.rev,
+          )
+          this.sync.bump(l)
+        }
+        s.run(
+          'INSERT OR REPLACE INTO kb_extract VALUES(?,?,?,?)',
+          l,
+          id,
+          j.rev,
+          JSON.stringify({ ...q, blankPages: [1] }),
+        )
+        s.run("UPDATE kb_media_jobs SET state='done',message=? WHERE token=?", message, j.token)
+        s.run('DELETE FROM kb_media_steps WHERE token=?', j.token)
+        s.touch(l, 'media.blank', id)
+      })
+      return
+    }
     check(text.trim(), '未识别出正文，请检查原件或选用视觉模型')
     check(text.length <= 4000000, '正文超过 400 万字符，请拆分文件')
     q = {
@@ -515,47 +595,59 @@ export class Processing {
     }
   }
   private wake() {
-    if (this.timer || this.running || this.stopped) return
+    if (this.timer || this.running.size === 2 || this.stopped) return
     this.timer = setTimeout(() => {
       this.timer = undefined
       if (this.stopped) return
-      const row = this.s.one(`SELECT j.* FROM kb_media_jobs j WHERE state='queued'
-      AND NOT EXISTS(SELECT 1 FROM sync_runs r WHERE r.sourceId=j.source AND r.status IN ('running','queued'))
-      ORDER BY (mode='audit'),at,rowid LIMIT 1`)
-      if (!row) {
-        if (this.s.one("SELECT 1 FROM kb_media_jobs WHERE state='queued'"))
-          this.timer = setTimeout(() => {
-            this.timer = undefined
+      // At most one image and one PDF. Both lanes share transactional quota
+      // checks and revision guards, but a long book cannot starve screenshots.
+      for (const lane of ['image', 'pdf']) {
+        if (this.running.has(lane)) continue
+        const row = this.s.one(
+          `SELECT j.* FROM kb_media_jobs j JOIN kb_items p ON p.libraryId=j.l AND p.id=j.doc AND p.revision=j.rev
+        WHERE j.state='queued' AND (lower(p.path) LIKE '%.pdf')=? AND ${currentSQL}
+        AND NOT EXISTS(SELECT 1 FROM sync_runs r WHERE r.sourceId=j.source AND r.status IN ('running','queued'))
+        ORDER BY (j.mode='audit'),j.at,j.rowid LIMIT 1`,
+          Number(lane === 'pdf'),
+        )
+        if (!row) continue
+        const ctrl = new AbortController()
+        this.s.run("UPDATE kb_media_jobs SET state='running' WHERE token=?", row.token)
+        const work = this.process(row, ctrl.signal)
+          .catch((e) => {
+            if (!this.stopped)
+              this.s.run(
+                "UPDATE kb_media_jobs SET state='failed',message=? WHERE token=? AND state='running'",
+                String(e?.message || '处理失败').slice(0, 300),
+                row.token,
+              )
+          })
+          .finally(() => {
+            this.running.delete(lane)
             this.wake()
-          }, 1000)
-        return
+          })
+        this.running.set(lane, { id: row.token, ctrl, lib: row.l, source: row.source, work })
       }
-      const ctrl = new AbortController()
-      this.running = { id: row.token, ctrl, lib: row.l, source: row.source }
-      this.s.run("UPDATE kb_media_jobs SET state='running' WHERE token=?", row.token)
-      this.work = this.process(row, ctrl.signal)
-        .catch((e) => {
-          if (!this.stopped)
-            this.s.run(
-              "UPDATE kb_media_jobs SET state='failed',message=? WHERE token=? AND state='running'",
-              String(e?.message || '处理失败').slice(0, 300),
-              row.token,
-            )
-        })
-        .finally(() => {
-          this.running = undefined
+      if (
+        this.s.one(
+          "SELECT 1 FROM kb_media_jobs j JOIN sync_runs r ON r.sourceId=j.source WHERE j.state='queued' AND r.status IN ('running','queued')",
+        )
+      )
+        this.timer = setTimeout(() => {
+          this.timer = undefined
           this.wake()
-        })
+        }, 1000)
     }, 70)
   }
   busy() {
-    return !!this.running
+    return this.running.size > 0
   }
   async stop() {
     this.stopped = true
     clearTimeout(this.timer)
-    this.running?.ctrl.abort()
-    await this.work
+    const active = [...this.running.values()]
+    for (const job of active) job.ctrl.abort()
+    await Promise.all(active.map((job) => job.work))
   }
   private list(l: string, source: string, id: string): Row[] {
     const rows = this.s.all(
@@ -577,6 +669,7 @@ export class Processing {
         delete r.meta
         return {
           ...r,
+          image: isImage(formatOf(r.path)),
           level: q?.recoverable ? 'repair' : q?.level || 'unknown',
           restricted: q?.restricted,
           chars: q?.charCount,
@@ -643,9 +736,25 @@ export class Processing {
         semantic: !!(index?.enabled && index.includeRaw),
         indexError: !!index?.error,
         media: rows.length,
+        blank: count(
+          (r) =>
+            r.status === 'error' && r.error?.startsWith('图片已识别') && (!r.state || r.state === 'done'),
+        ),
+        pendingImages: count(
+          (r) => r.image && r.status === 'error' && !r.state && !r.error?.startsWith('图片已识别'),
+        ),
+        waiting: count(
+          (r) => r.image && !r.state && r.status === 'error' && r.error?.startsWith('图片已保存'),
+        ),
+        queued: count((r) => r.state === 'queued'),
+        running: count((r) => r.state === 'running'),
         active: count((r) => ['queued', 'running'].includes(r.state)),
         paused: count((r) => r.state === 'paused'),
-        failed: count((r) => r.state === 'failed'),
+        failed: count(
+          (r) =>
+            r.state === 'failed' || (!r.state && r.status === 'error' && !/^图片已(保存|识别)/.test(r.error)),
+        ),
+        retryable: count((r) => r.state === 'failed'),
         ready: count((r) => r.level === 'repair'),
         partial: count((r) => r.level === 'partial'),
         sparse: count((r) => r.level === 'sparse'),
@@ -682,12 +791,28 @@ export class Processing {
           current.version + 1,
           JSON.stringify(cfg),
         )
-        if (
-          this.running?.source === source &&
-          this.running.lib === l &&
-          s.one("SELECT 1 FROM kb_media_jobs WHERE token=? AND mode<>'audit'", this.running.id)
-        )
-          this.running.ctrl.abort()
+        if (JSON.stringify({ ...current.config, daily: cfg.daily }) === JSON.stringify(cfg)) {
+          // Never revoke the job or its saved pages for a budget-only edit.
+          // A paused job still requires an explicit resume.
+          s.run(
+            `UPDATE kb_media_jobs SET version=?,config=?,
+              message=CASE WHEN state='paused' AND message LIKE '已达每日图片额度%' THEN '额度设置已更新，可点「继续」恢复处理' ELSE message END
+              WHERE l=? AND source=? AND mode<>'audit' AND state<>'done'`,
+            current.version + 1,
+            JSON.stringify(cfg),
+            l,
+            source,
+          )
+          s.touch(l, 'media.save', source)
+          return { ok: true }
+        }
+        for (const job of this.running.values())
+          if (
+            job.source === source &&
+            job.lib === l &&
+            s.one("SELECT 1 FROM kb_media_jobs WHERE token=? AND mode<>'audit'", job.id)
+          )
+            job.ctrl.abort()
         s.run(
           "DELETE FROM kb_media_jobs WHERE l=? AND source=? AND mode<>'audit' AND state<>'done'",
           l,
@@ -715,13 +840,15 @@ export class Processing {
                 : row.state !== (i.action === 'retry' ? 'failed' : 'paused')
             )
               continue
-            s.run(
-              "UPDATE kb_media_jobs SET state=?,message='' WHERE token=?",
-              pause ? 'paused' : 'queued',
-              row.token,
-            )
+            if (i.action === 'retry') this.resumeFailed(row.token)
+            else
+              s.run(
+                "UPDATE kb_media_jobs SET state=?,message='' WHERE token=?",
+                pause ? 'paused' : 'queued',
+                row.token,
+              )
           }
-          if (this.running && this.running.id === row.token) this.running.ctrl.abort()
+          this.abort(row.token)
           count++
         }
       })
@@ -751,11 +878,27 @@ export class Processing {
     let count = 0
     s.tx(() => {
       for (const row of rows) {
+        if (
+          i.imagesOnly &&
+          (mode !== 'ocr' ||
+            !row.image ||
+            row.state ||
+            row.status !== 'error' ||
+            row.error?.startsWith('图片已识别'))
+        )
+          continue
         if (row.restricted) {
           if (doc) fail('PDF 限制复制，请使用有权提取的版本')
           continue
         }
         if (mode === 'repair' && row.level !== 'repair') continue
+        if (
+          row.state === 'failed' &&
+          s.one("SELECT 1 FROM kb_media_steps WHERE token=? AND error='' AND body<>'[]'", row.token)
+        ) {
+          if (doc) fail('该任务已有部分结果，请先重试以沿用进度，或取消后重新处理')
+          continue
+        }
         if (
           ['paused', 'running', 'queued'].includes(row.state) &&
           (mode === 'audit' || row.mode !== 'audit')

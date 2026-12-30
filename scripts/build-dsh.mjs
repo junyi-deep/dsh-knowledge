@@ -16,6 +16,8 @@ const { outputFiles } = await build({
   entryPoints: ['src/client/index.tsx'],
   bundle: true,
   format: 'cjs',
+  // Keep whitespace in bundled grammar strings escaped across Windows checkouts.
+  supported: { 'template-literal': false },
   jsx: 'automatic',
   target: 'es2022',
   write: false,

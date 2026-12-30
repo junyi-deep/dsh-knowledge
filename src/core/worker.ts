@@ -126,6 +126,7 @@ function open() {
     resolveCredential,
     hasLibrary: (id) => !!s.one('SELECT 1 FROM kb_libraries WHERE id=? AND deleted=0', id),
     ingest: (item) => catalog.ingest(item),
+    retryMedia: (l, source) => processing.retrySource(l, source),
     sourceCommitted: (source, cursor) => catalog.sourceSettings(source, cursor),
     sourceEdited: (source, previous) => catalog.sourceSettings(source, undefined, previous),
     prepareVersion: s.prepareVersion.bind(s),
@@ -387,6 +388,24 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   if (op === 'library.sequence') return { seq: s.lib(required(l)).seq }
   if (!['library.create', 'library.list', 'grant.check'].includes(op)) s.lib(required(l))
   if (op.startsWith('media.')) return processing.call(op, i, signal)
+  if (op === 'import.retry' && i.ocr !== true) {
+    const doc = s.row(l, i.id)
+    if (doc.sourceId === 'manual' && /\.(png|jpe?g|webp)$/i.test(doc.path) && doc.status === 'error') {
+      check(i.confirmed === true, '请确认在本机识别图片')
+      return processing.call(
+        'media.start',
+        {
+          libraryId: l,
+          sourceId: 'manual',
+          docId: doc.id,
+          revision: doc.revision,
+          mode: 'ocr',
+          confirmed: true,
+        },
+        signal,
+      )
+    }
+  }
   if (op === 'source.ocr' || (op === 'import.retry' && i.ocr === true)) {
     const doc = s.row(l, op === 'source.ocr' ? i.docId : i.id)
     const q = JSON.parse(

@@ -1,7 +1,8 @@
-import { waitingForImage } from './upload'
+import { waitingForImage, mediaNotice } from './upload'
 import { useEffect, useRef, useState, useMemo } from 'react'
 import { ArrowLeft, ArrowRight, ExternalLink, RefreshCw, ScanText, Search, Copy } from 'lucide-react'
 import { Btn, Input, Modal } from '../ui'
+import { useSyntax, queryPattern } from './Syntax'
 import { Processing, ImagePreview } from './Processing'
 import { WordHelp } from './Word'
 import { type Row, type Shared, Save, useData } from './common'
@@ -39,18 +40,49 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
   })
   const [page, turn] = useState(Math.floor(Math.max(0, range.start - 1) / linesPerPage))
   const offset = page * linesPerPage
+  const [wrap, setWrap] = useState(false)
+  const [term, find] = useState<string>(target.query || '')
+  const matches = useMemo(() => {
+    const pattern = queryPattern(term)
+    if (!pattern) return []
+    const hits: number[] = []
+    for (let i = 0; i < lines.length; i++) if (lines[i].search(pattern) >= 0) hits.push(i + 1)
+    return hits
+  }, [term, lines])
+  const visible = lines.slice(offset, offset + linesPerPage)
+  const syntax = useSyntax(visible.join('\n'), code.language, term)
   const marker = useRef<HTMLSpanElement>(null)
   const top = useRef<HTMLDivElement>(null)
   const changed = useRef(false)
+  const pointer = useRef(false)
+  const anchor = useRef(range.start)
   useEffect(() => {
+    if (pointer.current) {
+      pointer.current = false
+      return
+    }
+    anchor.current = range.start
     if (marker.current) marker.current.scrollIntoView({ block: 'center' })
     else if (changed.current) top.current?.scrollIntoView({ block: 'start' })
     changed.current = true
   }, [range, page])
   const go = (start: number, end = start) => {
-    if (!Number.isInteger(start) || start < 1 || start > lines.length) return
+    if (!Number.isInteger(start) || start < 1 || start > lines.length)
+      return notify('请输入 1 至 ' + lines.length + ' 的行号')
     turn(Math.floor((start - 1) / linesPerPage))
     select({ start, end })
+  }
+  const move = (previous: boolean) => {
+    if (!matches.length) return
+    const here =
+      range.start > offset && range.start <= offset + linesPerPage
+        ? range.start
+        : previous
+          ? offset + linesPerPage + 1
+          : offset
+    if (!previous) return go(matches.find((n) => n > here) ?? matches[0])
+    for (let i = matches.length - 1; i >= 0; i--) if (matches[i] < here) return go(matches[i])
+    go(matches[matches.length - 1])
   }
   const current = d.selectedRevision === d.revision
   const symbols = useData(
@@ -89,6 +121,19 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
           <Copy />
           复制位置
         </Save>
+        {range.start > 0 && (
+          <Save
+            className=""
+            tip={'复制源码第 ' + range.start + '–' + range.end + ' 行'}
+            run={async () => {
+              await navigator.clipboard.writeText(lines.slice(range.start - 1, range.end).join('\n'))
+              notify('已复制选中行')
+            }}
+          >
+            <Copy />
+            复制选中行
+          </Save>
+        )}
       </div>
       {current && d.error && (
         <p role="alert" className="k-danger">
@@ -120,48 +165,113 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
       )}
       {!!d.text && (
         <>
-          <div className="k-inline k-parts" ref={top}>
-            <Btn tip="上一页源码" className="icon" disabled={!page} onClick={() => turn(page - 1)}>
-              <ArrowLeft />
-            </Btn>
-            <span>
-              第 {offset + 1}–{Math.min(offset + linesPerPage, lines.length)} 行
-            </span>
-            <Btn
-              tip="下一页源码"
-              className="icon"
-              disabled={offset + linesPerPage >= lines.length}
-              onClick={() => turn(page + 1)}
-            >
-              <ArrowRight />
-            </Btn>
-            <Input
-              ref={jump}
-              type="number"
-              min={1}
-              max={lines.length}
-              aria-label="跳到源码行号"
-              placeholder="行号"
-              key={page + ':' + range.start}
-              defaultValue={
-                range.start > offset && range.start <= offset + linesPerPage ? range.start : undefined
-              }
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') go(e.currentTarget.valueAsNumber)
-              }}
-            />{' '}
-            / {lines.length}
-            <Btn tip="跳到指定行" onClick={() => go(jump.current?.valueAsNumber || 0)}>
-              跳转
-            </Btn>
+          <div className="k-code-controls" ref={top}>
+            <div className="k-inline k-parts">
+              <Btn tip="上一页源码" className="icon" disabled={!page} onClick={() => turn(page - 1)}>
+                <ArrowLeft />
+              </Btn>
+              <span>
+                第 {offset + 1}–{Math.min(offset + linesPerPage, lines.length)} 行
+              </span>
+              <Btn
+                tip="下一页源码"
+                className="icon"
+                disabled={offset + linesPerPage >= lines.length}
+                onClick={() => turn(page + 1)}
+              >
+                <ArrowRight />
+              </Btn>
+              <Input
+                ref={jump}
+                type="number"
+                min={1}
+                max={lines.length}
+                aria-label="跳到源码行号"
+                placeholder="行号"
+                key={page + ':' + range.start}
+                defaultValue={
+                  range.start > offset && range.start <= offset + linesPerPage ? range.start : undefined
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') go(e.currentTarget.valueAsNumber)
+                }}
+              />{' '}
+              / {lines.length}
+              <Btn tip="跳到指定行" onClick={() => go(jump.current?.valueAsNumber || 0)}>
+                跳转
+              </Btn>
+            </div>
+            <div className="k-inline k-find-code">
+              <Input
+                type="search"
+                aria-label="在源码中查找"
+                placeholder="在源码中查找"
+                maxLength={256}
+                value={term}
+                onChange={(e) => find(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    move(e.shiftKey)
+                  }
+                  if (e.key === 'Escape' && term) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    find('')
+                  }
+                }}
+              />
+              {term.trim() && (
+                <span className="k-hint" role="status">
+                  {matches.length
+                    ? (matches.includes(range.start) ? matches.indexOf(range.start) + 1 + '/' : '') +
+                      matches.length +
+                      ' 行'
+                    : '无匹配'}
+                </span>
+              )}
+              <Btn
+                tip="上一处匹配 (Shift+Enter)"
+                className="icon"
+                disabled={!matches.length}
+                onClick={() => move(true)}
+              >
+                <ArrowLeft />
+              </Btn>
+              <Btn
+                tip="下一处匹配 (Enter)"
+                className="icon"
+                disabled={!matches.length}
+                onClick={() => move(false)}
+              >
+                <ArrowRight />
+              </Btn>
+              <Btn tip="切换源码自动换行" aria-pressed={wrap} onClick={() => setWrap((v) => !v)}>
+                换行
+              </Btn>
+            </div>
           </div>
-          <pre className="k-source-lines scroll" aria-label="源码" tabIndex={0}>
-            {lines.slice(offset, offset + linesPerPage).map((line, i) => {
+          <div className="k-hint">单击选中一行，按住 Shift 再单击可选取多行。</div>
+          <pre
+            className={'k-source-lines k-syntax scroll' + (wrap ? ' k-wrapped' : '')}
+            aria-label="源码"
+            tabIndex={0}
+          >
+            {syntax.map((line, i) => {
               const n = offset + i + 1
               return (
                 <span
                   key={n}
                   data-line={n}
+                  onMouseDown={(e) => {
+                    if (e.shiftKey) e.preventDefault()
+                  }}
+                  onClick={(e) => {
+                    if (!e.shiftKey && window.getSelection()?.isCollapsed === false) return
+                    pointer.current = true
+                    if (!e.shiftKey || !anchor.current) anchor.current = n
+                    select({ start: Math.min(n, anchor.current), end: Math.max(n, anchor.current) })
+                  }}
                   className={n >= range.start && n <= range.end ? 'is-match' : ''}
                   ref={n === range.start ? marker : undefined}
                 >
@@ -332,7 +442,9 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
           role={waitingForImage(d) ? 'status' : 'alert'}
           className={waitingForImage(d) ? 'k-hint' : 'k-danger'}
         >
-          {d.extraction?.recoverable ? '检测到可直接恢复的文字，请在「提取与图片」中修复正文。' : d.error}
+          {d.extraction?.recoverable
+            ? '检测到可直接恢复的文字，请在「提取与图片」中修复正文。'
+            : mediaNotice(d)}
         </p>
       )}
       {d.error && !old && <WordHelp call={call} format={d.managed?.format || d.path || d.title} />}
@@ -348,22 +460,26 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
       )}
       {!old && (!usable || partial.length > 0) && (
         <div className="k-inline">
-          {(manual || d.sourceId !== 'manual') && (
-            <Save
-              tip={manual ? '重新提取此份资料' : '同步并重试来源中的失败项'}
-              className=""
-              run={() => recover()}
-            >
-              <RefreshCw />
-              {manual ? '重试提取' : '同步并重试'}
-            </Save>
-          )}
-          {(/\.pdf$/i.test(d.path || d.title) || d.managed?.format === 'pdf') && (
-            <Btn tip="查看本机文字识别的范围与成本" onClick={() => recognize(true)}>
-              <ScanText />
-              识别文字
-            </Btn>
-          )}
+          {(!image || d.status === 'missing') &&
+            !['queued', 'running', 'paused', 'failed'].includes(d.mediaState) &&
+            (manual || d.sourceId !== 'manual') && (
+              <Save
+                tip={manual ? '重新提取此份资料' : '同步并重试来源中的失败项'}
+                className=""
+                run={() => recover()}
+              >
+                <RefreshCw />
+                {manual ? '重试提取' : '同步并重试'}
+              </Save>
+            )}
+          {media &&
+            d.status !== 'missing' &&
+            !['queued', 'running', 'paused', 'blank', 'failed'].includes(d.mediaState) && (
+              <Btn tip="查看本机文字识别的范围与成本" onClick={() => recognize(true)}>
+                <ScanText />
+                {image ? '本机识别图片' : '识别文字'}
+              </Btn>
+            )}
         </div>
       )}
       {ocr && (
@@ -374,7 +490,7 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
         >
           {status.value?.available && (
             <Save tip="确认仅在本机识别当前文件" run={() => recover(true)}>
-              识别无文字页
+              {image ? '确认本机识别图片' : '识别无文字页'}
             </Save>
           )}
         </Modal>

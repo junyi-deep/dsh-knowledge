@@ -51,7 +51,7 @@ export function language(file: string) {
 export function excludedPath(key: string) {
   if (/[\p{Cc}\\]|(?:^|\/)\.{1,2}(?:\/|$)/u.test(key)) return '不安全的文件路径'
   if (
-    /(?:^|\/)(?:node_modules|vendor|dist|build|target|coverage|out|__pycache__|venv|Pods|bower_components)(?:\/|$)/i.test(
+    /(?:^|\/)(?:node_modules|vendor|dist|build|target|coverage|out|__pycache__|venv|Pods|bower_components|site-packages|__pypackages__|[^/]+\.egg-info|obj|bin|Debug|Release|DerivedData|CMakeFiles|cmake-build-[^/]+|zig-out|zig-cache|_build|deps|generated-sources|generated-test-sources|__generated__|storybook-static|web_modules|htmlcov|dist-newstyle|bazel-[^/]+)(?:\/|$)/i.test(
       key,
     ) ||
     /\.(?:min|bundle|generated|gen)\.[a-z0-9]+$/i.test(key)
@@ -66,10 +66,12 @@ export function excludedPath(key: string) {
 }
 export const omittedCode = '未纳入源码，请编辑来源并确认'
 export function contentCounts(snapshot: Snapshot) {
-  let code = 0
+  let code = 0,
+    images = 0
   const languages: Record<string, number> = {},
     samples: string[] = []
   for (const { key } of snapshot.rows) {
+    if (/\.(?:png|jpe?g|webp)$/i.test(key)) images++
     const name = language(key)
     if (!name) continue
     code++
@@ -78,7 +80,8 @@ export function contentCounts(snapshot: Snapshot) {
   }
   const detectedCode = code + (snapshot.skippedItems?.filter((r) => r.reason === omittedCode).length || 0)
   return {
-    documents: snapshot.rows.length - code,
+    documents: snapshot.rows.length - code - images,
+    images,
     code,
     skipped: snapshot.skipped,
     languages,

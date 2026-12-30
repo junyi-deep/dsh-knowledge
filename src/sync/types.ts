@@ -12,9 +12,10 @@ export const configuration = z.strictObject({
   name: line.min(1).max(100),
   kind: z.enum(['local', 'wiki', 'git']),
   location: line.min(1),
-  content: z.enum(['docs', 'code', 'auto']).default('docs'),
+  content: z.enum(['docs', 'code', 'auto', 'documents', 'images']).default('docs'),
   codeGraph: z.boolean().default(true),
   codeSemantic: z.boolean().default(false),
+  gitignore: z.boolean().default(true),
   include: line.default(''),
   exclude: line.default(''),
   recursive: z.boolean().default(true),
@@ -80,6 +81,7 @@ export type Environment = {
   openFile?: (file: string, signal: AbortSignal) => Promise<void>
   hasLibrary: (id: string) => boolean
   resolveCredential: (ref: string) => Promise<string | undefined>
+  retryMedia?: (l: string, source: string) => number
   sourceCommitted?: (source: Source, cursor?: string) => void
   sourceEdited?: (source: Source, previous: Source) => void
   // Both hooks are required before reusing an ID after an atomic save.

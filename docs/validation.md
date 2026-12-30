@@ -1,5 +1,13 @@
 # 验证记录
 
+## 0.8.2 · 代码高亮、图片处理与知识来源
+
+在 Windows x64 上使用安装到 DSH Tauri 的插件、临时知识库和合成资料验证。图片识别使用本机 OCR，视觉模型使用模拟响应。
+
+- 用 Edge 加载已安装的客户端和宿主，临时来源同步后查询 TypeScript 函数名，核对文档和源码命中、语法颜色、行号和原文定位。[搜索界面测试](../scripts/test-search-ui.mjs)另覆盖跨语法标记的查询、重试、窄窗口、跨页查找、选行复制和取消额度上限。
+- 用 DSH Tauri 运行时执行[图片处理测试](../scripts/test-processing.mjs)，33 页扫描 PDF 分两批完成本机 OCR。额度用尽后调整为不限次数，手动继续时只处理剩余页面。[来源测试](../scripts/test-source-media.mjs)覆盖本地与 Git 来源的嵌套忽略规则、构建目录过滤、待识别图片重试和 Git 提交号。
+- [实时连接测试](../scripts/test-ipc.mjs)通过 CLI 和 MCP SDK 查询并阅读手动资料，验证 Windows 命名管道、跨库拒绝与撤权。[授权范围测试](../scripts/test-scope.mjs)核对来源名称、相对路径和离线快照。
+
 ## 0.8.1 · Windows 组件安装、索引与大文件
 
 在 Windows x64、DSH Tauri 打包内核 `0.4.0-rc.1` 上验证。桌面端使用本地安装包，检索和导入使用隔离的测试库与合成资料。
