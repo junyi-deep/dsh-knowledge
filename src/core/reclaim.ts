@@ -1,4 +1,6 @@
-import { existsSync, lstatSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { retiredCaches } from './owned-cache.ts'
+import { existsSync, lstatSync, readFileSync, rmdirSync, unlinkSync, statfsSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { check } from './paths.ts'
 import { hash, hashData, type Store, type Row } from './store.ts'
@@ -119,6 +121,52 @@ function detach(s: Store, r: Row) {
   }
 }
 
+// A table token ties the derived SQLite file to the deleted library.
+// The profile lock and synchronous execution prevent a concurrent attach.
+// An interrupted unlink can only leave a stale key, never lose source data.
+function retiredIndices(s: Store, remove: boolean) {
+  const files = new Set<string>()
+  let released = 0
+  for (const { id, token } of s.all(
+    'SELECT l.id,k.token FROM kb_libraries l JOIN kb_index_keys k ON l.id=k.libraryId WHERE l.deleted=1',
+  )) {
+    try {
+      const dir = s.paths.require('library', id)
+      const file = join(dir, 'index.sqlite')
+      const before = lstatSync(file, { throwIfNoEntry: false, bigint: true })
+      if (before) {
+        if (
+          !before.isFile() ||
+          before.nlink !== 1n ||
+          ['-journal', '-wal', '-shm'].some((suffix) => lstatSync(file + suffix, { throwIfNoEntry: false }))
+        )
+          continue
+        const db = new DatabaseSync(file, { readOnly: true })
+        try {
+          db.exec('PRAGMA trusted_schema=OFF')
+          if (db.prepare('SELECT token FROM state').get()?.token !== token) continue
+        } finally {
+          db.close()
+        }
+        const after = lstatSync(join(s.paths.require('library', id), 'index.sqlite'), { bigint: true })
+        if (after.ino !== before.ino || after.dev !== before.dev || after.ctimeNs !== before.ctimeNs) continue
+        files.add(file)
+        if (remove) {
+          unlinkSync(file)
+          released += Number(after.blocks) * 512
+        }
+      }
+      if (remove)
+        s.tx(() => {
+          s.run('DELETE FROM kb_dirty WHERE libraryId=?', id)
+          s.run('DELETE FROM kb_index_keys WHERE libraryId=?', id)
+        })
+    } catch {
+      /* Recheck the original volume and ownership after reconnection. */
+    }
+  }
+  return { files, released }
+}
 export function protectedOperation(s: Store) {
   return existsSync(s.paths.journalFile) || existsSync(s.paths.restoreFile)
 }
@@ -128,6 +176,31 @@ export class Reclaimer {
   private next = 0
   constructor(private s: Store) {
     initCleanup(s)
+  }
+  // A staging copy and the final file may be on different devices.
+  // Add requirements only on a shared volume. Always check the catalog too.
+  room(l: string, upload: number, canClean: boolean) {
+    const enough = () => {
+      const needs = new Map<number, number>()
+      const paths = this.s.paths
+      for (const [dir, n] of [
+        [paths.require('cache'), upload],
+        [paths.require('library', l), upload],
+        [paths.require('root'), 0],
+      ] as const) {
+        let folder = dir
+        while (!existsSync(folder) && folder !== dirname(folder)) folder = dirname(folder)
+        const dev = lstatSync(folder).dev
+        const reserve = (needs.get(dev) ?? 1048576) + n
+        needs.set(dev, reserve)
+        const disk = statfsSync(folder)
+        if (disk.bavail * disk.bsize < reserve) return false
+      }
+      return true
+    }
+    if (enough()) return true
+    if (canClean) this.run(true)
+    return enough()
   }
   run(force = false) {
     const s = this.s,
@@ -141,6 +214,12 @@ export class Reclaimer {
       this.last = latest
       this.warning = ''
       this.next = now + 60000
+      try {
+        removed += retiredCaches(s, true).released
+      } catch {
+        this.warning = '缓存目录暂不可用，稍后自动重试。'
+      }
+      removed += retiredIndices(s, true).released
       const rows = candidates(s, now, 128)
       if (rows.length === 128) this.next = 0
       if (rows.length)
@@ -191,4 +270,40 @@ export class Reclaimer {
     }
     return removed
   }
+}
+
+export function releasableFiles(s: Store) {
+  const files = new Set<string>()
+  if (protectedOperation(s)) return files
+  for (const index of retiredIndices(s, false).files) files.add(index)
+  const expired = new Set<string>()
+  const maybe = new Map<string, Row>()
+  for (const row of candidates(s, Date.now(), -1)) {
+    expired.add(JSON.stringify([row.libraryId, row.id, row.revision]))
+    maybe.set(row.file, row)
+    const original = originalKey(s, row.libraryId, row.path)
+    if (original) maybe.set(original, row)
+  }
+  if (expired.size) {
+    for (const row of s.all('SELECT libraryId,id,revision,file,path FROM kb_versions')) {
+      if (expired.has(JSON.stringify([row.libraryId, row.id, row.revision]))) continue
+      maybe.delete(row.file)
+      const original = originalKey(s, row.libraryId, row.path)
+      if (original) maybe.delete(original)
+    }
+    for (const [file, row] of maybe)
+      try {
+        const stat = lstatSync(s.paths.file(file), { bigint: true })
+        const candidate = verify(s, { file, revision: row.revision, stamp: stat.dev + ':' + stat.ino })
+        if (candidate) files.add(candidate.path)
+      } catch {}
+  }
+  for (const row of s.all('SELECT * FROM kb_retired_files'))
+    try {
+      if (!retained(s, row.file)) {
+        const candidate = verify(s, row)
+        if (candidate) files.add(candidate.path)
+      }
+    } catch {}
+  return files
 }

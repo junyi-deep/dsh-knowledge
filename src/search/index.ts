@@ -1,3 +1,4 @@
+import { Generations } from './generations.ts'
 import type { Retrieval } from '../shared/retrieval.ts'
 import { localRef, type ManagedXerj } from './managed.ts'
 import type { DatabaseSync } from 'node:sqlite'
@@ -55,6 +56,7 @@ function clamp(n: number) {
 
 export function createSearch(env: SearchEnvironment) {
   const s = state(env.db)
+  const owned = new Generations(env.db, env.managed)
   const scopes = new Map<string, AbortController>()
   const tasks = new Map<string, Promise<void>>()
   type Activity = {
@@ -171,6 +173,7 @@ export function createSearch(env: SearchEnvironment) {
     const version = await client.version()
     let through = rebuild ? s.high(libraryId) : 0
     try {
+      if (rebuild && cfg.credentialRef === localRef) owned.remember(libraryId, gen)
       if (rebuild) for (const kind of kinds) await client.create(indexName(gen, kind))
       const backend = await client.backend(indexName(gen, 'doc'))
       phase(rebuild ? '分批写入新索引' : '同步变更')
@@ -272,6 +275,7 @@ export function createSearch(env: SearchEnvironment) {
   function start() {
     if (timer) return
     timer = setInterval(() => {
+      owned.sweep(tasks)
       for (const id of s.due()) {
         if (tasks.size >= 2) break
         if (!tasks.has(id)) void run(id, false, true).catch(() => {})
@@ -284,7 +288,7 @@ export function createSearch(env: SearchEnvironment) {
     timer = undefined
     for (const controller of scopes.values()) controller.abort()
     scopes.clear()
-    await Promise.allSettled([...tasks.values(), env.managed?.close()])
+    await Promise.allSettled([...tasks.values(), owned.close(), env.managed?.close()])
   }
   async function call(op: string, input: any, signal?: AbortSignal) {
     signal?.throwIfAborted()
@@ -341,6 +345,7 @@ export function createSearch(env: SearchEnvironment) {
     const cfg = s.get(id)
     if (!cfg.enabled || !cfg.active) throw new IndexError('XERJ 索引尚未就绪')
     const life = scope(id, signal)
+    const release = owned.lease(cfg.active)
     try {
       const client = await connect(cfg, life, true)
       const result = await query(client, cfg)
@@ -352,6 +357,8 @@ export function createSearch(env: SearchEnvironment) {
       const message = publicError(error)
       if (s.get(id).active === cfg.active) s.fail(id, message)
       throw new IndexError(message)
+    } finally {
+      release()
     }
   }
 

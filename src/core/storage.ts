@@ -1,3 +1,4 @@
+import { usage } from './usage.ts'
 import {
   accessSync,
   chmodSync,
@@ -102,6 +103,7 @@ function inventory(dir: string, scope: Section, ids: string[], paths: Paths) {
     if (!paths.config.cache) {
       paths.require('cache')
       add(join('cache', 'repos'))
+      add(join('cache', 'codegraph'))
       add(join('cache', 'staging'))
     }
     if (!paths.config.backup) {
@@ -118,16 +120,10 @@ function inventory(dir: string, scope: Section, ids: string[], paths: Paths) {
   } else if (scope === 'library') parts.forEach(add)
   else if (scope === 'cache') {
     add('repos')
+    add('codegraph')
     add('staging')
   } else if (existsSync(dir)) for (const name of readdirSync(dir)) if (keyPattern.test(name)) add(name)
   return entries
-}
-function free(dir: string) {
-  try {
-    return available(dir)
-  } catch {
-    return 0
-  }
 }
 function isEmpty(dir: string, allowEmptyFolders = false): boolean {
   return readdirSync(dir, { withFileTypes: true }).every(
@@ -413,63 +409,9 @@ export class Storage {
       this.warning = '未能安全清理的副本已保留。请核对磁盘和文件权限后重启 DSH 重试。清理前不能再次迁移。'
     }
   }
-  status(s: Store) {
-    const paths = this.paths,
-      { root, cache, backup, home, config } = paths
-    const libraries = s
-      .all('SELECT id,name,deleted FROM kb_libraries ORDER BY name')
-      .map(({ id, name, deleted }) => {
-        const path = paths.library(id)
-        try {
-          paths.require('library', id)
-          return {
-            id,
-            name,
-            deleted,
-            path,
-            custom: !!config.libraries[id],
-            bytes: count(inventory(path, 'library', [], paths)),
-            offline: false,
-          }
-        } catch {
-          return { id, name, deleted, path, custom: !!config.libraries[id], bytes: 0, offline: true }
-        }
-      })
-    const sharedBytes = [
-      paths.db,
-      paths.db + '-wal',
-      paths.db + '-shm',
-      ...readdirSync(root)
-        .filter((n) => oldDb.test(n))
-        .map((n) => join(root, n)),
-    ].reduce((n, f) => n + (lstatSync(f, { throwIfNoEntry: false })?.size || 0), 0)
-    const problems: string[] = []
-    function size(scope: 'backup' | 'cache') {
-      try {
-        return count(inventory(paths.require(scope), scope, [], paths))
-      } catch {
-        problems.push(scope === 'backup' ? '备份目录不可用' : '缓存目录不可用')
-        return 0
-      }
-    }
-    const backupBytes = size('backup'),
-      cacheBytes = size('cache')
-    const total = sharedBytes + backupBytes + cacheBytes + libraries.reduce((n, r) => n + r.bytes, 0)
-    return {
-      revision: config.revision,
-      root,
-      cache,
-      backup,
-      home,
-      custom: { root: config.root?.path, backup: config.backup?.path, cache: config.cache?.path },
-      libraries: libraries.filter((r) => !r.deleted),
-      total,
-      sharedBytes,
-      backupBytes,
-      cacheBytes,
-      freeBytes: free(root),
-      issue: [this.warning, ...problems].filter(Boolean).join(' '),
-    }
+  status(s: Store, busy: boolean, warning: string) {
+    const { problems, ...data } = usage(s, busy)
+    return { ...data, issue: [this.warning, warning, ...problems].filter(Boolean).join(' ') }
   }
   preview(s: Store, i: Row) {
     const scope = section.parse(i.scope),

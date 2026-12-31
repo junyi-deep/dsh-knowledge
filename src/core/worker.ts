@@ -159,6 +159,9 @@ function open() {
     sourceCommitted: (source, cursor) => catalog.sourceSettings(source, cursor),
     sourceEdited: (source, previous) => catalog.sourceSettings(source, undefined, previous),
     prepareVersion: s.prepareVersion.bind(s),
+    hasRoom(l, alone): boolean {
+      return cleanup.room(l, 0, alone && !requests.size && !graph.busy() && !processing.busy())
+    },
     publishedOriginal(l, path) {
       const key = originalKey(s, l, path)
       if (key) track(s, key)
@@ -504,7 +507,13 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   }
   if (op === 'grant.mode' || op === 'grant.batch') return s.tx(() => grantCall(s, op, i))
   if (op === 'grant.session' || op === 'grant.sources' || op === 'grant.choices') return grantCall(s, op, i)
-  if (op === 'storage.status') return storage.status(s)
+  if (op === 'storage.status' || op === 'storage.clean') {
+    const busy = requests.size > 1 || sync.busy() || graph.busy() || processing.busy()
+    if (op === 'storage.status') return storage.status(s, busy, cleanup.warning)
+    if (busy) return { released: 0, warning: '任务完成后将自动清理。' }
+    const released = cleanup.run(true)
+    return { released, warning: cleanup.warning }
+  }
   if (op === 'storage.preview') return storage.preview(s, i)
   if (op === 'storage.move') {
     moving = migrate(i, signal)
@@ -573,6 +582,11 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   if (op === 'network.set')
     check(!(await tool.status()).phase, 'CodeGraph 正在下载，请等待完成或取消后再修改网络设置')
   if (op.startsWith('index.') || op.startsWith('network.')) return engine.call(op, i, signal)
+  if (op === 'import.begin' && Number.isSafeInteger(i.size) && i.size > 0)
+    check(
+      cleanup.room(l, i.size, requests.size === 1 && !sync.busy() && !graph.busy() && !processing.busy()),
+      '磁盘空间不足。请释放空间后重新选择文件。',
+    )
   if (op.startsWith('import.')) return importCall(catalog, op, i, signal)
   if (op === 'item.reinclude') {
     const result = s.tx(() => reinclude(catalog, i))
