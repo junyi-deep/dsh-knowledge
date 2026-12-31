@@ -38,6 +38,11 @@ CREATE TABLE IF NOT EXISTS sync_runs(
   readyAt INTEGER NOT NULL,lease INTEGER,attempt INTEGER DEFAULT 0,retries INTEGER DEFAULT 0,
   configRev INTEGER NOT NULL,message TEXT NOT NULL DEFAULT '',phase TEXT NOT NULL DEFAULT '',diff TEXT,decision TEXT,
   FOREIGN KEY(libraryId,sourceId) REFERENCES sync_sources(libraryId,id));
+CREATE TABLE IF NOT EXISTS sync_progress(
+ runId TEXT NOT NULL REFERENCES sync_runs(id) ON DELETE CASCADE,key TEXT NOT NULL,
+ fingerprint TEXT NOT NULL,body BLOB NOT NULL,checksum TEXT NOT NULL,PRIMARY KEY(runId,key)) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS sync_progress_end AFTER UPDATE OF status ON sync_runs
+ WHEN NEW.status NOT IN ('running','queued') BEGIN DELETE FROM sync_progress WHERE runId=OLD.id; END;
 CREATE TABLE IF NOT EXISTS sync_run_files(
  runId TEXT NOT NULL REFERENCES sync_runs(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,kind TEXT NOT NULL,
  original TEXT,filename TEXT NOT NULL,reason TEXT,docId TEXT,PRIMARY KEY(runId,ordinal)) WITHOUT ROWID;

@@ -1,3 +1,4 @@
+import { progress } from './progress.ts'
 import { priority, demandTable } from '../core/demand.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { needsParser } from './formats.ts'
@@ -458,6 +459,7 @@ export class Runner {
       stage = stageFor(this.env, row.id, paths.cachePath('staging', row.id))
       if (config.kind === 'local' && result.changes.some((c) => c.newRevision))
         ensure(this.env.hasRoom?.(l, this.active.size <= 1) !== false, '磁盘空间不足')
+      const parse = progress(this.db, row.id, source, result.changes.filter((c) => c.newRevision).length)
       const docs = await prepare(
         source,
         result.changes,
@@ -468,6 +470,7 @@ export class Runner {
         details,
         this.env.prepareVersion,
         this.env.publishedOriginal,
+        parse,
       )
       uncommitted = docs
       phase = '提交'
@@ -553,6 +556,7 @@ export class Runner {
         const count = docs.length
         const msg = [
           count ? count + ' 份变更' : '无变更',
+          parse.reused ? '复用 ' + parse.reused + ' 份提取结果' : '',
           retried ? retried + ' 份识别任务已排队' : '',
           diff!.counts['待识别'] ? diff!.counts['待识别'] + ' 张图片待识别' : '',
           diff!.counts['提取失败'] ? diff!.counts['提取失败'] + ' 份提取失败' : '',

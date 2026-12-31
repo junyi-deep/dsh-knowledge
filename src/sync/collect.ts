@@ -403,6 +403,7 @@ export async function prepare(
   details: Detail[] = diff.examples,
   prepareVersion?: Environment['prepareVersion'],
   publishedOriginal?: Environment['publishedOriginal'],
+  progress?: import('./progress.ts').Progress,
 ) {
   const out: Array<{ mapping: Mapping; item: Item; body?: string; inline?: string; checksum?: string }> = []
   let remaining = 4 * 1024 * 1024
@@ -480,9 +481,10 @@ export async function prepare(
         item.path = mapping.path = dest
       }
       item.originalBytes = bytes.length
+      const saved = progress?.get(file)
       let result
       try {
-        result = await extract(file, bytes, stage, signal)
+        result = saved ?? (await extract(file, bytes, stage, signal))
       } catch (error) {
         signal.throwIfAborted()
         item.status = mapping.status = 'error'
@@ -499,6 +501,7 @@ export async function prepare(
       }
       if (result) {
         const serialized = JSON.stringify(result)
+        if (!saved) progress?.save(file, serialized)
         // Keep a bounded amount of short JSON in memory. Large or excess
         // entries spill to disk and are read one at a time at commit.
         if (serialized.length * 2 <= remaining) {
@@ -513,6 +516,7 @@ export async function prepare(
       if (prepareVersion && !(item.status === 'error' && old?.status === 'available'))
         item.preparedVersion = await prepareVersion({ ...item, text: result?.text || '' }, signal)
     }
+    if (status === 'available' && newRevision) progress?.advance()
     mapping.failed = item.status === 'error' ? fingerprintOf(file) : ''
     mapping.error = item.error || ''
     if (details[i]) details[i].docId = id
