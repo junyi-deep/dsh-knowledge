@@ -62,6 +62,8 @@ export function createSync(env: Environment) {
     const config = configuration.parse(x.config)
     if (config.kind === 'wiki') config.content = 'docs'
     const old = x.id ? db.source(l, x.id) : undefined
+    if (config.kind !== 'wiki' && x.config.codeSemantic === undefined)
+      config.codeSemantic = old ? old.config.codeSemantic === true : true
     if (config.kind === 'local') config.projectRules = old ? old.config.projectRules : true
     if (old) {
       guard(old, x)

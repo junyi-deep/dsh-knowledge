@@ -1059,7 +1059,13 @@ export class Catalog {
       const query = required(i.query, 256)
       // The same agent may consult several libraries with a single query.
       // Never relay a possible source identifier to a document-only remote.
-      const blockExternal = this.grants(actor).some((g) => g.raw && this.maySearchCode(g.libraryId, g.raw))
+      const blockExternal = this.grants(actor).some(
+        (g) =>
+          g.raw &&
+          (g.raw.includeCode
+            ? !!this.s.one('SELECT 1 FROM kb_code_files WHERE libraryId=? LIMIT 1', g.libraryId)
+            : this.maySearchCode(g.libraryId, g.raw)),
+      )
       const pending: { g: Row; rows: Row[]; kind: 'doc' }[] = []
       const verify = () => {
         signal?.throwIfAborted()
