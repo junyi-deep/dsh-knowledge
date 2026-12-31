@@ -1,3 +1,4 @@
+import { exportPreferences, portablePreferences } from './portable-preferences.ts'
 import { basename } from 'node:path'
 import { lstatSync } from 'node:fs'
 import { z } from 'zod'
@@ -53,6 +54,7 @@ const library = z.strictObject({
   budget: z.number().min(1000).max(20000),
   localIndex: z.boolean(),
   retrieval: retrievalSchema.optional(),
+  preferences: portablePreferences.optional(),
   sources: z.array(z.strictObject({ id: z.uuid(), enabled: bit, config: configuration })),
   schedules: z.array(z.strictObject({ sourceId: z.uuid(), name: label, enabled: bit, rule: timing })),
   media: z.array(
@@ -220,6 +222,7 @@ export function snapshot(s: Store, only?: string) {
         l,
         localRef,
       ),
+      preferences: exportPreferences(s, l),
       retrieval: retrieval ? { ...JSON.parse(retrieval.settings), rerank: false } : undefined,
       sources,
       documents,
@@ -293,6 +296,16 @@ export function validate(data: Manifest) {
     unique(lib.sources.map((r) => r.config.name))
     for (const { config } of lib.sources)
       check(!config.credential && !config.args.length, '请移除脚本参数与凭据后重新导出')
+    const preferences = new Set<string>()
+    for (const p of lib.preferences ?? []) {
+      if (p.source) check(configs.get(p.source)?.kind === p.kind, invalid)
+      for (const k of ['ocr', 'frequency'] as const) {
+        if (p[k] === undefined) continue
+        const key = [p.kind, p.source, k].join('/')
+        check(!preferences.has(key), invalid)
+        preferences.add(key)
+      }
+    }
     for (const p of lib.schedules) check(sources.has(p.sourceId), invalid)
     sources.add('manual')
     for (const p of [...lib.paused, ...lib.legacy, ...lib.media.map((r) => r.source)])

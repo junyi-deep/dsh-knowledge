@@ -1,3 +1,4 @@
+import { importPreferences } from './portable-preferences.ts'
 import { existsSync, mkdirSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { upcoming } from '../sync/time.ts'
@@ -242,6 +243,7 @@ function install(c: Catalog, l: string, lib: PortableLibrary, read: Read) {
       d.quote,
       d.decision,
     )
+  importPreferences(s, l, lib.preferences, sources)
   s.touch(l, 'library.import', l)
   s.run('DELETE FROM kb_import_stage WHERE libraryId=?', l)
   return { id: l, name, sources: lib.sources.map((src) => src.config.name) }

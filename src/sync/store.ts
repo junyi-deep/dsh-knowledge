@@ -1,3 +1,4 @@
+import { installPreferences } from './preferences.ts'
 import type { Detail } from './collect.ts'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { digest, type Source } from './types.ts'
@@ -15,6 +16,8 @@ CREATE TABLE IF NOT EXISTS sync_sources(
   proof TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,revision INTEGER NOT NULL DEFAULT 1,
   lease INTEGER NOT NULL DEFAULT 0,cursor TEXT,latestId TEXT,updated INTEGER NOT NULL,deleted INTEGER DEFAULT 0,
   UNIQUE(libraryId,id));
+CREATE TABLE IF NOT EXISTS sync_auto(
+  sourceId TEXT PRIMARY KEY REFERENCES sync_sources(id) ON DELETE CASCADE,changedAt INTEGER NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS sync_name ON sync_sources(libraryId,name) WHERE deleted=0;
 CREATE TABLE IF NOT EXISTS sync_docs(
   sourceId TEXT NOT NULL REFERENCES sync_sources(id),id TEXT NOT NULL,key TEXT NOT NULL,
@@ -102,6 +105,7 @@ export class SyncStore {
     this.db = db
     this.tx(() => {
       this.db.exec(schema)
+      installPreferences(this)
       if (!this.one("SELECT 1 FROM pragma_table_info('sync_sources') WHERE name='reconnect'"))
         this.db.exec('ALTER TABLE sync_sources ADD COLUMN reconnect INTEGER')
       if (!this.one("SELECT 1 FROM pragma_table_info('sync_docs') WHERE name='error'")) {
