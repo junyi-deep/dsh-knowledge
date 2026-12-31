@@ -7,7 +7,7 @@ const summary = (page) => page.locator('tbody tr').filter({ hasText: '主题集�
 let dir
 await runSession(
   [
-    async function interruptParsing({ page, fixture, button, field, click }) {
+    async function interruptParsing({ page, fixture, button, field, click, crash }) {
       await click('知识库')
       await button('新建知识库').waitFor({ timeout: 120000 })
       await click('新建知识库')
@@ -24,9 +24,11 @@ await runSession(
       await click('检查来源范围与可读资料')
       await page.locator('.sync-preview').waitFor()
       await click('保存来源并立即同步')
+      // 重启前会改写一份原件，至少要有两份已提取，才能保证另有断点可复用。
       await summary(page)
-        .filter({ hasText: /已提取 [1-9]\d* \/ 45/ })
+        .filter({ hasText: /已提取 (?:[2-9]|[1-3]\d|4[0-4]) \/ 45/ })
         .waitFor({ timeout: 20000 })
+      await crash()
     },
     async function resumeParsing({ page, button, click }) {
       await click('知识库')
