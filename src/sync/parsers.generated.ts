@@ -6,6 +6,7 @@ import p3 from './parsers/epub.parser.ts'
 import p4 from './parsers/html.parser.ts'
 import p5 from './parsers/notebook.parser.ts'
 import p6 from './parsers/office.parser.ts'
-import p7 from './parsers/svg.parser.ts'
-import p8 from './parsers/zip.parser.ts'
-export default [...p0, ...p1, ...p2, ...p3, ...p4, ...p5, ...p6, ...p7, ...p8]
+import p7 from './parsers/scan.parser.ts'
+import p8 from './parsers/svg.parser.ts'
+import p9 from './parsers/zip.parser.ts'
+export default [...p0, ...p1, ...p2, ...p3, ...p4, ...p5, ...p6, ...p7, ...p8, ...p9]

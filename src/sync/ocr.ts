@@ -133,7 +133,7 @@ export async function recognizeMedia(
   )
   if (!pages.length) return []
   if (isImage(format)) {
-    const tiles = await imageTiles(bytes, signal)
+    const tiles = await imageTiles(bytes, signal, format)
     if (tiles) {
       const results: string[] = []
       if (windows) results.push(...(await windowsOcr(tiles.indices, tiles.raster, signal)))

@@ -275,7 +275,7 @@ export function compare(
         (old.remote !== file.remote || old.metadata !== upstreamMetadata(file)))
     if (
       !changed &&
-      !old?.failed &&
+      !(old?.status === 'available' && old.failed) &&
       !renamed &&
       (old?.status === 'available' || old?.status === 'error') &&
       old.title === file.title &&
@@ -517,7 +517,10 @@ export async function prepare(
         item.preparedVersion = await prepareVersion({ ...item, text: result?.text || '' }, signal)
     }
     if (status === 'available' && newRevision) progress?.advance()
-    mapping.failed = item.status === 'error' ? fingerprintOf(file) : ''
+    // The failed fingerprint belongs to a rejected replacement. The initial
+    // error (including a validated image waiting for OCR) already records
+    // its own input hash, and must not invalidate pending work on each sync.
+    mapping.failed = item.status === 'error' && old?.status === 'available' ? fingerprintOf(file) : ''
     mapping.error = item.error || ''
     if (details[i]) details[i].docId = id
     out[i] = { mapping, item, body, inline, checksum }
