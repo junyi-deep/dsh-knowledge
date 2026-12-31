@@ -1,3 +1,4 @@
+import { Automatic } from './automatic.ts'
 import { progress } from './progress.ts'
 import { priority, demandTable } from '../core/demand.ts'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -56,6 +57,7 @@ export class Runner {
   private active = new Map<string, Job>()
   private timer?: NodeJS.Timeout
   private running = false
+  private automatic: Automatic
   private lastLibrary = ''
   private lastCleanup = 0
   private starting?: Promise<void>
@@ -63,6 +65,7 @@ export class Runner {
     this.env = env
     this.db = store
     demandTable(env.db)
+    this.automatic = new Automatic(store, env, () => this.wake())
   }
   private held(sourceId: string) {
     return this.db.one('SELECT runId FROM sync_holds WHERE sourceId=?', sourceId)?.runId
@@ -130,6 +133,7 @@ export class Runner {
   }
   async close() {
     this.running = false
+    this.automatic.close()
     clearTimeout(this.timer)
     await this.starting
     const jobs = [...this.active.values()]
@@ -304,7 +308,12 @@ export class Runner {
     const now = Date.now()
     let delay = 60000
     try {
-      this.db.tx(() => this.due(now))
+      const automatic = this.db.tx(() => {
+        const next = this.automatic.tick(now, (source) => this.enqueue(source, 'automatic'))
+        this.due(now)
+        return next
+      })
+      delay = Math.min(delay, automatic - now)
       while (this.active.size < 3) {
         const row = this.next(now)
         if (!row) break
@@ -549,6 +558,14 @@ export class Runner {
           }
           statement.run(source.id, ...storageColumns.map((c) => mapping[c] ?? ''))
         }
+        if (config.kind === 'git')
+          this.db.run(
+            `INSERT INTO sync_auto(sourceId,changedAt) VALUES(?,?)
+          ON CONFLICT(sourceId) DO UPDATE SET changedAt=excluded.changedAt WHERE ?`,
+            source.id,
+            Date.now(),
+            +(snapshot.cursor !== source.cursor),
+          )
         this.db.run('UPDATE sync_sources SET cursor=? WHERE id=?', snapshot.cursor ?? null, source.id)
         this.env.sourceCommitted?.(source, snapshot.cursor, snapshot.rows)
         const retried =

@@ -1,3 +1,4 @@
+import { SourceName } from './SourceName'
 import { fileLimitMiB } from '../shared/file-limits'
 import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
 import {
@@ -25,6 +26,7 @@ import {
   X,
 } from 'lucide-react'
 import { Btn, Input, Menu } from '../ui'
+import { Preferences, NewPreferences, type Choices } from './Preferences'
 import { Processing } from './Processing'
 import { Filter, useData, usePages } from './common'
 import { CodeProgress } from './CodeGraph'
@@ -58,6 +60,7 @@ const statuses: Record<string, string> = {
 const statusFilters = { ...statuses, failed: '失败或待确认' }
 const triggers: Record<string, string> = {
   initial: '首次同步',
+  automatic: '自动更新',
   manual: '手动',
   schedule: '定时',
   catchup: '补跑',
@@ -555,8 +558,10 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
   const [c, set] = useState<Row>(
     row.config ? { content: 'docs', codeGraph: true, codeSemantic: false, ...row.config } : baseConfig,
   )
+  const [prefs, setPrefs] = useState<Choices>({})
   const [args, type] = useState((row.config?.args || []).join('\n'))
   const [authorized, authorize] = useState(false)
+  const [allowScript, permit] = useState(false)
   const [check, review] = useState<Row>()
   const [busy, wait] = useState(false)
   const [error, report] = useState('')
@@ -565,7 +570,11 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
     local = c.kind === 'local'
   const withCode = !script && ['auto', 'code'].includes(c.content) && check?.content?.code > 0
   const emptyCode = c.content === 'code' && check && !withCode
-  const blocked = busy || !!emptyCode || ((script || withCode) && !authorized)
+  const blocked =
+    busy ||
+    (check?.requiresScheduleConsent && !allowScript) ||
+    !!emptyCode ||
+    ((script || withCode) && !authorized)
   const graph = useData(call, withCode && c.codeGraph ? 'codegraph.status' : '', {})
   const controller = useRef<AbortController | null>(null)
   const summary = useRef<HTMLDivElement | null>(null)
@@ -577,7 +586,9 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
     review(undefined)
     report('')
     authorize(false)
+    permit(false)
     if (key === 'kind') {
+      setPrefs({})
       set({ ...baseConfig, kind: value, name: c.name })
       type('')
     } else set({ ...c, [key]: value })
@@ -628,7 +639,9 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
           {
             token,
             start: action === 'start',
+            preferences: prefs,
             confirmed: script && authorized,
+            allowScript,
             ...(withCode && authorized ? { codeConfirmed: true } : {}),
             enabled: (row.reconnect ?? row.enabled) !== 0,
             requestId: uid(),
@@ -653,7 +666,9 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
             ? '请核对同一来源的新位置和收录范围。原凭据、脚本参数与授权未迁移。' +
               (row.reconnect === 0 ? '此来源将保持停用。' : '')
             : '更换根地址请新建来源。只改名称会保留同步和识别进度。'
-          : '检查可访问范围后再保存。定时任务可在来源保存后单独添加。'
+          : script
+            ? '检查配置不会执行脚本。定时执行需另建任务。'
+            : '按收录范围自动更新。可在「更新与识别」改为仅手动。'
       }
       close={close}
     >
@@ -828,6 +843,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
               '凭据引用',
               script ? '例如 DOCS_TOKEN，留空不传令牌' : '仅用于 HTTPS 访问令牌',
             )}
+          {!row.id && <NewPreferences call={call} kind={c.kind} value={prefs} change={setPrefs} />}
           {!local && field('timeout', '超时 (秒)', '', true)}
           {check && (
             <div className="sync-preview" aria-live="polite" ref={summary}>
@@ -872,6 +888,15 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
               {script && (
                 <>
                   <small>SHA-256 · {check.scriptHash}</small>
+                  {check.requiresScheduleConsent && (
+                    <CheckBox
+                      label="允许现有定时任务执行此脚本"
+                      checked={allowScript}
+                      change={() => permit(!allowScript)}
+                    >
+                      允许现有定时任务使用本机账号执行此脚本。已暂停的计划仍会暂停。
+                    </CheckBox>
+                  )}
                   <CheckBox
                     label="同意使用本机账号权限执行此脚本"
                     checked={authorized}
@@ -939,6 +964,12 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
 function PlanForm({ row, call, close, done }: EditorProps) {
   const [rule, set] = useState<Row>(row.rule || defaultRule)
   const [sourceId, choose] = useState(row.sourceId || '')
+  const { value: source, error: sourceError } = useData(call, !row.id && sourceId ? 'source.get' : '', {
+    id: sourceId,
+  })
+  const [approved, allow] = useState('')
+  const permission = source?.config.kind === 'wiki' && !source.plans
+  const allowScript = permission && approved === sourceId
   const [name, type] = useState(row.name || '')
   const [preview, show] = useState<number[]>([])
   const [busy, wait] = useState(false)
@@ -972,6 +1003,8 @@ function PlanForm({ row, call, close, done }: EditorProps) {
         id: row.id,
         expectedRevision: row.revision,
         enabled: row.enabled !== 0,
+        allowScript,
+        expectedSourceRevision: source?.revision,
         name,
         sourceId,
         rule,
@@ -1005,7 +1038,25 @@ function PlanForm({ row, call, close, done }: EditorProps) {
           {row.id ? (
             <p>来源 · {row.sourceName}</p>
           ) : (
-            <Picker call={call} value={sourceId} name={row.sourceName} change={choose} />
+            <Picker
+              call={call}
+              value={sourceId}
+              name={row.sourceName}
+              change={(id) => {
+                choose(id)
+                allow('')
+              }}
+            />
+          )}
+          {sourceError && <p role="alert">{sourceError}</p>}
+          {permission && (
+            <CheckBox
+              label="允许按计划执行此脚本"
+              checked={allowScript}
+              change={() => allow(allowScript ? '' : sourceId)}
+            >
+              允许使用本机账号定时执行「{source.config.name}」。脚本可能访问文件和网络。
+            </CheckBox>
           )}
           <div className="sync-choices">
             <Btn
@@ -1085,7 +1136,14 @@ function PlanForm({ row, call, close, done }: EditorProps) {
         <Btn
           className="primary"
           tip="保存定时任务"
-          disabled={!preview.length || !name.trim() || !sourceId || busy}
+          disabled={
+            !preview.length ||
+            !name.trim() ||
+            !sourceId ||
+            busy ||
+            (!row.id && !source) ||
+            (permission && !allowScript)
+          }
           onClick={save}
         >
           <Check />
@@ -1657,6 +1715,14 @@ function Manager({
                 来源地址: context.config.location,
               }}
             />
+            <SourceName
+              key={context.id}
+              call={call}
+              id={context.id}
+              name={context.config.name}
+              refresh={load}
+            />
+            <Preferences call={call} kind={context.config.kind} sourceId={context.id} />
             {context.config.kind !== 'wiki' &&
               context.config.content &&
               ['auto', 'code'].includes(context.config.content) && (

@@ -1,3 +1,4 @@
+import { preferences, saveChoice } from '../sync/preferences.ts'
 import { priority } from '../core/demand.ts'
 import { limits, setLimits, reserve, uncertain } from './media-budget.ts'
 import { join } from 'node:path'
@@ -205,6 +206,10 @@ export class Processing {
       config.ocr = !this.s.one('SELECT 1 FROM kb_media_legacy WHERE l=? AND source=?', l, source)
       const last = this.s.one('SELECT provider,model FROM kb_media_model WHERE id=1')
       if (last) Object.assign(config, last)
+    }
+    if (source !== 'manual') {
+      const src = this.s.one('SELECT kind FROM sync_sources WHERE libraryId=? AND id=?', l, source)
+      if (src) config.ocr = preferences(this.s, l, src.kind, source).effective.ocr
     }
     return { version: row?.version || 0, config }
   }
@@ -992,6 +997,10 @@ export class Processing {
           current.version + 1,
           JSON.stringify(cfg),
         )
+        if (source !== 'manual' && current.config.ocr !== cfg.ocr) {
+          const src = s.one('SELECT kind FROM sync_sources WHERE libraryId=? AND id=?', l, source)
+          if (src) saveChoice(s, l, src.kind, source, 'ocr', cfg.ocr)
+        }
         if (cfg.vision !== 'off')
           s.run('INSERT OR REPLACE INTO kb_media_model VALUES(1,?,?)', cfg.provider, cfg.model)
         if (JSON.stringify({ ...current.config, daily: cfg.daily }) === JSON.stringify(cfg)) {

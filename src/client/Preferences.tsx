@@ -1,0 +1,257 @@
+import { useState } from 'react'
+import { Btn } from '../ui'
+import { useData, type Call, type Row } from './common'
+import type { Choices } from '../sync/preferences'
+export type { Choices }
+const kinds = { local: '本地目录和文件', git: 'Git 仓库', wiki: '拉取脚本' }
+type Kind = keyof typeof kinds
+type Key = keyof Choices
+type Scope = 'source' | 'type' | 'library'
+const scopes = { source: '此来源', library: '本库', type: '同类来源' }
+const labels = { ocr: '本机识别', frequency: '更新频率' }
+const options = {
+  ocr: { on: '开启', off: '关闭' },
+  frequency: { auto: '自动', hourly: '每小时', daily: '每天', off: '仅手动' },
+}
+type Data = Record<Scope, Choices> & { plans: number; activePlans: number; enabled?: number; nextAt?: number }
+const asValue = (v: Choices[Key] | null) => (typeof v === 'boolean' ? (v ? 'on' : 'off') : (v ?? ''))
+
+function Fields({
+  kind,
+  prefix,
+  data,
+  value,
+  scope,
+  change,
+  disabled,
+}: {
+  kind: Kind
+  prefix: string
+  data: Data
+  value: Choices
+  scope: Scope
+  change: (key: Key, v: Choices[Key]) => void
+  disabled?: boolean
+}) {
+  const library = scope === 'source' ? data.library : {},
+    type = scope === 'type' ? {} : data.type
+  const disabledFrequency = scope === 'source' && data.plans > 0
+  return (
+    <div className="k-preference-fields">
+      {(['frequency', 'ocr'] as const).map((key) => {
+        if (key === 'frequency' && kind === 'wiki') return null
+        const from = library[key] !== undefined ? '本库' : type[key] !== undefined ? '同类来源' : '产品默认'
+        const inherited = library[key] ?? type[key] ?? (key === 'ocr' ? true : 'auto')
+        const values: Record<string, string> = options[key]
+        return (
+          <label key={key} className="sync-field">
+            {labels[key]}
+            <select
+              aria-label={prefix + labels[key]}
+              data-tip={key === 'ocr' ? '在本机识别图片和扫描页' : '调整自动检查来源的频率'}
+              disabled={disabled || (disabledFrequency && key === 'frequency')}
+              value={asValue(value[key])}
+              onChange={(e) =>
+                change(
+                  key,
+                  e.target.value === ''
+                    ? undefined
+                    : key === 'ocr'
+                      ? e.target.value === 'on'
+                      : (e.target.value as Choices['frequency']),
+                )
+              }
+            >
+              <option value="">
+                跟随{from} · {values[asValue(inherited)]}
+              </option>
+              {Object.entries(values).map(([v, text]) => (
+                <option key={v} value={v}>
+                  {text}
+                </option>
+              ))}
+            </select>
+          </label>
+        )
+      })}
+    </div>
+  )
+}
+
+export function NewPreferences({
+  call,
+  kind,
+  value,
+  change,
+}: {
+  call: Call
+  kind: Kind
+  value: Choices
+  change: (v: Choices) => void
+}) {
+  const { value: data, error } = useData(call, 'source.preferences', { kind })
+  return (
+    <details className="sync-code-options">
+      <summary data-tip="查看或调整同类来源的通用设置">更新与识别</summary>
+      {error && <p role="alert">{error}</p>}
+      {data && (
+        <>
+          <Fields
+            kind={kind}
+            prefix="新来源"
+            data={data}
+            scope="source"
+            value={value}
+            change={(key, v) => change({ ...value, [key]: v })}
+          />
+          <p className="hint">手动选择将用于各库同类来源，保留库偏好和来源例外。</p>
+        </>
+      )}
+    </details>
+  )
+}
+
+function Editor({
+  call,
+  kind,
+  id,
+  scopes: visible,
+}: {
+  call: Call
+  kind: Kind
+  id?: string
+  scopes: Scope[]
+}) {
+  const [epoch, reload] = useState(0)
+  const load = useData(call, 'source.preferences', { kind, id }, epoch)
+  const [saved, set] = useState<Data>()
+  const [pending, retain] = useState<Row>()
+  const [saving, wait] = useState(false)
+  const [error, report] = useState('')
+  const data: Data = saved || load.value
+  async function save(patch: Row) {
+    wait(true)
+    report('')
+    retain(patch)
+    try {
+      set(await call('source.preference', patch))
+      retain(undefined)
+    } catch (e: any) {
+      report(e.message || '保存失败')
+    } finally {
+      wait(false)
+    }
+  }
+  if (!data)
+    return load.error ? (
+      <div role="alert">
+        {load.error}
+        <Btn tip="重新读取来源偏好" onClick={() => reload(epoch + 1)}>
+          重试
+        </Btn>
+      </div>
+    ) : null
+  return (
+    <>
+      {visible.map((scope) => (
+        <section key={scope}>
+          {!id && (
+            <strong>
+              {scopes[scope]}
+              {scope === 'type' ? ' · 所有知识库' : ''}
+            </strong>
+          )}
+          <Fields
+            prefix={scopes[scope]}
+            kind={kind}
+            scope={scope}
+            data={data}
+            disabled={saving}
+            value={pending?.scope === scope ? { ...data[scope], [pending.key]: pending.value } : data[scope]}
+            change={(key, v) =>
+              void save({
+                id,
+                kind,
+                scope,
+                key,
+                value: v ?? null,
+                expected: data[scope][key] ?? null,
+                requestId: crypto.randomUUID(),
+              })
+            }
+          />
+        </section>
+      ))}
+      <p className="k-hint">
+        {data.enabled === 0
+          ? '来源已停用。'
+          : data.plans
+            ? data.activePlans
+              ? '按定时任务更新。'
+              : '定时任务已暂停。'
+            : kind === 'wiki'
+              ? '脚本仅按明确授权执行。'
+              : kind === 'local'
+                ? '自动更新会合并本地变化，定期补扫。'
+                : '自动更新从每小时开始，长期无变化时降低频率。'}
+      </p>
+      {kind === 'git' && data.nextAt && (
+        <p className="k-hint">
+          {data.nextAt <= Date.now()
+            ? '等待错峰检查'
+            : '下次检查约在 ' +
+              (data.nextAt - Date.now() < 90 * 60000
+                ? Math.ceil((data.nextAt - Date.now()) / 60000) + ' 分钟后'
+                : Math.round((data.nextAt - Date.now()) / 3600000) + ' 小时后')}
+        </p>
+      )}
+      {error ? (
+        <div role="alert">
+          {error}
+          <Btn tip="重试保存此项偏好" onClick={() => pending && void save(pending)}>
+            重试
+          </Btn>
+        </div>
+      ) : (
+        <small role="status">{saving ? '正在保存…' : saved ? '偏好已保存' : ''}</small>
+      )}
+    </>
+  )
+}
+
+export function Preferences({
+  call,
+  kind,
+  sourceId,
+  scope,
+}: {
+  call: Call
+  kind?: Kind
+  sourceId?: string
+  scope?: 'library' | 'type'
+}) {
+  const [selected, choose] = useState<Kind>('local')
+  if (kind && sourceId)
+    return <Editor key={sourceId} id={sourceId} kind={kind} call={call} scopes={['source']} />
+  return (
+    <details className="sync-code-options">
+      <summary data-tip="设置同类来源和本库的更新与识别偏好">来源偏好</summary>
+      <label className="sync-field">
+        来源类型
+        <select
+          aria-label="偏好来源类型"
+          data-tip="选择要调整的来源类型"
+          value={selected}
+          onChange={(e) => choose(e.target.value as Kind)}
+        >
+          {Object.entries(kinds).map(([v, t]) => (
+            <option key={v} value={v}>
+              {t}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Editor key={selected} kind={selected} call={call} scopes={scope ? [scope] : ['library', 'type']} />
+    </details>
+  )
+}

@@ -1,0 +1,77 @@
+// 唯一验收入口为隔离 DSH 主会话和从主会话打开的真实面板。只观察可见的设置和同步结果。
+import { runSession } from './dsh-ui-test.mjs'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import assert from 'node:assert/strict'
+
+async function create({ click, button, field }, name) {
+  await click('知识库')
+  if (name === '项目二') {
+    await button('切换知识库').waitFor({ timeout: 120000 })
+    await click('切换知识库')
+  }
+  await button('新建知识库').waitFor({ timeout: 120000 })
+  await click('新建知识库')
+  await field('新建知识库').fill(name)
+  await click('创建')
+  await click('查看知识源')
+}
+async function add({ fixture, click, field, page }, name) {
+  const dir = join(fixture.cwd, name)
+  mkdirSync(dir)
+  writeFileSync(join(dir, '笔记.md'), '初始资料 7324')
+  await click('新增知识源')
+  await field('来源名称').fill(name)
+  await field('目录或文件绝对路径').fill(dir)
+  await page.getByText('更新与识别', { exact: true }).click()
+}
+async function submit({ click, page }, name) {
+  await click('检查来源范围与可读资料')
+  await page.locator('.sync-preview').waitFor()
+  await click('保存来源并立即同步')
+  await page
+    .locator('tbody tr')
+    .filter({ hasText: name })
+    .locator('.sync-result')
+    .filter({ hasText: '1 份变更' })
+    .waitFor({ timeout: 60000 })
+}
+await runSession([
+  async function remember(ui) {
+    await create(ui, '项目一')
+    await add(ui, '初次来源')
+    await ui.page.getByLabel('新来源本机识别').selectOption('off')
+    await submit(ui, '初次来源')
+    const { click, page } = ui
+    await click('查看知识源详情 初次来源')
+    const ocr = page.getByLabel('此来源本机识别')
+    const freq = page.getByLabel('此来源更新频率')
+    await ocr.selectOption('off')
+    await page.getByText('偏好已保存', { exact: true }).waitFor()
+    await freq.selectOption('daily')
+    await page.getByText('偏好已保存', { exact: true }).waitFor()
+    await click('返回上一级')
+    await click('知识库设置')
+    await page.getByText('来源偏好', { exact: true }).click()
+    await page.getByLabel('本库本机识别').selectOption('on')
+    await page.getByText('偏好已保存', { exact: true }).waitFor()
+    await click('查看知识源')
+    await click('查看知识源详情 初次来源')
+    await ocr.waitFor()
+    assert.equal(await ocr.inputValue(), 'off')
+    assert.equal(await freq.inputValue(), 'daily')
+    await ocr.selectOption('')
+    await page.getByText('偏好已保存', { exact: true }).waitFor()
+    assert.match(await ocr.locator('option:checked').innerText(), /本库.*开启/)
+    await click('查看提取质量、处理图片和补建图谱')
+    await page.getByText(/来源设置 · 自动识别/).waitFor()
+  },
+  async function reuse(ui) {
+    await create(ui, '项目二')
+    await add(ui, '再次接入')
+    const option = ui.page.getByLabel('新来源本机识别').locator('option:checked')
+    await option.filter({ hasText: '跟随同类来源' }).waitFor({ state: 'attached' })
+    assert.match(await option.innerText(), /关闭/)
+    await submit(ui, '再次接入')
+  },
+])
