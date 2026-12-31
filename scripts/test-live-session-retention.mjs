@@ -30,17 +30,20 @@ await runSession(
       await page.getByText(/行号.md · 第 5–7 行/).click()
       const quote = page.getByRole('dialog').last()
       assert.match(await quote.locator('mark').innerText(), /第二节/)
-      await page.keyboard.press('Escape')
-      await page.keyboard.press('Escape')
+      // A restored keyboard focus can open a tooltip, which handles Escape.
+      // Close the two nested dialogs explicitly before measuring the picker.
+      for (const name of ['行号.md', '本轮引用']) {
+        const dialog = page.getByRole('dialog', { name, exact: true })
+        await dialog.getByRole('button', { name: '关闭窗口' }).click()
+        await dialog.waitFor({ state: 'hidden' })
+      }
+      const picker = page.getByRole('dialog', { name: '会话知识库', exact: true })
+      await picker.waitFor()
       await page.setViewportSize({ width: 390, height: 660 })
       await shot('selected-narrow')
-      assert(
-        await page
-          .getByRole('dialog')
-          .last()
-          .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
-      )
-      await page.keyboard.press('Escape')
+      assert(await picker.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+      await picker.getByRole('button', { name: '关闭窗口' }).click()
+      await picker.waitFor({ state: 'hidden' })
       await page.setViewportSize({ width: 1360, height: 810 })
       await original(page).waitFor()
       await page.getByText('New Session', { exact: true }).first().click()
