@@ -1,3 +1,5 @@
+import { grantCall } from './grants.ts'
+import { uploadTarget } from './selection.ts'
 import { fileLimitBytes } from '../shared/file-limits.ts'
 import {
   appendFileSync,
@@ -24,7 +26,9 @@ import { check } from './paths.ts'
 import { parserFor, parserVersion, needsParser, plainFormat } from '../sync/formats.ts'
 import { language } from '../sync/code.ts'
 const max = fileLimitBytes
+type Receipt = { check: () => void; connect: (id: string) => void }
 type Transfer = {
+  session?: { sessionId: string; expectedRevision: number; reset: boolean }
   s: Store
   identity?: string
   libraryId: string
@@ -108,6 +112,7 @@ async function collect(
   previous?: Row,
   ocr = false,
   update?: Row,
+  receipt?: Receipt,
 ): Promise<Row> {
   const s = catalog.s
   const { bytes, hash } = await readStable(file, max, signal)
@@ -177,6 +182,9 @@ async function collect(
     // Commit the verified original and a durable parser intent together.
     // On restart refreshParsers sees a marker that cannot match a parser.
     s.lib(l)
+    // This is the final synchronous boundary before publishing the original.
+    // A changed grant or a newly shared library must stop the pending upload.
+    receipt?.check()
     storeOriginal()
     previous = s.tx(() => {
       s.run('INSERT INTO kb_imports VALUES(?,?,?,?,?)', l, id, hash, format, bytes.length)
@@ -188,6 +196,7 @@ async function collect(
         error: '原件已接收，正在提取正文',
       })
       s.run('DELETE FROM kb_intake_pending WHERE l=? AND name=? AND size=?', l, t.name, bytes.length)
+      receipt?.connect(id)
       return { ...s.row(l, id), format, hash }
     })
   }
@@ -315,8 +324,18 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
     )
     check(Number.isSafeInteger(i.size) && i.size > 0 && i.size <= max, '请选择非空文件，单份最大 100 MiB')
     check(uploads.size < 8, '导入任务过多，请稍后再试')
+    const session =
+      i.sessionId === undefined
+        ? undefined
+        : {
+            sessionId: required(i.sessionId, 256),
+            expectedRevision: i.expectedRevision,
+            reset: i.reset === true,
+          }
+    if (session) uploadTarget(catalog, { libraryId: l, ...session })
     const token = uid()
     uploads.set(token, {
+      session,
       s,
       libraryId: l,
       dir: temp(s),
@@ -364,7 +383,45 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
     if (ocr) check(i.confirmed === true && isImage(formatOf(t.name)), '请确认在本机对图片识别文字')
     const row = i.update ? editable(s, l, i.update) : undefined
     if (row) check(s.one('SELECT 1 FROM kb_imports WHERE libraryId=? AND id=?', l, row.id), '请选择托管原件')
-    const result = await collect(catalog, l, t, path, signal, undefined, ocr, row)
+    const session = t.session
+    check(session?.sessionId === i.sessionId && !(session && row), '会话或上传对象已变化')
+    let selectionVersion: number | undefined
+    const receipt: Receipt | undefined = session
+      ? {
+          check() {
+            signal.throwIfAborted()
+            uploadTarget(catalog, { libraryId: l, ...session })
+          },
+          connect(id) {
+            const { revision } = s.row(l, id)
+            selectionVersion = grantCall(s, 'grant.pick', {
+              libraryId: l,
+              ...session,
+              item: { id, revision, sourceId: 'manual', kind: 'doc' },
+            }).version
+          },
+        }
+      : undefined
+    const result = await collect(catalog, l, t, path, signal, undefined, ocr, row, receipt)
+    if (receipt && selectionVersion == null) {
+      // Identical bytes can reuse an already owned document, without
+      // re-authorizing a later replacement of the same logical item.
+      s.tx(() => {
+        receipt.check()
+        check(
+          s.one(
+            'SELECT 1 FROM kb_imports WHERE libraryId=? AND id=? AND hash=? AND format=?',
+            l,
+            result.id,
+            hashData(path),
+            formatOf(t.name),
+          ),
+          '资料已更改，请重新选择',
+        )
+        receipt.connect(result.id)
+      })
+    }
+    if (selectionVersion != null) result.selectionVersion = selectionVersion
     if (!row) s.run('DELETE FROM kb_intake_pending WHERE l=? AND name=? AND size=?', l, t.name, t.size)
     return result
   } finally {

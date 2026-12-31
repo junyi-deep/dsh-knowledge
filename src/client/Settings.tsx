@@ -103,6 +103,11 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
                   </Save>
                 </div>
               )}
+              {!!value.picked?.length && (
+                <p className="k-hint">
+                  输入框另有 {value.picked.length} 项选择，可在会话中逐项移出。「撤销全部」同时撤销这些选择。
+                </p>
+              )}
               <ScopePicker
                 value={raw}
                 call={call}
@@ -112,7 +117,7 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
               <p className="k-hint">
                 {raw.includeCode
                   ? '已纳入的源码片段可能发送给会话模型。'
-                  : '当前仅授权文档，勾选后保存即可读取源码。'}
+                  : '此处的授权仅含文档，单独选择的源码不受此开关影响。'}
               </p>
               <div className="k-inline">
                 <Save

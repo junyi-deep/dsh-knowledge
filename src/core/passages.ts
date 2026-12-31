@@ -139,10 +139,9 @@ export function rankPassages(
       if (!score || (best.length === limit && best[limit - 1].score >= score)) continue
       const duplicate = best.findIndex(
         (p) =>
-          p.quote === quote ||
-          (p.segment === passage.segment &&
-            p.offset < offset + quote.length &&
-            offset < p.offset + p.quote.length),
+          p.segment === passage.segment &&
+          p.offset < offset + quote.length &&
+          offset < p.offset + p.quote.length,
       )
       if (duplicate >= 0) {
         if (best[duplicate].score >= score) continue

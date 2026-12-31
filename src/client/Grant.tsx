@@ -1,5 +1,6 @@
+import { SessionUpload, useTransfer } from './SessionUpload'
 import { RecentCitations } from './Lifecycle'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Plus, X } from 'lucide-react'
 import { Btn, Modal } from '../ui'
 import { Filter, Paged, Save, useData, usePages, type Call, type Row } from './common'
@@ -7,7 +8,6 @@ import { Filter, Paged, Save, useData, usePages, type Call, type Row } from './c
 type Entry = { id: string; name: string; removed?: boolean }
 type Choice = { all: boolean; sources: Entry[]; tags: Entry[]; documents: Entry[]; includeCode: boolean }
 type Group = 'sources' | 'tags'
-type Draft = Record<string, Choice>
 
 export function selected(row?: Row): Choice {
   return {
@@ -314,6 +314,9 @@ export function ScopePicker({
 }
 
 type ContextProps = { call: Call; sessionId: string; close: () => void }
+const tabs = ['doc', 'project', 'source', 'library'] as const
+const names = { doc: '资料', project: '项目', source: '知识源', library: '知识库' }
+const equals = (a: Row, b: Row) => a.kind === b.kind && a.libraryId === b.libraryId && a.id === b.id
 function SessionChoices({
   call,
   sessionId,
@@ -321,86 +324,146 @@ function SessionChoices({
   close,
   saving,
   lock,
-}: ContextProps & {
-  snapshot: Row
-  saving: boolean
-  lock: (busy: boolean) => void
-}) {
-  const [tab, setTab] = useState<Tab>('library')
-  const [queries, update] = useState({ library: '', source: '' })
-  const [original] = useState<Draft>(() =>
-    Object.fromEntries(snapshot.grants.map((g: Row) => [g.libraryId, selected(g)])),
-  )
-  const [changes, setChanges] = useState<Draft>({})
-  const grants = { ...original, ...changes }
-  const id = useId()
-  const library = tab === 'library'
-  const query = queries[tab]
+}: ContextProps & { snapshot: Row; saving: boolean; lock: (busy: boolean) => void }) {
+  const [tab, setTab] = useState<(typeof tabs)[number]>('doc')
+  const [queries, update] = useState({ library: '', source: '', doc: '', project: '' })
+  const [initial] = useState<Row[]>(() => snapshot.grants.flatMap((g: Row) => g.picked || []))
+  const [picks, choose] = useState(initial)
+  const [clear, revoke] = useState(false)
+  const [strict, restrict] = useState<boolean>(snapshot.strict)
   const [bulk, loadingAll] = useState(false)
+  const [view, show] = useState(false)
+  const { control } = useTransfer(call, sessionId)
+  const query = queries[tab]
   const { items, loading, pager, error, value, page } = usePages(call, 'grant.choices', {
     kind: tab,
     query,
     limit: 25,
   })
-  function changeAll(matches: Match[], add: boolean) {
-    const next = { ...changes }
-    if (library) {
-      for (const { id } of matches) next[id] = { ...(grants[id] || selected()), all: add }
-    } else {
-      const grouped = new Map<string, Entry[]>()
-      for (const row of matches) {
-        const l = row.libraryId
-        if (grants[l]?.all) continue
-        if (!grouped.has(l)) grouped.set(l, [])
-        grouped.get(l)!.push(row)
-      }
-      for (const [l, entries] of grouped) {
-        const choice = grants[l] || selected()
-        next[l] = { ...choice, sources: updateMatches(choice.sources, entries, add) }
-      }
+  const id = useId()
+  const dirty = picks !== initial || clear || strict !== snapshot.strict
+  const busy = bulk || saving || !!control
+  function change(rows: Row[], add: boolean) {
+    const next = picks.filter((p) => !rows.some((r) => equals(p, r)))
+    if (add) {
+      // A new batch takes priority. Previously associated items stay
+      // accessible as background unless strict mode is active.
+      if (!picks.some((p) => !initial.some((r) => equals(p, r))))
+        for (let n = 0; n < next.length; n++) next[n] = { ...next[n], focus: false }
+      next.push(...rows.map((r) => ({ ...r, focus: true })))
+      revoke(false)
     }
-    setChanges(next)
-  }
-  const entries = Object.values(grants)
-  const full = entries.filter((v) => v.all).length
-  const partial = entries.filter((v) => !v.all)
-  const sources = partial.reduce((n, v) => n + v.sources.filter((s) => !s.removed).length, 0)
-  const kept = partial.some((v) => v.tags.length || v.documents.length || v.sources.some((s) => s.removed))
-  function change(libraryId: string, choice: Choice) {
-    setChanges((current) => ({ ...current, [libraryId]: choice }))
+    choose(next)
   }
   async function save() {
-    const edits = Object.entries(changes).flatMap(([libraryId, choice]) => {
-      const raw = serialize(choice)
-      if (JSON.stringify(raw) === JSON.stringify(serialize(original[libraryId] || selected()))) return []
-      return [
-        {
-          libraryId,
-          expectedRevision:
-            snapshot.versions?.[libraryId] ??
-            snapshot.grants.find((g: Row) => g.libraryId === libraryId)?.version ??
-            0,
-          raw,
-        },
-      ]
-    })
-    if (edits.length) {
+    if (dirty) {
+      const groups = new Map<string, Row[]>()
+      function append(p: Row, add: boolean) {
+        const { libraryId, id, sourceId, sourceRevision, revision, kind, focus, code } = p
+        if (!groups.has(libraryId)) groups.set(libraryId, [])
+        groups
+          .get(libraryId)!
+          .push({
+            item: {
+              id,
+              sourceId,
+              sourceRevision: sourceRevision ?? undefined,
+              revision: String(revision),
+              kind,
+              code: !!code,
+            },
+            add,
+            focus,
+          })
+      }
+      for (const p of picks) {
+        const old = initial.find((r) => equals(p, r))
+        if (!old || old.focus !== p.focus || old.code !== p.code) append(p, true)
+      }
+      for (const p of initial) if (!picks.some((r) => equals(p, r))) append(p, false)
       lock(true)
       try {
-        await call('grant.batch', { sessionId, changes: edits })
+        await call('grant.pick', {
+          sessionId,
+          expectedRevision: snapshot.version,
+          strict,
+          clear,
+          groups: [...groups].map(([libraryId, changes]) => ({ libraryId, changes })),
+        })
       } finally {
         lock(false)
       }
     }
     close()
   }
+  const base = snapshot.grants.filter(
+    (g: Row) => g.raw.all || g.sources?.length || g.tags?.length || g.documents?.length,
+  )
+  const extra = base.length > 0 && !clear
+  const overlap =
+    !clear &&
+    initial.some(
+      (p) =>
+        p.covered &&
+        !picks.some((q) => equals(p, q)) &&
+        (extra || picks.some((q) => q.libraryId === p.libraryId && q.kind !== 'doc')),
+    )
+  function option(r: Row) {
+    const selected = picks.find((p) => equals(p, r))
+    const detail = [
+      r.kind === 'library' ? '' : r.libraryName,
+      r.source,
+      !initial.length && r.recent ? '最近使用' : '',
+      r.kind === 'doc' && r.code ? '源码' : '',
+      r.status && r.status !== 'available' ? '不可用' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    return (
+      <div className="k-grant-upgrade" key={r.libraryId + r.kind + r.id}>
+        <Option
+          name={r.name}
+          detail={detail}
+          checked={!!selected}
+          disabled={busy}
+          change={() => change([r], !selected)}
+        />
+        {selected && (
+          <Btn
+            tip={(selected.focus ? '改为背景资料' : '优先参考') + '「' + r.name + '」'}
+            aria-pressed={selected.focus}
+            disabled={busy}
+            onClick={() => choose(picks.map((p) => (p === selected ? { ...p, focus: !p.focus } : p)))}
+          >
+            {selected.focus ? '优先' : strict ? '未参考' : '背景'}
+          </Btn>
+        )}
+        {selected && ['library', 'source'].includes(r.kind) && (
+          <Btn
+            tip={(selected.code ? '不允许' : '允许') + '「' + r.name + '」读取源码'}
+            aria-pressed={!!selected.code}
+            disabled={busy}
+            onClick={() => choose(picks.map((p) => (p === selected ? { ...p, code: !p.code } : p)))}
+          >
+            {selected.code ? '含源码' : '仅文档'}
+          </Btn>
+        )}
+      </div>
+    )
+  }
   return (
     <>
-      <RecentCitations call={call} sessionId={sessionId} snapshot={snapshot} />
+      <SessionUpload call={call} sessionId={sessionId} snapshot={snapshot} disabled={saving || dirty} />
+      <div className="k-inline">
+        <Btn tip="查看当前会话的读取范围" onClick={() => show(true)}>
+          已关联 {picks.length} 项
+        </Btn>
+        <RecentCitations call={call} sessionId={sessionId} snapshot={snapshot} />
+      </div>
+      {snapshot.stale?.length > 0 && <p className="k-hint">{snapshot.stale.join('。')}</p>}
       <div className="k-grant-tabs" role="tablist" aria-label="选择范围">
-        {(['library', 'source'] as const).map((k) => {
-          const title = k === 'library' ? '知识库' : '知识源'
-          const count = k === 'library' ? full : sources
+        {tabs.map((k, n) => {
+          const count = picks.filter((p) => p.kind === k).length
           return (
             <Btn
               key={k}
@@ -409,21 +472,26 @@ function SessionChoices({
               aria-controls={id + 'panel'}
               aria-selected={tab === k}
               tabIndex={tab === k ? 0 : -1}
-              aria-label={title}
-              tip={'选择' + title}
+              aria-label={names[k]}
+              tip={'选择' + names[k]}
               disabled={bulk || saving}
               onClick={() => setTab(k)}
               onKeyDown={(e) => {
-                if (bulk || saving) return
-                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+                if (bulk || saving || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
                 e.preventDefault()
                 const next =
-                  e.key === 'Home' ? 'library' : e.key === 'End' ? 'source' : library ? 'source' : 'library'
+                  tabs[
+                    e.key === 'Home'
+                      ? 0
+                      : e.key === 'End'
+                        ? tabs.length - 1
+                        : (n + (e.key === 'ArrowLeft' ? -1 : 1) + tabs.length) % tabs.length
+                  ]
                 setTab(next)
                 document.getElementById(id + next)?.focus()
               }}
             >
-              {title}
+              {names[k]}
               {count > 0 && <small aria-hidden>{count}</small>}
             </Btn>
           )
@@ -434,113 +502,118 @@ function SessionChoices({
           query={query}
           disabled={bulk || saving}
           set={(q) => update({ ...queries, [tab]: q })}
-          hint={library ? '搜索知识库' : '搜索知识源'}
+          hint={'搜索' + names[tab]}
         />
-        <AllMatches
-          call={call}
-          kind={tab}
-          query={query}
-          total={value?.total}
-          disabled={bulk || saving}
-          lock={loadingAll}
-          change={changeAll}
-        />
+        {tab === 'library' || tab === 'source' ? (
+          <AllMatches
+            call={call}
+            kind={tab}
+            query={query}
+            total={value?.total}
+            disabled={busy}
+            lock={loadingAll}
+            change={change}
+          />
+        ) : (
+          <span className="k-hint">
+            {tab === 'doc'
+              ? '移出会话后，文件仍保存在库中。'
+              : '项目包含该项目中的文档、源码和后续新增资料。'}
+          </span>
+        )}
         <div className="k-grant-list scroll" key={tab + page + ':' + query} aria-busy={loading}>
-          {items.map((r) => {
-            const l = library ? r.id : r.libraryId
-            const choice = grants[l] || selected()
-            const covered = !library && choice.all
-            const option = (
-              <Option
-                key={l + ':' + r.id}
-                name={r.name}
-                detail={library ? undefined : r.libraryName + (covered ? ' · 已选整库' : '')}
-                disabled={saving || bulk || covered}
-                checked={choice.all || (!library && choice.sources.some((v) => v.id === r.id))}
-                change={() =>
-                  change(
-                    l,
-                    library
-                      ? { ...choice, all: !choice.all }
-                      : { ...choice, sources: toggle(choice.sources, { id: r.id, name: r.name }) },
-                  )
-                }
-              />
-            )
-            // A legacy scope can be re-confirmed without selecting the entire
-            // library. Never write a grant just because it appeared in a list.
-            if (!library) return option
-            return (
-              <div key={l} className="k-grant-upgrade">
-                {option}
-                {serialize(choice) && (
-                  <Btn
-                    tip={(choice.includeCode ? '取消授权' : '授权') + '「' + r.name + '」读取源码'}
-                    aria-pressed={choice.includeCode}
-                    disabled={saving || bulk}
-                    onClick={() => change(l, { ...choice, includeCode: !choice.includeCode })}
-                  >
-                    {choice.includeCode ? '含源码' : '允许源码'}
-                  </Btn>
-                )}
-              </div>
-            )
-          })}
+          {items.map(option)}
           {!items.length && !error && (
-            <p role="status">
-              {loading
-                ? '正在读取…'
-                : query
-                  ? '没有匹配项'
-                  : library
-                    ? '还没有知识库，请先在侧栏创建。'
-                    : '暂无知识源'}
-            </p>
+            <p role="status">{loading ? '正在读取…' : query ? '没有匹配项' : '暂无' + names[tab]}</p>
           )}
         </div>
         {pager}
       </div>
+      {(tab === 'library' || tab === 'source') && (
+        <p className="k-hint">所选范围包含后续新增资料，默认含源码，可单独关闭。</p>
+      )}
+      <Option name="仅参考所选资料" checked={strict} disabled={busy} change={() => restrict(!strict)} />
       <p className="k-hint">
-        {library
-          ? '全选覆盖当前匹配的库。整库含所有知识源、手动资料和今后新增内容。'
-          : '全选覆盖当前匹配的知识源，含今后同步的资料。已选整库时，请先在「知识库」取消。'}
+        {strict
+          ? '只检索标记为「优先」的资料。已有聊天内容仍会保留。'
+          : '优先参考本次选择，必要时补充其他已授权资料。'}
       </p>
-      {kept && <p className="k-hint">保留「使用权限」中的其他授权，清空选择将一并撤销。</p>}
+      {overlap ? (
+        <p role="status" className="k-scope-alert">
+          移出的资料仍可通过其他授权读取。可开启「仅参考所选资料」并设其他范围为背景。
+        </p>
+      ) : (
+        extra && <p className="k-hint">已保留「使用权限」中的其他授权。可在读取范围中核对。</p>
+      )}
       <footer>
         <Btn
           tip="清空当前会话的全部知识库选择"
-          disabled={saving || bulk || (!full && !sources && !kept)}
-          onClick={() =>
-            setChanges(
-              Object.fromEntries(
-                Object.keys(grants).map((key) => [
-                  key,
-                  { ...selected(), includeCode: grants[key].includeCode },
-                ]),
-              ),
-            )
-          }
+          disabled={busy || (!picks.length && !extra)}
+          onClick={() => {
+            choose([])
+            revoke(true)
+            restrict(false)
+          }}
         >
-          清空选择
+          全部撤权
         </Btn>
         <Btn tip="取消更改" disabled={saving} onClick={close}>
           取消
         </Btn>
-        <Save run={save} disabled={bulk} tip="保存选择">
+        <Save run={save} disabled={busy} tip="保存选择">
           保存
         </Save>
       </footer>
+      {view && (
+        <Modal title="当前会话的读取范围" close={() => show(false)}>
+          <div className="scroll k-grant-list">
+            {picks.map(option)}
+            {extra &&
+              base.map((g: Row) => (
+                <p key={g.libraryId}>
+                  其他授权 · {g.name} · {scopeLabel(g)}
+                  {g.raw.includeCode ? ' · 含源码' : ''}
+                </p>
+              ))}
+            {!picks.length && !extra && <p>未选择资料</p>}
+          </div>
+          <Btn tip="返回会话选择" onClick={() => show(false)}>
+            返回
+          </Btn>
+        </Modal>
+      )}
     </>
   )
 }
 export function ConversationGrant(props: ContextProps) {
-  const { value, error } = useData(props.call, 'grant.session', { sessionId: props.sessionId })
+  const { tick } = useTransfer(props.call, props.sessionId)
+  const { value, error } = useData(props.call, 'grant.session', { sessionId: props.sessionId }, tick)
   const [saving, lock] = useState(false)
+  const [latest, update] = useState<Row>()
+  useEffect(() => {
+    if (!value) return
+    const c = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    async function refresh() {
+      const next = await props
+        .call('grant.summary', { sessionId: props.sessionId }, c.signal)
+        .catch(() => undefined)
+      if (c.signal.aborted) return
+      if (next) update({ ...next, initial: value })
+      timer = setTimeout(refresh, next?.pending ? 1800 : 6000)
+    }
+    timer = setTimeout(refresh, value.pending ? 1500 : 6000)
+    return () => {
+      c.abort()
+      clearTimeout(timer)
+    }
+  }, [value, props.sessionId, props.call])
+  const status = latest?.initial === value ? latest : value
   return (
     <Modal
       title="会话知识库"
       className="k-grant-dialog"
-      description="会话可检索和连续阅读。新授权默认含源码，片段可能发送给会话模型。旧授权请在「知识库」中点选允许源码。"
+      description="添加的文件会保存在库中。检索片段可能发送给会话模型。"
       close={() => {
         if (!saving) props.close()
       }}
@@ -548,7 +621,21 @@ export function ConversationGrant(props: ContextProps) {
       {error ? (
         <span role="alert">{error}</span>
       ) : value ? (
-        <SessionChoices {...props} snapshot={value} saving={saving} lock={lock} />
+        <>
+          <span role="status">
+            {status.tools.includes('knowledge_search') && status.tools.includes('knowledge_read')
+              ? status.count + ' 份可用'
+              : value.grants.length
+                ? value.strict && !value.grants.some((g: Row) => g.focus)
+                  ? '严格模式下未选资料'
+                  : '会话工具不可用，请检查模型或工具设置'
+                : '未选择资料'}
+          </span>
+          {!!status.partial && <small>其中 {status.partial} 份仅部分可用，不能核对全文。</small>}
+          {!!status.pending && <small>{status.pending} 份暂不可用，请在库中查看处理进度。</small>}
+          {!!status.offline && <small>{status.offline} 个库已离线。</small>}
+          <SessionChoices {...props} snapshot={value} saving={saving} lock={lock} />
+        </>
       ) : (
         <p role="status">正在读取…</p>
       )}
