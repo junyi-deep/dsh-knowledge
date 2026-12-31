@@ -13,7 +13,7 @@ const options = {
   ocr: { on: '开启', off: '关闭' },
   frequency: { auto: '自动', hourly: '每小时', daily: '每天', off: '仅手动' },
 }
-type Data = Record<Scope, Choices> & { plans: number; activePlans: number; enabled?: number }
+type Data = Record<Scope, Choices> & { plans: number; activePlans: number; enabled?: number; nextAt?: number }
 const asValue = (v: Choices[Key] | null) => (typeof v === 'boolean' ? (v ? 'on' : 'off') : (v ?? ''))
 
 function Fields({
@@ -195,6 +195,16 @@ function Editor({
                 ? '自动更新会合并本地变化，定期补扫。'
                 : '自动更新从每小时开始，长期无变化时降低频率。'}
       </p>
+      {kind === 'git' && data.nextAt && (
+        <p className="k-hint">
+          {data.nextAt <= Date.now()
+            ? '等待错峰检查'
+            : '下次检查约在 ' +
+              (data.nextAt - Date.now() < 90 * 60000
+                ? Math.ceil((data.nextAt - Date.now()) / 60000) + ' 分钟后'
+                : Math.round((data.nextAt - Date.now()) / 3600000) + ' 小时后')}
+        </p>
+      )}
       {error ? (
         <div role="alert">
           {error}

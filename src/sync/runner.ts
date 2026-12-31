@@ -558,6 +558,14 @@ export class Runner {
           }
           statement.run(source.id, ...storageColumns.map((c) => mapping[c] ?? ''))
         }
+        if (config.kind === 'git')
+          this.db.run(
+            `INSERT INTO sync_auto(sourceId,changedAt) VALUES(?,?)
+          ON CONFLICT(sourceId) DO UPDATE SET changedAt=excluded.changedAt WHERE ?`,
+            source.id,
+            Date.now(),
+            +(snapshot.cursor !== source.cursor),
+          )
         this.db.run('UPDATE sync_sources SET cursor=? WHERE id=?', snapshot.cursor ?? null, source.id)
         this.env.sourceCommitted?.(source, snapshot.cursor, snapshot.rows)
         const retried =
