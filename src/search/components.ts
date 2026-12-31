@@ -6,12 +6,11 @@ import {
   statfsSync,
   watch,
   type FSWatcher,
-  renameSync,
-  rmSync,
   mkdtempSync,
   chmodSync,
 } from 'node:fs'
-import { copyFile, cp } from 'node:fs/promises'
+import { copyFile, cp, rename, rm } from 'node:fs/promises'
+import { setTimeout as pause } from 'node:timers/promises'
 import { dirname, join, isAbsolute } from 'node:path'
 import { assets, distribution, platform, type Asset } from './manifest.ts'
 import { environment } from '../shared/tool-paths.ts'
@@ -42,27 +41,30 @@ async function verified(file: string | undefined, digest: string, signal: AbortS
   }
 }
 
-// Run both probes before switching either component. A failed check or
-// rename cannot replace a working installation with an untested one.
-function activate(updates: [string, string][]) {
-  const rollback: (() => void)[] = []
-  try {
-    for (const [stage, path] of updates) {
-      const old = path + '.previous'
-      const prev = existsSync(path)
-      if (prev) renameSync(path, old)
-      rollback.push(() => {
-        if (existsSync(path)) renameSync(path, stage)
-        if (prev) renameSync(old, path)
-      })
-      renameSync(stage, path)
-      syncDirectory(dirname(path))
+// Windows can keep executable/model handles open briefly after a successful
+// probe. Retry the filesystem operation, never the download or the whole probe.
+const lockErrors = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY', 'ETXTBSY'])
+async function retryLocked(operation: () => Promise<void>, signal?: AbortSignal, retry?: () => void) {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted()
+    try {
+      return await operation()
+    } catch (e: any) {
+      if (attempt === 7 || !lockErrors.has(e.code)) throw e
+      retry?.()
+      await pause(Math.min(100 * 2 ** attempt, 1000), undefined, { signal })
     }
-  } catch (err) {
-    for (const undo of rollback.reverse()) undo()
-    throw err
   }
-  for (const [, path] of updates) rmSync(path + '.previous', { force: true, recursive: true })
+}
+
+// Only disposable files are eligible. A busy probe directory can be reaped
+// at the next startup without masking a probe error or invalidating a good install.
+async function discard(path: string, recursive = true) {
+  try {
+    await retryLocked(() => rm(path, { recursive, force: true }))
+  } catch (e: any) {
+    if (!lockErrors.has(e.code)) throw e
+  }
 }
 
 export class Components {
@@ -196,19 +198,55 @@ export class Components {
       }
     }
   }
+  // Both probes must pass before switching either component. Rollback must
+  // finish even when the user cancels while waiting for a locked file.
+  private async activate(updates: [string, string][], signal: AbortSignal) {
+    const rollback: (() => Promise<void>)[] = []
+    try {
+      for (const [stage, path] of updates) {
+        const phase = path === this.managed.assets ? '启用 XERJ 和语义模型' : '启用 CodeGraph'
+        this.phase = phase
+        const move = (from: string, to: string) =>
+          retryLocked(
+            () => rename(from, to),
+            signal,
+            () => {
+              this.phase = phase + ' · 文件暂不可用，正在重试'
+            },
+          ).finally(() => {
+            this.phase = phase
+          })
+        const old = path + '.previous'
+        if (existsSync(path)) {
+          await move(path, old)
+          rollback.push(() => retryLocked(() => rename(old, path)))
+        }
+        await move(stage, path)
+        rollback.push(() => retryLocked(() => rename(path, stage)))
+        syncDirectory(dirname(path))
+        signal.throwIfAborted()
+      }
+    } catch (err) {
+      // A failed restore leaves its .previous directory for startup recovery.
+      // Still try to restore the other component.
+      for (const undo of rollback.reverse()) await undo().catch(() => {})
+      throw err
+    }
+  }
   async prepare(signal: AbortSignal) {
+    this.phase = '检查组件目录'
     if (!assets || !existsSync(tar)) throw new IndexError('当前平台缺少组件包或系统 tar 工具 · ' + platform)
     const { engine, graph, model } = assets
     const engineDir = this.managed.assets
     const graphDir = this.tool.assets
     privateDir(this.root)
     for (const name of readdirSync(this.root)) {
-      if (/^\.stage-[a-zA-Z0-9]{6}$/.test(name))
-        rmSync(join(this.root, name), { recursive: true, force: true })
+      if (/^\.stage-[a-zA-Z0-9]{6}$/.test(name)) await discard(join(this.root, name))
     }
     for (const path of [engineDir, graphDir]) {
       privateDir(dirname(path))
-      if (!existsSync(path) && existsSync(path + '.previous')) renameSync(path + '.previous', path)
+      if (!existsSync(path) && existsSync(path + '.previous'))
+        await retryLocked(() => rename(path + '.previous', path), signal)
     }
     this.phase = '校验离线包'
     await this.offline.extract(signal)
@@ -298,11 +336,13 @@ export class Components {
       this.phase = '验证 XERJ 和语义模型'
       await new ManagedXerj(dir, search).probe(signal)
       signal.throwIfAborted()
-      activate(updates)
-      for (const item of [engine, ...model, graph]) rmSync(this.cache(item), { force: true })
+      await this.activate(updates, signal)
+      this.phase = '清理组件安装文件'
+      for (const path of [engineDir, graphDir]) await discard(path + '.previous')
+      for (const item of [engine, ...model, graph]) await discard(this.cache(item), false)
       return true
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      await discard(dir)
     }
   }
   async close() {

@@ -26,7 +26,9 @@ export async function createKnowledge(env: Environment) {
   let onChange: (() => void) | undefined
   const begin = async () => {
     if (!(await components.prepare(control.signal))) return
+    control.signal.throwIfAborted()
     if (!closed) {
+      components.phase = '打开知识库'
       components.observe(invalidate)
       const next = await openKnowledge(env, () => !closed && components.valid())
       if (closed || !components.valid()) {
@@ -65,12 +67,16 @@ export async function createKnowledge(env: Environment) {
         error = ['ENOSPC', 'EDQUOT'].includes(e.code)
           ? '磁盘空间不足，请清理空间后重试'
           : ['EACCES', 'EPERM', 'EROFS'].includes(e.code)
-            ? '无法写入或运行组件，请检查目录权限'
-            : e instanceof IndexError
-              ? e.message
-              : components.phase.startsWith('下载')
-                ? '传输中断，请检查网络后重试'
-                : e.message || '组件检查失败，请重试'
+            ? components.phase + '失败（' + e.code + '），请检查目录权限或文件占用'
+            : ['EBUSY', 'ENOTEMPTY', 'ETXTBSY'].includes(e.code)
+              ? components.phase + '失败（' + e.code + '），请解除文件占用后重试'
+              : e instanceof IndexError
+                ? e.message
+                : components.phase.startsWith('下载')
+                  ? '传输中断，请检查网络后重试'
+                  : components.phase === '打开知识库' && e.message
+                    ? e.message
+                    : components.phase + '失败，请重试'
       })
       .finally(() => {
         job = undefined
@@ -129,7 +135,7 @@ export async function createKnowledge(env: Environment) {
         const transfer = components.offline.progress
         return {
           ready: !!service,
-          error,
+          error: job ? '' : error,
           phase: transfer ? '接收离线包' : components.phase,
           platform,
           supported: !!assets,

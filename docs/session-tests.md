@@ -22,7 +22,7 @@ pnpm test:live
 
 - 首次准备下载 DSH、浏览器、XERJ、语义模型和 CodeGraph。组件缓存每次准备时按发行清单重新校验。DSH 安装插件依赖仍需访问 npm。测试不会使用日常 DSH 配置或模型凭据。
 - 本机已有兼容的 macOS ARM64 DSH Tauri 时，可取消 `DSH_TEST_NPM`，直接使用已安装内核。可用 `DSH_TEST_CORE`、`DSH_TEST_RUNTIME` 和 `DSH_TEST_PNPM` 指定桌面内核、运行时和 pnpm。系统安装路径见 `scripts/dsh-isolated.mjs`。
-- `pnpm test:live word vision-budget` 只跑指定场景。Windows CI 跑这两项并保留媒体解码和系统可用时的 OCR 回归。macOS CI 按文件名排序，四组并行跑完全部，例如 `pnpm test:live --shard=1/4`。同一组内串行，单项失败继续其余项目，最后按失败列表返回非零状态。
+- `pnpm test:live word vision-budget components` 只跑指定场景。Windows CI 跑这三项并保留媒体解码和系统可用时的 OCR 回归。macOS CI 按文件名排序，四组并行跑完全部，例如 `pnpm test:live --shard=1/4`。同一组内串行，单项失败继续其余项目，最后按失败列表返回非零状态。
 - 默认从当前构建执行 `npm pack --ignore-scripts`。可用 `--package /path/to/candidate.tgz` 指定已打包候选。保留截图时请只使用合成资料，截图按用例存放。需要额外隔离卷时，`DSH_TEST_WRAPPER` 可指定本地可执行包装脚本，依次接收测试文件、首个安装包路径，负责挂载、安装和清理，再用 `node "$test" --installed "$root"` 运行。
 - `pnpm test:network` 和 `pnpm test:code` 分别聚焦组件网络和代码项目。`pnpm test:core` 还包括包兼容性与媒体回归。`pnpm test` 保留演示、快照 CLI 和 MCP 回归。旧的 `test:legacy:*` 脚本保留供维护者查阅，其中部分依赖旧版服务接口、私有存储结构或未准备组件的宿主，不能用于当前版本验收。
 
@@ -32,7 +32,7 @@ pnpm test:live
 
 | 路径             | 代表性用例与环境                                                                                                                                                                                                                                |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 核心组件         | components、component-sharing、component-offline、component-download 检查未就绪限制、共享、离线包、代理、证书拒绝、摘要校验及中断续传                                                                                                           |
+| 核心组件         | components、component-sharing、component-offline、component-download 检查未就绪限制、目录占用与自动重试、共享、离线包、代理、证书拒绝、摘要校验及中断续传                                                                                       |
 | 来源、同步与偏好 | auto-sync、preferences、script-consent、intake-recovery、upstream 使用合成目录、Git 和受控脚本                                                                                                                                                  |
 | 解析与处理       | word、formats、format-recovery、ocr-recovery、media-jobs、vision-budget 覆盖正文、出处、异常文件、暂停续跑和图片额度。format-upgrade 从当前源码构建两个含测试解析器的临时包                                                                     |
 | 会话范围与引用   | selected、session-coverage、session-conflict、session-retention、session-upload-race、citations 通过真实会话与环回模型核对                                                                                                                      |
