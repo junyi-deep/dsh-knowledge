@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useMemo } from 'react'
 import { ArrowLeft, ArrowRight, ExternalLink, RefreshCw, ScanText, Search, Copy } from 'lucide-react'
 import { Btn, Input, Modal } from '../ui'
 import { useSyntax, queryPattern } from './Syntax'
+import { Markup } from './Markup'
 import { Processing, ImagePreview } from './Processing'
 import { WordHelp } from './Word'
 import { type Row, type Shared, Save, useData } from './common'
@@ -287,38 +288,51 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
   )
 }
 
+// Preview a complete document across indexing boundaries (including pasted lines).
+// Large documents stay paginated. Citation offsets always refer to the original segment.
+const previewLimit = 64_000
+
 function Document({ data: d, target, call, ask, refresh, notify }: Props) {
   const [processing, configure] = useState(false)
   const [ocr, recognize] = useState(false)
   const status = useData(call, ocr ? 'source.ocrStatus' : '', {})
   const segments: Row[] = d.segments?.length ? d.segments : [{ text: d.text, location: '第 1 段' }]
   const query = target.quote || target.query || ''
-  const match = (p: Row) => !!query && p.text.toLowerCase().includes(query.toLowerCase())
-  const initial = segments.findIndex((p) => match(p) && p.location === target.locator)
-  const [part, turn] = useState(() =>
-    segments[target.segment]
-      ? target.segment
-      : initial >= 0
-        ? initial
-        : Math.max(0, segments.findIndex(match)),
-  )
-  const content = useRef<HTMLPreElement>(null)
+  const [part, turn] = useState(() => {
+    if (segments[target.segment]) return target.segment
+    if (!query) return 0
+    const term = query.toLowerCase()
+    const match = (p: Row) => p.text.toLowerCase().includes(term)
+    if (target.locator) {
+      const initial = segments.findIndex((p) => p.location === target.locator && match(p))
+      if (initial >= 0) return initial
+    }
+    return Math.max(0, segments.findIndex(match))
+  })
+  const content = useRef<HTMLDivElement>(null)
   const mark = useRef<HTMLElement>(null)
   const current = segments[part]
-  const text: string = current.text
+  const manual = !!d.managed
+  const format = formatInfo(d.managed?.format || d.path || d.title)
+  const markdown = format?.label === 'Markdown' || (d.sourceId === 'manual' && !manual && !d.path)
+  const located = !!query || target.segment != null
+  const [raw, showRaw] = useState(located)
+  const whole = markdown && d.text.length <= previewLimit && !(raw && located)
+  const text: string = whole ? d.text : current.text
+  const previewable = markdown && text.length <= previewLimit
+  const preview = previewable && !raw
   const offset = target.offset
-  const position = !query
-    ? -1
-    : (target.segment ?? 0) === part && Number.isSafeInteger(offset) && text.startsWith(query, offset)
-      ? offset
-      : text.toLowerCase().indexOf(query.toLowerCase())
+  const position =
+    !query || preview
+      ? -1
+      : (target.segment ?? 0) === part && Number.isSafeInteger(offset) && text.startsWith(query, offset)
+        ? offset
+        : text.toLowerCase().indexOf(query.toLowerCase())
   useEffect(() => {
     if (position >= 0) mark.current?.scrollIntoView({ block: 'center' })
     else if (part) content.current?.scrollIntoView({ block: 'nearest' })
-  }, [part, position])
+  }, [part, position, preview])
   const old = d.revision !== d.selectedRevision
-  const manual = !!d.managed
-  const format = formatInfo(d.path || d.title)
   const media = format?.media
   const image = format?.image
   const usable = d.status === 'available' && !old
@@ -504,47 +518,63 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
       {text && (
         <>
           <div className="k-inline k-parts">
-            <Btn className="icon" tip="上一段原文" disabled={!part} onClick={() => turn(part - 1)}>
-              <ArrowLeft />
-            </Btn>
-            <span>{current.location}</span>
-            {segments.length > 1 && (
+            {!whole && (
               <>
-                <Input
-                  type="number"
-                  min={1}
-                  max={segments.length}
-                  aria-label="跳到第几段可读原文"
-                  key={part}
-                  defaultValue={part + 1}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && segments[e.currentTarget.valueAsNumber - 1])
-                      turn(e.currentTarget.valueAsNumber - 1)
-                  }}
-                />{' '}
-                / {segments.length}
+                <Btn className="icon" tip="上一段原文" disabled={!part} onClick={() => turn(part - 1)}>
+                  <ArrowLeft />
+                </Btn>
+                <span>{current.location}</span>
+                {segments.length > 1 && (
+                  <>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={segments.length}
+                      aria-label="跳到第几段可读原文"
+                      key={part}
+                      defaultValue={part + 1}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && segments[e.currentTarget.valueAsNumber - 1])
+                          turn(e.currentTarget.valueAsNumber - 1)
+                      }}
+                    />{' '}
+                    / {segments.length}
+                  </>
+                )}
+                <Btn
+                  className="icon"
+                  tip="下一段原文"
+                  disabled={part >= segments.length - 1}
+                  onClick={() => turn(part + 1)}
+                >
+                  <ArrowRight />
+                </Btn>
               </>
             )}
-            <Btn
-              className="icon"
-              tip="下一段原文"
-              disabled={part >= segments.length - 1}
-              onClick={() => turn(part + 1)}
-            >
-              <ArrowRight />
-            </Btn>
+            {previewable && (
+              <Btn tip={preview ? '查看 Markdown 源码' : '预览 Markdown'} onClick={() => showRaw(!raw)}>
+                {preview ? '查看源码' : '预览'}
+              </Btn>
+            )}
+            {markdown && !previewable && <span className="k-hint">本段较长，仅显示源码</span>}
           </div>
-          <pre className="k-pre k-original" ref={content}>
-            {position < 0 ? (
-              text
+          <div ref={content}>
+            {preview ? (
+              <Markup text={text} />
             ) : (
-              <>
-                {text.slice(0, position)}
-                <mark ref={mark}>{text.slice(position, position + query.length)}</mark>
-                {text.slice(position + query.length)}
-              </>
+              <pre className="k-pre k-original">
+                {position < 0 ? (
+                  text
+                ) : (
+                  <>
+                    {text.slice(0, position)}
+                    <mark ref={mark}>{text.slice(position, position + query.length)}</mark>
+                    {text.slice(position + query.length)}
+                  </>
+                )}
+              </pre>
             )}
-          </pre>
+          </div>
         </>
       )}
     </>
