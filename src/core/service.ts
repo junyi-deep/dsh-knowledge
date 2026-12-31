@@ -1,4 +1,6 @@
 import { mkdirSync, realpathSync } from 'node:fs'
+import { platform, assets } from '../search/manifest.ts'
+import { IndexError } from '../search/xerj.ts'
 import { Components } from '../search/components.ts'
 import { Worker } from 'node:worker_threads'
 import { randomUUID } from 'node:crypto'
@@ -17,7 +19,7 @@ export async function createKnowledge(env: Environment) {
   mkdirSync(env.dir, { recursive: true, mode: 0o700 })
   const home = realpathSync(env.dir)
   const components = new Components(home)
-  const control = new AbortController()
+  let control = new AbortController()
   let service: Awaited<ReturnType<typeof openKnowledge>> | undefined
   let error = ''
   let closed = false
@@ -26,32 +28,49 @@ export async function createKnowledge(env: Environment) {
     if (!(await components.prepare(control.signal))) return
     if (!closed) {
       components.observe(invalidate)
-      const next=await openKnowledge(env)
-      if(closed||!components.valid()){
+      const next = await openKnowledge(env)
+      if (closed || !components.valid()) {
         await next.close()
         return
       }
-      service=next
-      error=''
+      service = next
+      error = ''
       onChange?.()
     }
   }
-  let stopping:Promise<void>|undefined
-  function invalidate(){
+  let stopping: Promise<void> | undefined
+  function invalidate() {
     components.unwatch()
-    const previous=service
-    if(!previous)return
-    service=undefined
+    const previous = service
+    if (!previous) return
+    service = undefined
     onChange?.()
-    stopping=previous.close().catch(()=>{}).finally(()=>{stopping=undefined;check()})
+    stopping = previous
+      .close()
+      .catch(() => {})
+      .finally(() => {
+        stopping = undefined
+        check()
+      })
   }
   let job: Promise<void> | undefined
   function check() {
-    if(service&&!components.valid())invalidate()
+    if (service && !components.valid()) invalidate()
     if (closed || service || job || stopping) return
+    control = new AbortController()
     job = begin()
       .catch((e) => {
-        error = e.message
+        if (control.signal.aborted) return
+        components.failures++
+        error = ['ENOSPC', 'EDQUOT'].includes(e.code)
+          ? '磁盘空间不足，请清理空间后重试'
+          : ['EACCES', 'EPERM', 'EROFS'].includes(e.code)
+            ? '无法写入或运行组件，请检查目录权限'
+            : e instanceof IndexError
+              ? e.message
+              : components.phase.startsWith('下载')
+                ? '传输中断，请检查网络后重试'
+                : e.message || '组件检查失败，请重试'
       })
       .finally(() => {
         job = undefined
@@ -62,7 +81,7 @@ export async function createKnowledge(env: Environment) {
   const timer = setInterval(check, 12000)
   timer.unref()
   function requireReady() {
-    if(service&&!components.valid())invalidate()
+    if (service && !components.valid()) invalidate()
     if (!service || closed)
       throw Object.assign(new Error('知识库组件尚未就绪，请打开 DSH「知识库」查看组件准备进度。'), {
         code: 'COMPONENTS',
@@ -76,16 +95,42 @@ export async function createKnowledge(env: Environment) {
     },
     async call(op: string, input: Row = {}, actor?: Actor, signal?: AbortSignal): Promise<any> {
       signal?.throwIfAborted()
-      if(service&&!components.valid())invalidate()
+      if (service && !components.valid()) invalidate()
+      if (!actor && op === 'network.get') return components.network.detail()
+      if (!actor && op === 'network.set') {
+        if (job) throw Error('正在准备组件，请先取消安装')
+        return components.network.save(input)
+      }
+      if (!actor && !service && op === 'components.cancel') {
+        components.authorize(false)
+        control.abort()
+        error = ''
+        return { cancelled: true }
+      }
+      if (!actor && !service && op === 'components.install') {
+        if (input.confirmed !== true) throw Error('请确认下载并安装组件')
+        components.authorize(true)
+        error = ''
+        check()
+        return { started: true }
+      }
       if (!actor && op === 'components.status')
         return {
           ready: !!service,
           error,
-          phase: components.phase || '需要安装本机 XERJ、语义模型和 CodeGraph。',
+          phase: components.phase,
+          platform,
+          supported: !!assets,
+          busy: !!job,
+          bytes: components.bytes,
+          total: components.total,
+          retrying: components.authorized && components.failures > 0 && components.failures < 3,
+          paused: components.paused,
+          network: components.network.current(),
         }
-      const current=requireReady()
-      const result=await current.call(op,input,actor,signal)
-      if(current!==requireReady())throw new Error('知识库组件已变化，请重试')
+      const current = requireReady()
+      const result = await current.call(op, input, actor, signal)
+      if (current !== requireReady()) throw new Error('知识库组件已变化，请重试')
       return result
     },
     async close() {

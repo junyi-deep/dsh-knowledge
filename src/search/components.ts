@@ -1,12 +1,33 @@
-import { existsSync, lstatSync, watch, type FSWatcher, renameSync, rmSync, mkdtempSync, chmodSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  statfsSync,
+  watch,
+  type FSWatcher,
+  renameSync,
+  rmSync,
+  mkdtempSync,
+  chmodSync,
+} from 'node:fs'
 import { copyFile, cp } from 'node:fs/promises'
 import { dirname, join, isAbsolute } from 'node:path'
-import { assets, platform, type Asset } from './manifest.ts'
+import { assets, distribution, platform, type Asset } from './manifest.ts'
 import { environment } from '../shared/tool-paths.ts'
-import { ManagedXerj, privateDir, tar, hash, unpackEngine, externalXerj, executable } from './managed.ts'
+import {
+  ManagedXerj,
+  downloadVerified,
+  privateDir,
+  tar,
+  hash,
+  unpackEngine,
+  externalXerj,
+  executable,
+} from './managed.ts'
 import { CodeGraphTool, validGraph, unpackGraph, externalBundle } from './codegraph-tool.ts'
 import { IndexError } from './xerj.ts'
-import { syncDirectory } from '../core/paths.ts'
+import { syncDirectory, writeJSON } from '../core/paths.ts'
 
 function configured(name: string) {
   const path = environment(name)
@@ -48,45 +69,128 @@ export class Components {
   readonly tool: CodeGraphTool
   readonly root: string
   phase = ''
+  bytes = 0
+  total = 0
+  failures = 0
+  private permission = ''
+  private consentFile: string
+  get authorized() {
+    return this.permission === distribution
+  }
+  get paused() {
+    return this.permission === 'paused'
+  }
+  authorize(consent: boolean) {
+    privateDir(this.root)
+    const value = consent ? distribution : 'paused'
+    writeJSON(this.consentFile, { value })
+    this.permission = value
+    this.failures = 0
+  }
+  get network() {
+    return this.managed.network
+  }
+  private cache(item: Asset) {
+    return join(this.root, item.digest + '.part')
+  }
+  private async download(sources: Map<Asset, string>, signal: AbortSignal) {
+    const client = await this.network.open()
+    let offset = 0
+    try {
+      for (const asset of this.missing) {
+        const file = this.cache(asset)
+        this.phase =
+          '下载 ' +
+          (asset === assets?.graph ? 'CodeGraph' : asset === assets?.engine ? 'XERJ' : 'MiniLM 语义模型')
+        const primary =
+          'https://github.com/junyi-deep/dsh-knowledge/releases/download/' + distribution + '/' + asset.name
+        for (const url of [primary, asset.upstream]) {
+          signal.throwIfAborted()
+          try {
+            await downloadVerified(
+              url,
+              file,
+              asset.digest,
+              signal,
+              (n) => {
+                this.bytes = offset + n
+              },
+              client,
+              asset.bytes,
+            )
+            break
+          } catch (e: any) {
+            if (url === asset.upstream || ['ENOSPC', 'EPERM', 'EACCES'].includes(e.code)) throw e
+          }
+        }
+        sources.set(asset, file)
+        offset += asset.bytes
+      }
+    } finally {
+      await client.close()
+    }
+  }
   missing: Asset[] = []
   constructor(home: string) {
     this.managed = new ManagedXerj(home)
     this.tool = new CodeGraphTool(home, this.managed.network)
     this.root = join(home, 'components')
+    this.consentFile = join(this.root, 'downloads.json')
+    try {
+      const st = lstatSync(this.consentFile)
+      if (st.isFile() && st.size < 4096)
+        this.permission = JSON.parse(readFileSync(this.consentFile, 'utf8')).value
+    } catch {
+      /* no saved download consent */
+    }
   }
-  private watchers:FSWatcher[]=[]
-  private stamp=''
-  private fingerprint(){
-    const engine=this.managed.assets
-    const graph=this.tool.assets
-    const files=[join(engine,executable),...(assets?.model||[]).map(m=>join(engine,'model',m.name)),
-      ...[process.platform==='win32'?'node.exe':'node','lib/package.json','lib/dist/bin/codegraph.js','lib/kernel/codegraph-kernel.node'].map(p=>join(graph,p))]
-    try{
-      return files.map(file=>{
-        const st=lstatSync(file,{bigint:true})
-        if(!st.isFile())throw Error()
-        return st.ino+'/'+st.ctimeNs
-      }).join(',')
-    }catch{return ''}
+  private watchers: FSWatcher[] = []
+  private stamp = ''
+  private fingerprint() {
+    const engine = this.managed.assets
+    const graph = this.tool.assets
+    const files = [
+      join(engine, executable),
+      ...(assets?.model || []).map((m) => join(engine, 'model', m.name)),
+      ...[
+        process.platform === 'win32' ? 'node.exe' : 'node',
+        'lib/package.json',
+        'lib/dist/bin/codegraph.js',
+        'lib/kernel/codegraph-kernel.node',
+      ].map((p) => join(graph, p)),
+    ]
+    try {
+      return files
+        .map((file) => {
+          const st = lstatSync(file, { bigint: true })
+          if (!st.isFile()) throw Error()
+          return st.ino + '/' + st.ctimeNs
+        })
+        .join(',')
+    } catch {
+      return ''
+    }
   }
-  valid(){
-    return !!this.stamp&&this.stamp===this.fingerprint()
+  valid() {
+    return !!this.stamp && this.stamp === this.fingerprint()
   }
-  unwatch(){
-    this.stamp=''
-    for(const watcher of this.watchers)watcher.close()
-    this.watchers=[]
+  unwatch() {
+    this.stamp = ''
+    for (const watcher of this.watchers) watcher.close()
+    this.watchers = []
   }
-  observe(changed:()=>void){
+  observe(changed: () => void) {
     this.unwatch()
-    this.stamp=this.fingerprint()
-    if(!this.stamp)throw new IndexError('本机组件已变化，请重新检测。')
-    for(const dir of [this.managed.assets,this.tool.assets]){
-      try{
-        const watcher=watch(dir,{persistent:false,recursive:true},changed)
-        watcher.on('error',changed)
+    this.stamp = this.fingerprint()
+    if (!this.stamp) throw new IndexError('本机组件已变化，请重新检测。')
+    for (const dir of [this.managed.assets, this.tool.assets]) {
+      try {
+        const watcher = watch(dir, { persistent: false, recursive: true }, changed)
+        watcher.on('error', changed)
         this.watchers.push(watcher)
-      }catch{ /* Keep checking file stamps on requests and the timer. */ }
+      } catch {
+        /* Keep checking file stamps on requests and the timer. */
+      }
     }
   }
   async prepare(signal: AbortSignal) {
@@ -95,6 +199,10 @@ export class Components {
     const engineDir = this.managed.assets
     const graphDir = this.tool.assets
     privateDir(this.root)
+    for (const name of readdirSync(this.root)) {
+      if (/^\.stage-[a-zA-Z0-9]{6}$/.test(name))
+        rmSync(join(this.root, name), { recursive: true, force: true })
+    }
     for (const path of [engineDir, graphDir]) {
       privateDir(dirname(path))
       if (!existsSync(path) && existsSync(path + '.previous')) renameSync(path + '.previous', path)
@@ -118,6 +226,7 @@ export class Components {
       const paths = [
         isModel && join(engineDir, 'model', item.name),
         isModel && models && join(models, item.name),
+        this.cache(item),
         cache && join(cache, item.name),
       ]
       for (const file of paths) {
@@ -129,7 +238,12 @@ export class Components {
       if (!sources.has(item)) missing.push(item)
     }
     this.missing = missing
-    if (missing.length) return false
+    this.total = missing.reduce((n, a) => n + a.bytes, 0)
+    this.bytes = 0
+    if (missing.length && (!this.authorized || this.failures >= 3)) return false
+    const disk = statfsSync(this.root)
+    if (disk.bavail * disk.bsize < 3 * 1024 ** 3) throw new IndexError('空间不足，请至少保留 3 GiB 可用空间')
+    if (missing.length) await this.download(sources, signal)
     const dir = mkdtempSync(join(this.root, '.stage-'))
     try {
       let search = engineDir
@@ -170,6 +284,7 @@ export class Components {
       await new ManagedXerj(dir, search).probe(signal)
       signal.throwIfAborted()
       activate(updates)
+      for (const item of [engine, ...model, graph]) rmSync(this.cache(item), { force: true })
       return true
     } finally {
       rmSync(dir, { recursive: true, force: true })

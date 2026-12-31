@@ -52,8 +52,14 @@ export async function downloadVerified(
   signal: AbortSignal,
   progress: (size: number) => void,
   client: Pick<DownloadClient, 'get'>,
+  size: number,
 ) {
   const timeout = AbortSignal.any([signal, AbortSignal.timeout(600000)])
+  const partial = lstatSync(path, { throwIfNoEntry: false })
+  if (partial && (!partial.isFile() || partial.nlink !== 1))
+    throw new IndexError('下载缓存异常，请检查组件目录')
+  if (partial && partial.size >= size) rmSync(path)
+  const offset = partial && partial.size < size ? partial.size : 0
   const origin = new URL(url).hostname
   const domains =
     origin === 'github.com'
@@ -86,7 +92,7 @@ export async function downloadVerified(
       )
     )
       break
-    const response = await client.get(location, timeout)
+    const response = await client.get(location, timeout, offset)
     const next = response.headers.get('location')
     if (next && response.status >= 300 && response.status < 400) {
       await response.body?.cancel()
@@ -105,20 +111,36 @@ export async function downloadVerified(
           (origin === 'github.com' ? '。请检查 GitHub 网络后重试' : '。请检查 Hugging Face 网络后重试'),
       )
     }
-    const h = createHash('sha256')
-    let received = 0
+    const resume = response.status === 206
+    if (
+      resume &&
+      response.headers.get('content-range') !== 'bytes ' + offset + '-' + (size - 1) + '/' + size
+    ) {
+      await response.body.cancel()
+      rmSync(path, { force: true })
+      throw new IndexError('组件续传范围错误，请重试')
+    }
+    if (!resume && offset) rmSync(path)
+    let received = resume ? offset : 0
     const body = response.body as unknown as AsyncIterable<Uint8Array>
     async function* checked() {
       for await (const chunk of body) {
         received += chunk.length
-        if (received > 256 * 1024 ** 2) throw new IndexError('组件包超出预期大小，已停止安装')
-        h.update(chunk)
+        if (received > size) throw new IndexError('组件包超出预期大小，已停止安装')
         progress(received)
         yield chunk
       }
     }
-    await pipeline(checked(), createWriteStream(path, { mode: 0o600, flags: 'wx' }), { signal: timeout })
-    if (h.digest('hex') !== expected) throw new IndexError('组件 SHA-256 校验不一致，已拒绝安装')
+    await pipeline(
+      checked(),
+      createWriteStream(path, { mode: 0o600, flags: resume && offset ? 'a' : 'wx', flush: true }),
+      { signal: timeout },
+    )
+    if (received !== size) throw new IndexError('组件传输中断，可继续下载')
+    if ((await hash(path, timeout)) !== expected) {
+      rmSync(path)
+      throw new IndexError('组件 SHA-256 校验不一致，已拒绝安装')
+    }
     return
   }
   throw new IndexError('组件下载地址异常，已停止安装')
