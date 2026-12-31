@@ -188,7 +188,12 @@ export class Catalog {
         return
       }
       if (existing?.status === 'excluded') fail('已排除此资料，旧任务已停止')
-      if (existing && item.status === 'error' && lifecycle(s, l, id).base === 'available') {
+      if (
+        existing &&
+        item.status === 'error' &&
+        !item.pendingImage &&
+        lifecycle(s, l, id).base === 'available'
+      ) {
         s.run(
           'UPDATE kb_items SET error=?,version=version+1 WHERE libraryId=? AND id=?',
           '新版提取失败，暂用上次有效版本。' + (item.error || ''),

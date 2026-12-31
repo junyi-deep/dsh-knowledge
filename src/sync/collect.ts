@@ -491,7 +491,11 @@ export async function prepare(
         if (error instanceof SyncFailure && 'quality' in error)
           item.quality = error.quality as Item['quality']
         item.error = error instanceof SyncFailure ? error.message : '无法提取正文，请检查加密、格式或文本编码'
-        const waiting = item.error.startsWith('图片已保存')
+        // extract() returns quality only after the complete image decoded.
+        // A validated scan can supersede an earlier version; invalid input
+        // must leave that version available until a later sync succeeds.
+        const waiting = !!item.quality && parserFor(file.format)?.kind === 'image'
+        if (waiting) item.pendingImage = true
         const category = waiting ? '待识别' : '提取失败'
         diff.counts[category] = (diff.counts[category] || 0) + 1
         if (details[i]) {
@@ -513,14 +517,15 @@ export async function prepare(
           await writeFile(body, serialized, { mode: 0o600, signal })
         }
       }
-      if (prepareVersion && !(item.status === 'error' && old?.status === 'available'))
+      if (prepareVersion && !(item.status === 'error' && !item.pendingImage && old?.status === 'available'))
         item.preparedVersion = await prepareVersion({ ...item, text: result?.text || '' }, signal)
     }
     if (status === 'available' && newRevision) progress?.advance()
     // The failed fingerprint belongs to a rejected replacement. The initial
     // error (including a validated image waiting for OCR) already records
     // its own input hash, and must not invalidate pending work on each sync.
-    mapping.failed = item.status === 'error' && old?.status === 'available' ? fingerprintOf(file) : ''
+    mapping.failed =
+      item.status === 'error' && !item.pendingImage && old?.status === 'available' ? fingerprintOf(file) : ''
     mapping.error = item.error || ''
     if (details[i]) details[i].docId = id
     out[i] = { mapping, item, body, inline, checksum }

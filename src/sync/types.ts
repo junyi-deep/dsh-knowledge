@@ -64,6 +64,8 @@ export type Item = {
   upstreamExpired?: boolean
   originalBytes?: number
   requestOCR?: boolean
+  /** Validated image, ready to enter the existing media queue without a text layer. */
+  pendingImage?: boolean
   description?: string
   tags?: string[]
   url?: string

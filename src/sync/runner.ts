@@ -539,7 +539,7 @@ export class Runner {
           if (body) ensure(encoded && digest(encoded) === checksum, '同步期间暂存文件发生变化，请重试')
           ingest(encoded ? { ...item, ...JSON.parse(encoded), runId: row.id } : item)
           if (mapping.status === 'deleted' && config.kind !== 'wiki') mapping.key = '.retired/' + mapping.id
-          if (mapping.status === 'error') {
+          if (mapping.status === 'error' && !item.pendingImage) {
             const prior = this.db.one(
               "SELECT 1 FROM sync_docs WHERE sourceId=? AND id=? AND status='available'",
               source.id,

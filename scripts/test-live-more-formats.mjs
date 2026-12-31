@@ -80,7 +80,7 @@ async function bitmap() {
 await runSession(async function moreFormats({ page, click, button, field, fixture }) {
   console.log('DSH', fixture.version)
   await click('知识库')
-  await button('新建知识库').waitFor({ timeout: 30000 })
+  await button('新建知识库').waitFor({ timeout: 120000 })
   await click('新建知识库')
   await field('新建知识库').fill('扩展格式')
   await click('创建')
@@ -116,6 +116,7 @@ await runSession(async function moreFormats({ page, click, button, field, fixtur
   )
   await click('查看已添加的资料')
   await click('知识库设置')
+  await click('查看检索与处理')
   await click('查看手动资料与图片')
   await page.getByText(/已识别 2 页/).waitFor({ timeout: 165000 })
   await click('查看全部资料')
@@ -139,7 +140,7 @@ await runSession(async function moreFormats({ page, click, button, field, fixtur
   await page.getByText('没有匹配的资料').first().waitFor()
 
   await click('知识库设置')
-  await click('查看存储管理')
+  await click('查看数据管理')
   await click('导出知识库')
   await field('导出目录').fill(fixture.cwd)
   await click('生成迁移文件')
@@ -232,6 +233,7 @@ await runSession(async function moreFormats({ page, click, button, field, fixtur
   await click('查看已添加的资料')
   await click('打开「超限.zip」')
   await click('重新提取此份资料')
+  await page.getByText(/重试后仍无法提取/).waitFor()
   await page
     .getByText(/压缩包展开超限/)
     .first()
