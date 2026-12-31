@@ -2,15 +2,7 @@
 // Discover only public runSession scripts. The old runUI probe is never loaded
 // into a test host. Each script installs a fresh profile, including on failure.
 import { execFileSync, spawnSync } from 'node:child_process'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import assert from 'node:assert/strict'
@@ -82,11 +74,6 @@ function baseline(dir) {
   const manifest = join(dir, 'package.json')
   const released = JSON.parse(readFileSync(manifest, 'utf8'))
   assert.equal(released.version, '0.8.2')
-  if (JSON.parse(readFileSync('package.json', 'utf8')).version === released.version) {
-    // A development checkout can still have the same package version as the
-    // baseline. DSH must see two distinct versions to perform the upgrade.
-    writeFileSync(manifest, JSON.stringify({ ...released, version: '0.8.2-before.1' }))
-  }
   return pack(dir)
 }
 mkdirSync('.cache', { recursive: true })
@@ -102,7 +89,8 @@ try {
     if (env.DSH_TEST_SCREENSHOTS) env.DSH_TEST_SCREENSHOTS = resolve(env.DSH_TEST_SCREENSHOTS, name)
     const key = upgrades[name]
     if (key) {
-      old ??= baseline(resolve(temp))
+      // Isolate the released artifact even when a development package has the same filename.
+      old ??= baseline(mkdtempSync(resolve(temp, 'baseline-')))
       env[key] = pkg
     }
     const result = spawnSync(env.DSH_TEST_WRAPPER || process.execPath, [test, key ? old : pkg], {

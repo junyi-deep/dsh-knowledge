@@ -108,7 +108,7 @@ const header = [
   '插件指 lib/client.js，原型指 prototype/index.html。二者均使用经适配的 yi-ui 样式和',
   'shadcn/ui 组件。Lucide 许可原文同时列出源自 Feather 的图标及其 MIT 许可。',
   'https://github.com/mozilla/pdf.js/blob/master/LICENSE',
-  '本项目不分发 XERJ 可执行文件、向量模型或 DSH 应用。',
+  '插件包不包含 XERJ、向量模型、CodeGraph 运行包或 DSH 应用。独立组件的来源及许可见 https://github.com/junyi-deep/dsh-knowledge/blob/main/docs/components.md',
   '',
   ...entries.map(
     (e) =>
