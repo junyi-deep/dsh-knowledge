@@ -1,11 +1,38 @@
 // Public seam: isolated DSH main composer and the library panel reached from it.
 // No probe calls, direct knowledge operations or private database inspection.
 import { join } from 'node:path'
-import { symlinkSync, realpathSync, renameSync, readdirSync } from 'node:fs'
+import { once } from 'node:events'
+import { execFileSync, spawn } from 'node:child_process'
+import { chmodSync, mkdirSync, symlinkSync, realpathSync, renameSync, readdirSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { runSession } from './dsh-ui-test.mjs'
 
 const cache = realpathSync(process.env.DSH_KNOWLEDGE_COMPONENTS)
+const windows = process.platform === 'win32'
+async function lockDestination(root) {
+  if (!windows) {
+    chmodSync(root, 0o500)
+    return () => chmodSync(root, 0o700)
+  }
+  // Only lock a new, empty directory in this profile. The child holds it as
+  // its working directory until stdin closes, even if the test exits early.
+  const { xerjRelease } = JSON.parse(
+    execFileSync(process.execPath, ['scripts/dsh-components.mjs', 'manifest'], { encoding: 'utf8' }),
+  )
+  const cwd = join(root, xerjRelease + '-win32-' + process.arch)
+  mkdirSync(cwd)
+  const holder = spawn(process.execPath, ['-e', 'process.stdin.resume()'], {
+    cwd,
+    stdio: ['pipe', 'ignore', 'inherit'],
+    windowsHide: true,
+  })
+  await once(holder, 'spawn')
+  const done = once(holder, 'exit')
+  return async () => {
+    holder.stdin.end()
+    assert.equal((await done)[0], 0)
+  }
+}
 await runSession(
   [
     async function preparation({ fixture, page, click, button, shot }) {
@@ -24,7 +51,29 @@ await runSession(
       await setup.waitFor()
       assert.equal(await button('新建知识库').count(), 0)
       await shot('components-panel')
-      symlinkSync(cache, fixture.env.DSH_KNOWLEDGE_COMPONENTS, 'dir')
+      // Fault injection in the disposable profile. A locked destination must
+      // preserve the gate, identify the failed step without paths, and recover
+      // during a subsequent activation as soon as the filesystem allows it.
+      const target = join(fixture.state, 'knowledge', 'web', 'local-search')
+      const release = await lockDestination(target)
+      try {
+        symlinkSync(cache, fixture.env.DSH_KNOWLEDGE_COMPONENTS, windows ? 'junction' : 'dir')
+        const alert = page.getByRole('alert').filter({ hasText: /权限|占用/ })
+        await alert.waitFor({ timeout: windows ? 120000 : 45000 })
+        const reason = await alert.innerText()
+        assert.match(
+          reason,
+          windows ? /启用 XERJ 和语义模型.*(EBUSY|EPERM|EACCES)/ : /启用 XERJ 和语义模型.*EACCES/,
+        )
+        assert(!reason.includes(fixture.root))
+        assert.equal(await button('新建知识库').count(), 0)
+        await page
+          .getByRole('status')
+          .filter({ hasText: /启用 XERJ 和语义模型.*重试/ })
+          .waitFor({ timeout: windows ? 120000 : 45000 })
+      } finally {
+        await release()
+      }
       const opened = button('新建知识库')
       const failed = page.getByText(/校验失败|操作失败|找不到 XERJ|请检查组件版本|限流/)
       await opened.or(failed).first().waitFor({ timeout: 45000 })

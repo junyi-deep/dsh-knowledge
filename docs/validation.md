@@ -2,6 +2,10 @@
 
 ## 0.9.0 · 隔离 DSH 主会话验收
 
+**组件启用重试修订版**　重新打包的 `dsh-knowledge-0.9.0.tgz` 的 SHA-256 为 `c69e85cf11894bdb17d28093e61435d6996b273d370fe6921033feef0dcfea19`。已通过类型检查、插件与演示构建、分发文件检查。该修订版的完整主会话验收和 Windows 目录占用回归待验证。
+
+### 修订前的候选包
+
 2027-01-01 在 macOS ARM64、DSH Tauri 内核 `0.4.0-rc.1` 上，按[主会话验收说明](session-tests.md)分两组运行，自动发现的 52 项均通过。每项使用独立的临时 HOME、Web profile 和 APFS 卷，经插件管理器安装，从真实会话进入知识库。使用合成资料和本机环回模型，检查界面、模型收到的内容、网络请求及最终文件，未读取数据库或调用插件内部操作。安装依赖时部分 npm 请求连接中断，pnpm 自动重试成功。
 
 - **构建与安装包**　`pnpm typecheck`、`pnpm build`、`pnpm build:demo` 和 `pnpm check:dist` 通过。用 `npm pack --ignore-scripts` 生成 `dsh-knowledge-0.9.0.tgz`，共 17 个文件，含解析工作线程，仅 CLI 入口可执行。SHA-256 为 `46efdbb821f6d7ce3b2e3d82a3121d8a6de831605eb00333353670bb15dfa566`。

@@ -42,7 +42,7 @@ jobs:
           - { os: macos-latest, cases: '--shard=2/4' }
           - { os: macos-latest, cases: '--shard=3/4' }
           - { os: macos-latest, cases: '--shard=4/4' }
-          - { os: windows-latest, cases: 'word vision-budget' }
+          - { os: windows-latest, cases: 'word vision-budget components' }
     name: DSH ${{ matrix.os }} ${{ matrix.cases }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
