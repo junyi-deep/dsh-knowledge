@@ -39,6 +39,7 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await verifySearch(0)
   await click('打开「付款说明」')
   await manage('取消归档')
+  await button('同步分析').waitFor()
   await manage('标记过期')
   await page.locator('.k-reader').getByText('已过期', { exact: true }).waitFor()
   await verifySearch(0)
