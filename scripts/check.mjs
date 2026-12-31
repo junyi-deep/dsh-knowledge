@@ -56,7 +56,12 @@ try {
       await page.keyboard.press('Escape')
     }
     await activate('配置会话知识库')
-    await page.getByRole('checkbox', { name: '个人知识库' }).waitFor()
+    await page.getByRole('checkbox', { name: 'LLM Wiki · 个人知识库 · 读书笔记', exact: true }).waitFor()
+    await check()
+    const libraryTab = page.getByRole('tab', { name: '知识库', exact: true })
+    if (touch) await libraryTab.tap()
+    else await libraryTab.click()
+    await page.getByRole('checkbox', { name: '个人知识库', exact: true }).waitFor()
     await check()
     await activate('关闭窗口')
     await activate('同步分析标签')

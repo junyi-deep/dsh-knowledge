@@ -114,3 +114,8 @@
     margin-top: 12px;
   }
 }
+
+/* Only the standalone demo uses this stylesheet. Its catalog cannot accept uploads. */
+.k-grant-dialog .k-inline:has(> input[type='file']) {
+  display: none;
+}
