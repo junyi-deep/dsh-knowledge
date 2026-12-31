@@ -90,6 +90,9 @@ export class Paths {
   get restoreFile() {
     return join(this.home, 'restore.json')
   }
+  get upgradeFile() {
+    return join(this.home, 'upgrade.json')
+  }
   get journalFile() {
     return join(this.home, 'migration.json')
   }

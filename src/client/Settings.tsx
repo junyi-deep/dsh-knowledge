@@ -671,72 +671,6 @@ export function Access(props: Shared & { sessionId?: string }) {
     </div>
   )
 }
-function Backups({ call, epoch, refresh }: Shared) {
-  const { value, error } = useData(call, 'backup.list', {}, epoch)
-  const [restore, set] = useState('')
-  return (
-    <>
-      <p className="k-hint">
-        备份包含当前 DSH 配置下所有库的数据库和提取文本。原始文件、凭据和外部索引请单独备份。
-      </p>
-      <p className="k-hint">{value?.folder || error}</p>
-      <Save
-        tip="备份全部知识库并校验"
-        run={async () => {
-          await call('backup.create')
-          refresh()
-        }}
-      >
-        立即备份
-      </Save>
-      {value?.pending && (
-        <>
-          <p>重启 DSH 后将恢复选定备份。</p>
-          <Save
-            className=""
-            tip="撤销下次启动时自动恢复的安排"
-            run={async () => {
-              await call('backup.cancel')
-              refresh()
-            }}
-          >
-            取消恢复
-          </Save>
-        </>
-      )}
-      <Paged key={value?.items[0]?.id} items={value?.items || []} size={10}>
-        {(r: Row) => (
-          <div className="k-setting" key={r.id}>
-            <div>
-              {new Date(r.ts).toLocaleString()} · {r.count} 个文件<p className="k-hint">{r.id}</p>
-            </div>
-            <Btn tip="准备恢复所有库" disabled={value.pending} onClick={() => set(r.id)}>
-              恢复
-            </Btn>
-          </div>
-        )}
-      </Paged>
-      {restore && (
-        <Modal
-          title="恢复全部知识库？"
-          close={() => set('')}
-          description="重启 DSH 后，所有库将回到此备份时间点。当前数据库会单独保留，授权、模型、索引与同步将停用。"
-        >
-          <Save
-            tip="确认重启后恢复"
-            run={async () => {
-              await call('backup.restore', { id: restore, confirmed: true })
-              set('')
-              refresh()
-            }}
-          >
-            确认恢复
-          </Save>
-        </Modal>
-      )}
-    </>
-  )
-}
 function Log({ call, epoch }: Shared) {
   const [stack, set] = useState<number[]>([])
   const size = 30
@@ -770,7 +704,12 @@ function Log({ call, epoch }: Shared) {
 }
 export function Settings(
   props: Shared &
-    Pick<PanelProps, 'pickDirectory'> & { removed: () => void; storageCall: Call; initialTab?: string },
+    Pick<PanelProps, 'pickDirectory'> & {
+      removed: () => void
+      storageCall: Call
+      openLibrary?: (id: string) => void
+      initialTab?: string
+    },
 ) {
   const { lib, call, notify, refresh, removed } = props
   const [tab, set] = useState(props.initialTab || '常规'),
@@ -779,17 +718,7 @@ export function Settings(
   return (
     <div className="k-settings scroll">
       <Tabs
-        names={[
-          '常规',
-          '检索设置',
-          '手动资料与图片',
-          '存储管理',
-          'XERJ',
-          'CodeGraph',
-          '网络',
-          '备份与恢复',
-          '操作记录',
-        ]}
+        names={['常规', '检索设置', '手动资料与图片', '存储管理', 'XERJ', 'CodeGraph', '网络', '操作记录']}
         tab={tab}
         set={set}
       />
@@ -875,6 +804,7 @@ export function Settings(
         <Processing call={call} sourceId="manual" refresh={refresh} />
       ) : tab === '存储管理' ? (
         <Storage
+          openLibrary={props.openLibrary}
           call={props.storageCall}
           libraryId={lib.id}
           pickDirectory={props.pickDirectory}
@@ -888,8 +818,6 @@ export function Settings(
         <CodeGraphSettings {...props} />
       ) : tab === '网络' ? (
         <NetworkSettings {...props} />
-      ) : tab === '备份与恢复' ? (
-        <Backups {...props} />
       ) : (
         <Log {...props} />
       )}

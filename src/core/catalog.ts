@@ -36,7 +36,7 @@ import type { Item } from '../sync/types.ts'
 import { explainOldWordError } from '../sync/word.ts'
 import { z } from 'zod'
 
-const filterSchema = z.object({
+export const filterSchema = z.object({
   validity: z.enum(['current', 'expired', 'soon', 'replaced']).optional(),
   archive: z.boolean().optional(),
   format: z.string().max(32).optional(),

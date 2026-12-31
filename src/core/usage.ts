@@ -74,12 +74,14 @@ export function usage(s: Store, busy: boolean) {
     const disk = statfsSync(paths.require('root'))
     freeBytes = disk.bavail * disk.bsize
     for (const name of readdirSync(root)) {
+      if (/^\.dsh-upgrade-[a-f0-9-]{36}\.sqlite$/.test(name)) add(join(root, name), '临时升级保护', root)
       if (/^catalog\.sqlite(?:-(?:journal|shm|wal))?$/.test(name)) add(join(root, name), '数据库', root)
       if (/^pre-restore-[0-9a-f-]{36}\.sqlite$/.test(name)) add(join(root, name), '旧版保护副本', root)
     }
     for (const path of [paths.configFile, paths.restoreFile, join(home, 'writer.lock')])
       add(path, '工作库配置', home)
     add(paths.journalFile, '临时升级保护', home)
+    add(paths.upgradeFile, '临时升级保护', home)
   })
   const backupBytes = safe('备份目录', () => {
     paths.require('backup')
