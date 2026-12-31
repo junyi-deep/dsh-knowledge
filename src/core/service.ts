@@ -28,7 +28,7 @@ export async function createKnowledge(env: Environment) {
     if (!(await components.prepare(control.signal))) return
     if (!closed) {
       components.observe(invalidate)
-      const next = await openKnowledge(env)
+      const next = await openKnowledge(env, () => !closed && components.valid())
       if (closed || !components.valid()) {
         await next.close()
         return
@@ -156,7 +156,7 @@ export async function createKnowledge(env: Environment) {
     },
   }
 }
-async function openKnowledge(env: Environment) {
+async function openKnowledge(env: Environment, ready: () => boolean) {
   const worker = new Worker(new URL('./worker.mjs', import.meta.url), {
     workerData: { dir: env.dir, profile: env.profile },
     execArgv: [],
@@ -178,6 +178,10 @@ async function openKnowledge(env: Environment) {
   worker.on('exit', () => stop(new Error('知识库工作线程已停止')))
   worker.on('message', async (message) => {
     const { id, kind, value, error, code } = message
+    if (kind === 'componentsReady') {
+      worker.postMessage({ kind: 'answer', id, value: ready() ? 'ready' : 'changed' })
+      return
+    }
     if (kind === 'abortModel') {
       modelCalls.get(id)?.abort()
       return

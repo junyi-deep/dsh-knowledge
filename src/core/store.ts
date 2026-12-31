@@ -12,7 +12,6 @@ import {
   writeFileSync,
   readFileSync,
   existsSync,
-  copyFileSync,
   chmodSync,
 } from 'node:fs'
 import { join, resolve, relative, sep, dirname } from 'node:path'
@@ -45,6 +44,7 @@ export function safeFile(dir: string, file: string) {
 }
 const importsSchema =
   'CREATE TABLE IF NOT EXISTS kb_imports(libraryId TEXT,id TEXT,hash TEXT,format TEXT,size INTEGER,PRIMARY KEY(libraryId,id),UNIQUE(libraryId,hash,format));'
+export const schemaVersion = 8
 const schema = `
 CREATE TABLE IF NOT EXISTS kb_libraries(
  id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,version INTEGER NOT NULL DEFAULT 1,seq INTEGER DEFAULT 1,created INTEGER NOT NULL,deleted INTEGER DEFAULT 0,
@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS kb_code_versions(
 CREATE TABLE IF NOT EXISTS kb_code_terms(libraryId TEXT NOT NULL,id TEXT NOT NULL,term TEXT NOT NULL,line INTEGER NOT NULL,weight INTEGER NOT NULL,
  PRIMARY KEY(libraryId,term,id),FOREIGN KEY(libraryId,id) REFERENCES kb_code_files(libraryId,id) ON DELETE CASCADE) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS kb_code_by_id ON kb_code_terms(libraryId,id);
-PRAGMA user_version=7;
+PRAGMA user_version=${schemaVersion};
 `
 
 export class Store {
@@ -115,7 +115,7 @@ export class Store {
         'PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL',
       )
       const old = this.one('pragma user_version')!.user_version
-      if (old > 7) fail('数据库版本更高，请更新插件。', 'SCHEMA')
+      if (old > schemaVersion) fail('数据库版本更高，请更新插件。', 'SCHEMA')
       this.tx(() => {
         this.db.exec(schema)
         // Original paths already use both digest and extension. Keep every
@@ -436,37 +436,6 @@ export class Store {
       Number(managed),
       limit,
     ).map((r) => String(r.id))
-  }
-  backup() {
-    const id = uid(),
-      dir = join(this.paths.require('backup'), id)
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const target = join(dir, 'catalog.sqlite')
-    this.run('VACUUM INTO ?', target)
-    const snapshot = new DatabaseSync(target, { readOnly: true })
-    try {
-      if (snapshot.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') fail('备份校验失败')
-      const files = [{ file: 'catalog.sqlite', digest: hashData(target) }]
-      for (const { file } of snapshot
-        .prepare(
-          "select distinct file from kb_versions UNION SELECT 'libraries/'||libraryId||'/raw/originals/'||hash||'.'||format FROM kb_imports",
-        )
-        .iterate()) {
-        const name = String(file),
-          output = safeFile(dir, name)
-        mkdirSync(join(output, '..'), { recursive: true, mode: 0o700 })
-        const source = this.paths.file(name)
-        copyFileSync(source, output)
-        check(hashData(source) === hashData(output), '备份副本无法通过校验')
-        files.push({ file: name, digest: hashData(output) })
-      }
-      writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id, ts: Date.now(), files }), {
-        mode: 0o600,
-      })
-      return { id, dir, count: files.length }
-    } finally {
-      snapshot.close()
-    }
   }
 }
 export function hashData(file: string) {

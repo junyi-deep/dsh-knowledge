@@ -126,7 +126,15 @@ export async function runUI(checks, { publicOnly = false, prepare } = {}) {
         await page.addLocatorHandler(signIn, async () => page.keyboard.press('Escape'))
         if (publicOnly) {
           await page.locator('[data-composer-input=true]').first().waitFor()
-          await verify({ fixture, page, click, button, field, until, shot })
+          // Fault injection for interrupted migrations. Only this test's
+          // disposable child is signalled, never a discovered process.
+          const crash = async () => {
+            assert(host && host.pid && host.exitCode === null && host.signalCode === null)
+            const exit = once(host, 'exit')
+            assert(host.kill('SIGKILL'))
+            await exit
+          }
+          await verify({ fixture, page, click, button, field, until, shot, crash })
         } else await verify({ fixture, page, call, click, button, field, until, shot })
         assert.deepEqual(errors, [])
       } catch (error) {

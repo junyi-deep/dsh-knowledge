@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS sync_requests(
 const policies = {
   source: {
     from: 'sync_sources s LEFT JOIN sync_runs r ON r.id=s.latestId',
-    select: `(SELECT h.runId FROM sync_holds h JOIN sync_runs u ON u.id=h.runId WHERE h.sourceId=s.id AND u.status<>'running') held,s.id,s.libraryId,s.revision,s.name,s.kind,s.enabled,s.updated,r.status,r.message,r.ended,r.id AS runId,
+    select: `(SELECT h.runId FROM sync_holds h JOIN sync_runs u ON u.id=h.runId WHERE h.sourceId=s.id AND u.status<>'running') held,s.id,s.libraryId,s.revision,s.name,s.kind,s.enabled,s.reconnect,s.updated,r.status,r.message,r.ended,r.id AS runId,
     (SELECT count(*) FROM sync_schedules WHERE sourceId=s.id AND enabled=1) AS plans`,
     order: ["CASE WHEN r.status='failed' THEN 0 WHEN r.status='running' THEN 1 ELSE 2 END", 's.name', 's.id'],
   },
@@ -104,6 +104,8 @@ export class SyncStore {
     this.tx(() => {
       this.db.exec(schema)
       installPreferences(this)
+      if (!this.one("SELECT 1 FROM pragma_table_info('sync_sources') WHERE name='reconnect'"))
+        this.db.exec('ALTER TABLE sync_sources ADD COLUMN reconnect INTEGER')
       if (!this.one("SELECT 1 FROM pragma_table_info('sync_docs') WHERE name='error'")) {
         this.db.exec("ALTER TABLE sync_docs ADD COLUMN error TEXT NOT NULL DEFAULT ''")
         if (this.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_items'"))
