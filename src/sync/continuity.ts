@@ -1,3 +1,4 @@
+import { plainFormat } from './formats.ts'
 import type { Mapping } from './collect.ts'
 import { language } from './code.ts'
 import { formatOf, readStable } from './files.ts'
@@ -89,7 +90,7 @@ export function revisionInspector(env: Environment, source: Source, previous: Ma
       known.has(file.identity) ||
       old.hash === file.hash ||
       bytes.length > limit ||
-      (!/^(mdx?|markdown|txt|csv|rst)$/.test(file.format) && !language(file.key))
+      (!plainFormat(file.format) && !language(file.key))
     )
       return
     const originalDevice = device(old.identity)

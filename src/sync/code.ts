@@ -1,3 +1,4 @@
+import { parserFor } from './formats.ts'
 import { basename, extname } from 'node:path'
 import type { Snapshot } from './types.ts'
 
@@ -71,7 +72,7 @@ export function contentCounts(snapshot: Snapshot) {
   const languages: Record<string, number> = {},
     samples: string[] = []
   for (const { key } of snapshot.rows) {
-    if (/\.(?:png|jpe?g|webp)$/i.test(key)) images++
+    if (parserFor(extname(key).slice(1))?.kind === 'image') images++
     const name = language(key)
     if (!name) continue
     code++

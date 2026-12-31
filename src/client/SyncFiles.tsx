@@ -1,3 +1,4 @@
+import { formatInfo } from './upload'
 import { useState, useEffect, useRef } from 'react'
 import {
   ArrowLeftRight,
@@ -334,7 +335,7 @@ export function SyncFiles({
         items.some(
           (r) =>
             (run ? r.reason && r.kind !== '跳过' : r.status === 'error') &&
-            /\.docx?$/i.test(run ? r.to : r.key),
+            formatInfo((run ? r.to : r.key) || '')?.word,
         ) && <WordHelp call={call} format="doc" />}
       {(failure || error) && <p role="alert">{failure || error}</p>}
       <div className="sync-file-scroll scroll" ref={table}>
