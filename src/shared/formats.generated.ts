@@ -14,6 +14,7 @@ export const formats = [
     word: false,
   },
   { label: 'HTML', extensions: ['htm', 'html'], media: false, image: false, word: false },
+  { label: 'Jupyter Notebook', extensions: ['ipynb'], media: false, image: false, word: false },
   { label: 'Excel', extensions: ['xls', 'xlsx'], media: false, image: false, word: false },
   { label: 'PowerPoint', extensions: ['ppt', 'pptx'], media: false, image: false, word: false },
 ]

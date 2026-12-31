@@ -3,5 +3,6 @@ import p0 from './parsers/builtin.parser.ts'
 import p1 from './parsers/chm.parser.ts'
 import p2 from './parsers/config.parser.ts'
 import p3 from './parsers/html.parser.ts'
-import p4 from './parsers/office.parser.ts'
-export default [...p0, ...p1, ...p2, ...p3, ...p4]
+import p4 from './parsers/notebook.parser.ts'
+import p5 from './parsers/office.parser.ts'
+export default [...p0, ...p1, ...p2, ...p3, ...p4, ...p5]
