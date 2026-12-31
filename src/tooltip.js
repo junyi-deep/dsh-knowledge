@@ -195,6 +195,9 @@ export function install(scope = '') {
     if (!trigger || trigger.contains(event.relatedTarget) || tooltip.contains(event.relatedTarget)) return
     if (trigger === pendingFor) cancelTimer()
     if (trigger !== visibleFor || trigger.matches(':focus-visible')) return
+    // Focus may have left first. Keep just one dismissal so returning with
+    // the pointer cancels both reasons to hide this tip.
+    clearTimeout(timer)
     timer = setTimeout(dismiss, 220)
   })
 

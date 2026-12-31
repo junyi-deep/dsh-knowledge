@@ -22,7 +22,7 @@ function createRepo(fixture, name) {
 const next = process.env.DSH_PROJECT_UPGRADE
 assert(next?.endsWith('.tgz'))
 const semantic = (page) => page.getByLabel('使用本机 XERJ 索引源码', { exact: true })
-const options = async (page) => page.locator('.sync-code-options summary').click()
+const options = async (page) => page.getByText('源码索引选项', { exact: true }).click()
 async function add({ fixture, click, page, field }, name) {
   await click('新增知识源')
   await field('来源名称').fill(name)

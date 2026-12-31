@@ -60,9 +60,11 @@ await runSession(
     await click('管理资料有效性与收录')
     await page.getByRole('menuitem', { name: '归档', exact: true }).click()
     await page.getByText('已归档，已退出默认问答').waitFor()
-    await page.keyboard.press('Escape')
-    await page.keyboard.press('Escape')
-    await page.keyboard.press('Escape')
+    for (const name of ['共享目录.md', '本轮引用', '会话知识库']) {
+      const dialog = page.getByRole('dialog', { name, exact: true })
+      await dialog.getByRole('button', { name: '关闭窗口' }).click()
+      await dialog.waitFor({ state: 'hidden' })
+    }
     await click('知识库')
     await click('查看全部资料')
     await click('打开「共享目录.md」')
