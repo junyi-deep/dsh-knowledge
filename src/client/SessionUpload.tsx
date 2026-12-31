@@ -45,10 +45,11 @@ export function SessionUpload({call,sessionId,snapshot,disabled}:{
       let reset=true;for(const [index,file] of files.entries()){
         if(signal.aborted)break
         try {
-          const result=await importFile(call,library.id,file,{signal,onProgress:n=>publish(`${index+1}/${files.length} · ${n}%`)})
+          const result=await importFile(call,library.id,file,{signal,conversation:{sessionId,expectedRevision,reset},onProgress:n=>publish(`${index+1}/${files.length} · ${n}%`)})
           signal.throwIfAborted()
-          const grant=await call('grant.pick',{sessionId,libraryId:library.id,expectedRevision,reset,item:{kind:'doc',id:result.id,sourceId:'manual',revision:result.revision}},signal)
-          reset=false;expectedRevision=grant.version
+          if(result.selectionVersion==null)throw Error('已入库，请在会话中重新选择')
+          reset=false
+          expectedRevision=result.selectionVersion
           tick++
           publish('正在添加…')
           if(result.error) errors.push(file.name+' · '+result.error)

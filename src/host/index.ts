@@ -323,12 +323,14 @@ class KnowledgeHost extends TypertRemoteService {
       return { ok: false, code: 'FORBIDDEN', error: '仅限本机 DSH 所有者操作' }
     const control = AbortSignal.any([this.lifetime, peer.signal, ...(signal ? [signal] : [])])
     const { op, input } = request
+    const change=op==='grant.pick'||op==='grant.set'||op==='grant.batch'
+    const uploading=(op==='import.begin'||op==='import.finish')&&typeof input.sessionId==='string'
     if (op.startsWith('system.') || op.startsWith('knowledge_') || op === 'grant.check')
       return { ok: false, code: 'FORBIDDEN', error: '此操作仅限宿主内部使用' }
     try {
       control.throwIfAborted()
       if (
-        (op === 'grant.pick' || op === 'grant.set' || op === 'grant.batch' || op === 'grant.mode') &&
+        (change || uploading || op==='grant.target' || op === 'grant.mode') &&
         this.ctx.agents
           .list()
           .some((a) => a.session.id === input.sessionId && a.session.header.origin === 'subagent')
@@ -341,9 +343,9 @@ class KnowledgeHost extends TypertRemoteService {
           : op === 'session.list'
             ? await sessions(this.ctx, input, control)
             : await this.core.call(op, input, undefined, control)
-      if (op === 'grant.pick' || op === 'grant.set' || op === 'grant.batch' || op === 'library.delete' || op === 'backup.restore')
+      if (change || op === 'library.delete' || op === 'backup.restore')
         await this.bindings.refresh(
-          (op === 'grant.pick' || op === 'grant.set' || op === 'grant.batch') && typeof input.sessionId === 'string'
+          change && typeof input.sessionId === 'string'
             ? input.sessionId
             : undefined,
         )
@@ -355,6 +357,9 @@ class KnowledgeHost extends TypertRemoteService {
       if (control.aborted) return { ok: false, error: '请求已取消', code: 'CANCELLED' }
       const code = error instanceof Error && 'code' in error ? String(error.code) : 'KNOWLEDGE_ERROR'
       return { ok: false, error: error instanceof Error ? error.message : '知识库操作失败', code }
+    } finally {
+      if(uploading && op==='import.finish' && typeof input.sessionId==='string'&&!this.lifetime.aborted)
+        await this.bindings.refresh(input.sessionId)
     }
   }
 }

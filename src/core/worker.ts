@@ -584,11 +584,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
       cleanup.room(l, i.size, requests.size === 1 && !sync.busy() && !graph.busy() && !processing.busy()),
       '磁盘空间不足。请释放空间后重新选择文件。',
     )
-  if (op.startsWith('import.')) {
-    const result=await importCall(catalog,op,i,signal)
-    if(op==='import.finish'&&'id' in result) return {...result,revision:s.row(l,result.id).revision}
-    return result
-  }
+  if (op.startsWith('import.')) return importCall(catalog,op,i,signal)
   if (op === 'item.reinclude') {
     const result = s.tx(() => reinclude(catalog, i))
     if (result.enabled)
