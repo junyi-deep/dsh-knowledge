@@ -1,17 +1,19 @@
+import { intakeConfig, distinctName, coverage } from './intake.ts'
 import { onSourceSave, editPreference, readPreferences } from './preferences.ts'
 import { contentCounts } from './code.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import { rm } from 'node:fs/promises'
 import { z } from 'zod'
 import { SyncStore, type Row, type View } from './store.ts'
 import { Runner, describeFailure } from './runner.ts'
 import { ensure, SyncFailure } from './process.ts'
 import { configuration, digest, type Environment, type Source, type Snapshot } from './types.ts'
-import { checkedLocal, scan, skipReasons } from './files.ts'
+import { accepts, checkedLocal, scan, skipReasons } from './files.ts'
 import { checkGit, pullGit, pullWiki, wikiProof } from './remote.ts'
 import { timing, upcoming } from './time.ts'
-import { storage } from './storage.ts'
+import { storage, externalPath } from './storage.ts'
 import {
   sourceFiles,
   runFiles,
@@ -113,10 +115,11 @@ export function createSync(env: Environment) {
     return { id: old.id, revision: old.revision + 1 }
   }
   async function preview(l: string, x: Row, signal: AbortSignal) {
-    const config = configuration.parse(x.config)
+    const intake = !!x.intake && !x.id
+    const config = intake ? intakeConfig(x.intake) : configuration.parse(x.config)
     if (config.kind === 'wiki') config.content = 'docs'
     const old = x.id ? db.source(l, x.id) : undefined
-    if (config.kind !== 'wiki' && x.config.codeSemantic === undefined)
+    if (!intake && config.kind !== 'wiki' && x.config.codeSemantic === undefined)
       config.codeSemantic = old ? old.config.codeSemantic === true : true
     if (config.kind === 'local') config.projectRules = old ? old.config.projectRules : true
     if (old) {
@@ -130,12 +133,13 @@ export function createSync(env: Environment) {
       )
     }
     ensure(
-      !db.one(
-        'SELECT id FROM sync_sources WHERE libraryId=? AND name=? AND deleted=0 AND id<>?',
-        l,
-        config.name,
-        old?.id || '',
-      ),
+      intake ||
+        !db.one(
+          'SELECT id FROM sync_sources WHERE libraryId=? AND name=? AND deleted=0 AND id<>?',
+          l,
+          config.name,
+          old?.id || '',
+        ),
       '本库已有同名来源',
     )
     const source: Source = {
@@ -161,22 +165,79 @@ export function createSync(env: Environment) {
       source.proof = check.proof
       scriptHash = check.hash
     } else {
-      checkGit(config)
-      source.proof = digest(JSON.stringify(config))
+      checkGit(config, true)
+      if (!old && isAbsolute(config.location))
+        config.location = await externalPath(ctx.privateRoots, config.location)
       const credential = config.credential ? await env.resolveCredential(config.credential) : undefined
       ensure(!config.credential || credential, '请先配置 Git 凭据')
       const temp = randomUUID()
       try {
         snapshot = await pullGit({ ...ctx, credential, source: { ...source, id: temp, cursor: null } })
+        source.proof = digest(JSON.stringify(config))
       } finally {
         await rm(ctx.cachePath('repos', temp), { recursive: true, force: true })
       }
     }
     signal.throwIfAborted()
+    const exposure = env.exposure?.(l)
+    if (intake && snapshot) {
+      const { existing, overlaps, omit } = coverage(db, source, snapshot)
+      if (existing) return { existing }
+      if (omit.size) {
+        config.omitPaths = configuration.shape.omitPaths.parse([...omit])
+        snapshot.rows = snapshot.rows.filter((r) =>
+          accepts(
+            config,
+            config.kind === 'git' && config.subdir ? r.key.slice(config.subdir.length + 1) : r.key,
+          ),
+        )
+        if (!snapshot.rows.length) return { existing: overlaps[0], overlaps }
+      }
+      const content = contentCounts(snapshot)
+      if (!snapshot.rows.length) {
+        const reasons = Object.entries(skipReasons(snapshot))
+          .map(([why, n]) => why + ' ' + n + ' 份')
+          .slice(0, 4)
+        throw new SyncFailure('没有可纳入的文件 · ' + (reasons.join('，') || '请检查目录和筛选条件'))
+      }
+      const bytes = snapshot.rows.reduce((n, row) => n + (row.size || 0), 0)
+      const large = snapshot.rows.length >= 10000 || bytes >= 1024 ** 3
+      const scale = large
+        ? '本次将处理 ' + snapshot.rows.length + ' 份，约 ' + Math.ceil(bytes / 1024 ** 2) + ' MiB。'
+        : ''
+      const review = digest(
+        JSON.stringify([l, config, source.proof, overlaps, !!content.code, exposure, scale]),
+      )
+      const branch = config.kind === 'git' ? config.branch : undefined
+      if ((x.review || content.code || overlaps.length || exposure || large) && x.review !== review)
+        return { review, branch, content, overlaps, notice: exposure?.notice, scale }
+      const oversized = skipReasons(snapshot)['超过 ' + config.maxMB + ' MiB'] || 0
+      // No transferable approval, stale ticket or partially saved source.
+      // The final coverage check and enqueue share this synchronous transaction.
+      return db.tx(() => {
+        const token = issue(l, 'config', { source, content, intake })
+        try {
+          return {
+            oversized,
+            ...save(l, {
+              token,
+              start: true,
+              codeConfirmed: x.codeConfirmed,
+              documentsOnly: x.documentsOnly,
+            }),
+          }
+        } finally {
+          tickets.delete(token)
+        }
+      })
+    }
     const content = snapshot ? contentCounts(snapshot) : undefined
     return {
       content,
-      token: issue(l, 'config', { source, content }),
+      name: config.name,
+      branch: config.kind === 'git' ? config.branch : undefined,
+      notice: exposure?.notice,
+      token: issue(l, 'config', { source, content, intake, exposure }),
       count: snapshot?.rows.length,
       skipped: snapshot?.skipped,
       skipReasons: snapshot ? skipReasons(snapshot) : undefined,
@@ -190,7 +251,17 @@ export function createSync(env: Environment) {
   function save(l: string, x: Row) {
     const ticket = lookup(l, x.token, 'config')
     const source = ticket.source as Source
-    if (ticket.content?.code) ensure(x.codeConfirmed === true, '请先确认将源码加入知识库')
+    if (!ticket.intake) {
+      const exposure = env.exposure?.(l)
+      ensure(
+        !exposure || exposure.signature === ticket.exposure?.signature,
+        '本库的共享或索引设置已变更，请重新检查',
+      )
+    }
+    if (ticket.intake && x.documentsOnly) {
+      ensure(ticket.content?.documents || ticket.content?.images, '未找到文档或图片')
+      source.config.content = 'docs'
+    } else if (ticket.content?.code) ensure(x.codeConfirmed === true, '请先确认将源码加入知识库')
     else if (source.config.content === 'code' || source.config.content === 'auto') {
       ensure(source.config.content !== 'code', '未检测到可纳入的源码，请检查文件类型和筛选条件')
       ensure(
@@ -198,6 +269,17 @@ export function createSync(env: Environment) {
         '没有可纳入的文件，请检查预览中的跳过原因或调整筛选条件',
       )
       source.config.content = 'docs'
+      if (source.config.kind === 'git') source.proof = digest(JSON.stringify(source.config))
+    }
+    if (!source.revision && source.config.kind !== 'wiki') {
+      const { existing } = coverage(db, source)
+      if (existing) {
+        tickets.delete(x.token)
+        return { existing }
+      }
+    }
+    if (ticket.intake) {
+      source.config.name = distinctName(db, l, source.config.name)
       if (source.config.kind === 'git') source.proof = digest(JSON.stringify(source.config))
     }
     const { config: c, id, proof } = source
@@ -280,7 +362,7 @@ export function createSync(env: Environment) {
     runner.wake()
     const run =
       x.start === true ? runner.enqueue(db.source(l, id), source.revision ? 'manual' : 'initial') : undefined
-    return { id, revision, run }
+    return { id, name: c.name, revision, run }
   }
 
   function sourceChange(l: string, x: Row) {
@@ -579,8 +661,11 @@ export function createSync(env: Environment) {
           return db.list(view, x)
         case 'source.revision':
           return { revision: db.sequence(l) }
-        case 'source.preview':
+        case 'source.intake':
+          ensure(x.intake && !x.id, '请检查来源')
           return await preview(l, x, abort)
+        case 'source.preview':
+          return await preview(l, { ...x, intake: undefined }, abort)
         case 'source.test': {
           const source = lookup(l, x.token, 'config').source as Source
           ensure(source.config.kind === 'wiki' && x.confirmed === true, '请先确认执行脚本')

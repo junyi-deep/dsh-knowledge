@@ -1,4 +1,4 @@
-import { forgetReplacedSource, uploadTarget } from './selection.ts'
+import { intakeExposure, forgetReplacedSource, uploadTarget } from './selection.ts'
 import type { Item } from '../sync/types.ts'
 import {
   exclusions,
@@ -167,6 +167,7 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
     privateDirs: () => paths.protectedDirs(),
     libraryDir: (id) => paths.require('library', id),
     resolveCredential,
+    exposure: (l) => intakeExposure(s, l),
     hasLibrary: (id) => !!s.one('SELECT 1 FROM kb_libraries WHERE id=? AND deleted=0', id),
     ingest: (item) => catalog.ingest(item),
     retryMedia: (l, source) => processing.retrySource(l, source),

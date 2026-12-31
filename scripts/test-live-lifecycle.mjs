@@ -11,8 +11,8 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await field('新建知识库').fill('资料生命周期')
   await click('创建')
   const paste = async (title, body) => {
-    await click('添加资料或配置知识源')
-    await page.getByRole('menuitem', { name: '添加原始资料' }).click()
+    await click('添加资料')
+    await click('粘贴文字作为原始资料')
     await field('标题').fill(title)
     await field('正文').fill(body)
     await click('保存到原始资料')

@@ -18,8 +18,7 @@ await runSession(
       await click('新建知识库')
       await field('新建知识库').fill('升级保留')
       await click('创建')
-      await click('添加资料或配置知识源')
-      await page.getByRole('menuitem', { name: '添加文件', exact: true }).click()
+      await click('添加资料')
       await page
         .getByLabel('选择本地文档')
         .setInputFiles({ name: '唯一文件.txt', mimeType: 'text/plain', buffer: Buffer.from(text) })

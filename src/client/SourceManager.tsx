@@ -35,6 +35,7 @@ import { initialFiles, SkipReasons, SyncFiles, SyncStatus, type FileView } from 
 type Row = Record<string, any>
 type Call = (op: string, input?: Row, signal?: AbortSignal) => Promise<any>
 type Props = {
+  initialSource?: string
   libraryId: string
   libraryName: string
   call: Call
@@ -535,7 +536,7 @@ const baseConfig: Row = {
   credential: '',
   interpreter: 'node',
   cwd: '',
-  branch: 'main',
+  branch: '',
   subdir: '',
   args: [],
   content: 'auto',
@@ -554,7 +555,7 @@ type EditorProps = {
   row: Row
   call: Call
   close: () => void
-  done: (id: string, run?: boolean) => void
+  done: (id: string, run?: boolean, existing?: boolean) => void
   pick: Props['pickDirectory']
 }
 function SourceForm({ row, call, close, done, pick }: EditorProps) {
@@ -651,6 +652,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
           },
           handle.signal,
         )
+        if (result.existing) return done(result.existing.id, false, true)
         done(result.id, action === 'start')
       }
     } catch (e) {
@@ -745,7 +747,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
             <>
               {!local && (
                 <div className="sync-pair">
-                  {field('branch', '分支或引用')}
+                  {field('branch', '分支或引用', '自动识别默认分支')}
                   {field('subdir', '子目录', '留空读取整库')}
                 </div>
               )}
@@ -856,6 +858,8 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                   : '匹配 ' + check.count + ' 份资料，跳过 ' + check.skipped + ' 项'}
                 {check.plans ? ' · 影响 ' + check.plans + ' 条计划' : ''}
               </b>
+              {check.notice && <p className="k-scope-alert">{check.notice}</p>}
+              {check.branch && <small>分支 · {check.branch}</small>}
               {check.content && !script && <ContentPreview content={check.content} />}
               {!script &&
                 (check.examples || [])
@@ -1230,6 +1234,7 @@ function CodeFiles({
 }
 
 function Manager({
+  initialSource,
   libraryId,
   libraryName,
   call: remote,
@@ -1460,6 +1465,10 @@ function Manager({
   useEffect(() => {
     if (detail && result.revision) void open(detail.view, detail.row, false, true)
   }, [result])
+  useEffect(() => {
+    if (initialSource === 'new') add('source')
+    else if (initialSource) void open('source', { id: initialSource })
+  }, [initialSource])
   function add(view: Tab, values: Row = {}) {
     edit({ view, row: values })
   }
@@ -1630,13 +1639,17 @@ function Manager({
       report(failure(e))
     }
   }
-  function finish(id: string, runNow = false) {
+  function finish(id: string, runNow = false, existing = false) {
     if (!mounted.current) return
     edit(undefined)
     inspect(undefined)
     if (form?.view === 'schedule') navigate('schedule')
     else navigate('source')
     problem(undefined)
+    if (existing) {
+      notify('已定位已有来源，保留原设置')
+      void open('source', { id })
+    }
     load()
   }
 
@@ -1739,6 +1752,7 @@ function Manager({
                     : null,
                 分支: context.config.kind === 'git' ? context.config.branch : null,
                 来源地址: context.config.location,
+                已排除重叠范围: context.config.omitPaths?.join('、'),
               }}
             />
             <SourceName

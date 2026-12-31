@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { localRef } from '../search/managed.ts'
-import { fail, guard, required, type Row, type Store } from './store.ts'
+import { hash, fail, guard, required, type Row, type Store } from './store.ts'
 import type { Catalog } from './catalog.ts'
 
 export function initSelection(s: Store) {
@@ -306,4 +306,33 @@ export function forgetReplacedSource(s: Store, l: string, id: string) {
     s.run('UPDATE kb_grants SET version=version+1 WHERE libraryId=? AND session=?', l, row.session)
     bumpSession(s, row.session)
   }
+}
+
+// No readers are added during intake. A dynamic whole-library grant or an
+// existing external index can nevertheless receive newly collected content.
+export function intakeExposure(s: Store, l: string) {
+  const readers = s.all(
+    `SELECT '会话' kind, session id, json_extract(scope,'$.includeCode') code FROM kb_session_scope
+    WHERE libraryId=? AND json_extract(scope,'$.all')
+    UNION SELECT '会话', session,json_extract(p.value,'$.code') FROM kb_session_picks a,json_each(a.picks) p
+    WHERE libraryId=? AND json_extract(p.value,'$.kind')='library' AND json_extract(p.value,'$.added')
+    UNION SELECT '连接', c.id,json_extract(a.scope,'$.includeCode') FROM kb_client_scope a JOIN kb_clients c ON c.id=a.clientId
+    WHERE c.libraryId=? AND c.expires IS NULL AND json_extract(a.scope,'$.all') ORDER BY 1,2,3`,
+    l,
+    l,
+    l,
+  )
+  const external = s.one(
+    "SELECT url FROM kb_xerj WHERE libraryId=? AND enabled AND includeRaw AND coalesce(credentialRef,'')<>?",
+    l,
+    localRef,
+  )
+  if (!readers.length && !external) return undefined
+  const notice = [
+    readers.length
+      ? '已有整库授权的会话或连接可读取新增文档' + (readers.some((r) => r.code) ? '及获准的源码' : '') + '。'
+      : '',
+    external ? '本库会向 ' + external.url + ' 发送新增文档用于索引，不发送源码。' : '',
+  ].join('')
+  return { notice, signature: hash(JSON.stringify([readers, external])) }
 }

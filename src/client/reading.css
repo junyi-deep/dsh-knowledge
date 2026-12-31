@@ -622,3 +622,38 @@
   text-overflow: ellipsis;
   font-size: 12px;
 }
+
+.k-source-batch {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+.modal .k-source-batch label textarea {
+  width: 100%;
+  min-height: 62px;
+  resize: vertical;
+  display: block;
+}
+.k-source-batch .k-inline {
+  flex-wrap: wrap;
+}
+.k-source-batch summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted);
+}
+.k-source-batch .k-inline input {
+  flex: 1 1 140px;
+}
+.k-intake-review {
+  background: var(--hover);
+  border-radius: 10px;
+  padding: 9px 12px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  justify-items: start;
+}
+.modal.k-intake > .k-inline {
+  flex-wrap: wrap;
+}
