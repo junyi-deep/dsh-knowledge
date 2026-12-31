@@ -26,27 +26,46 @@ https://github.com/mozilla/pdf.js/blob/master/LICENSE
 [10] @napi-rs/canvas@1.0.11 · MIT · 运行依赖
 [11] @ungap/structured-clone@1.4.1 · ISC · 插件
 [12] bail@2.0.2 · MIT · 插件
+[12] ccount@2.0.1 · MIT · 插件
 [13] class-variance-authority@0.7.1 · Apache-2.0 · 插件、原型
 [14] clsx@2.1.1 · MIT · 插件、原型
 [15] cn@0.5.2 · MIT · 插件、原型
 [16] comma-separated-tokens@2.0.3 · MIT · 插件
 [17] decode-named-character-reference@1.3.0 · MIT · 插件
-[18] estree-util-is-identifier-name@3.0.0 · MIT · 插件
-[19] extend@3.0.2 · MIT · 插件
+[18] escape-string-regexp@5.0.0 · MIT · 插件
+[19] estree-util-is-identifier-name@3.0.0 · MIT · 插件
+[20] extend@3.0.2 · MIT · 插件
 [17] hast-util-to-jsx-runtime@2.3.7 · MIT · 插件
 [16] hast-util-whitespace@3.0.0 · MIT · 插件
-[20] highlight.js@11.11.1 · BSD-3-Clause · 插件
-[21] html-url-attributes@3.0.1 · MIT · 插件
-[22] htmlparser2@10.0.0 · MIT · 运行依赖
-[23] ignore@7.0.5 · MIT · 运行依赖
-[24] inline-style-parser@0.2.10 · MIT · 插件
-[25] is-plain-obj@4.1.0 · MIT · 插件
+[21] highlight.js@11.11.1 · BSD-3-Clause · 插件
+[22] html-url-attributes@3.0.1 · MIT · 插件
+[23] htmlparser2@10.0.0 · MIT · 运行依赖
+[24] ignore@7.0.5 · MIT · 运行依赖
+[25] inline-style-parser@0.2.10 · MIT · 插件
+[18] is-plain-obj@4.1.0 · MIT · 插件
+[26] longest-streak@3.1.0 · MIT · 插件
 [17] lowlight@3.3.0 · MIT · 插件
-[26] lucide-react@1.96.0 · ISC · 插件、原型
+[27] lucide-react@1.96.0 · ISC · 插件、原型
+[17] markdown-table@3.1.0 · MIT · 插件
+[17] mdast-util-find-and-replace@3.0.5 · MIT · 插件
 [17] mdast-util-from-markdown@2.1.0 · MIT · 插件
+[17] mdast-util-gfm-autolink-literal@2.1.2 · MIT · 插件
+[17] mdast-util-gfm-footnote@2.1.0 · MIT · 插件
+[17] mdast-util-gfm-strikethrough@2.0.1 · MIT · 插件
+[17] mdast-util-gfm-table@2.0.1 · MIT · 插件
+[17] mdast-util-gfm-task-list-item@2.0.1 · MIT · 插件
+[17] mdast-util-gfm@3.1.0 · MIT · 插件
+[28] mdast-util-phrasing@4.1.0 · MIT · 插件
 [17] mdast-util-to-hast@13.2.2 · MIT · 插件
+[17] mdast-util-to-markdown@2.2.6 · MIT · 插件
 [12] mdast-util-to-string@4.0.0 · MIT · 插件
 [17] micromark-core-commonmark@2.0.4 · MIT · 插件
+[19] micromark-extension-gfm-autolink-literal@2.1.0 · MIT · 插件
+[29] micromark-extension-gfm-footnote@2.1.0 · MIT · 插件
+[19] micromark-extension-gfm-strikethrough@2.1.0 · MIT · 插件
+[17] micromark-extension-gfm-table@2.1.2 · MIT · 插件
+[19] micromark-extension-gfm-task-list-item@2.1.0 · MIT · 插件
+[19] micromark-extension-gfm@3.0.0 · MIT · 插件
 [17] micromark-factory-destination@2.0.1 · MIT · 插件
 [17] micromark-factory-label@2.0.1 · MIT · 插件
 [17] micromark-factory-space@2.1.0 · MIT · 插件
@@ -65,37 +84,38 @@ https://github.com/mozilla/pdf.js/blob/master/LICENSE
 [17] micromark-util-sanitize-uri@2.0.1 · MIT · 插件
 [17] micromark-util-subtokenize@2.1.0 · MIT · 插件
 [17] micromark@4.0.3 · MIT · 插件
-[27] pdfjs-dist@6.4.299 · Apache-2.0 · 运行依赖
-[28] property-information@7.2.0 · MIT · 插件
-[29] react-dom@19.3.1 · MIT · 原型
-[30] react-markdown@10.1.0 · MIT · 插件
-[29] react@19.3.1 · MIT · 原型
-[31] remark-parse@11.0.0 · MIT · 插件
+[30] pdfjs-dist@6.4.299 · Apache-2.0 · 运行依赖
+[31] property-information@7.2.0 · MIT · 插件
+[32] react-dom@19.3.1 · MIT · 原型
+[33] react-markdown@10.1.0 · MIT · 插件
+[32] react@19.3.1 · MIT · 原型
+[17] remark-gfm@4.0.1 · MIT · 插件
+[34] remark-parse@11.0.0 · MIT · 插件
 [17] remark-rehype@11.1.2 · MIT · 插件
-[32] saxes@6.0.0 · ISC · 运行依赖
-[29] scheduler@0.28.0 · MIT · 原型
-[33] shadcn/ui · MIT · 插件、原型
-[34] sharp@0.34.5 · Apache-2.0 · 运行依赖
+[35] saxes@6.0.0 · ISC · 运行依赖
+[32] scheduler@0.28.0 · MIT · 原型
+[36] shadcn/ui · MIT · 插件、原型
+[37] sharp@0.34.5 · Apache-2.0 · 运行依赖
 [16] space-separated-tokens@2.0.2 · MIT · 插件
-[35] style-to-object@2.0.3 · MIT · 插件
-[36] tailwindcss@4.3.5 · MIT · 插件、原型
-[37] toml-eslint-parser@1.0.3 · MIT · 运行依赖
-[38] trim-lines@3.0.1 · MIT · 插件
-[39] trough@2.2.0 · MIT · 插件
-[40] undici@8.12.4 · MIT · 运行依赖
-[41] unified@11.0.5 · MIT · 插件
-[42] unist-util-is@6.0.1 · MIT · 插件
+[38] style-to-object@2.0.3 · MIT · 插件
+[39] tailwindcss@4.3.5 · MIT · 插件、原型
+[40] toml-eslint-parser@1.0.3 · MIT · 运行依赖
+[26] trim-lines@3.0.1 · MIT · 插件
+[41] trough@2.2.0 · MIT · 插件
+[42] undici@8.12.4 · MIT · 运行依赖
+[43] unified@11.0.5 · MIT · 插件
+[44] unist-util-is@6.0.1 · MIT · 插件
 [12] unist-util-position@5.0.0 · MIT · 插件
 [16] unist-util-stringify-position@4.0.0 · MIT · 插件
 [17] unist-util-visit-parents@6.1.0 · MIT · 插件
 [17] unist-util-visit@5.2.0 · MIT · 插件
-[29] use-sync-external-store@1.7.0 · MIT · 插件、原型
+[32] use-sync-external-store@1.7.0 · MIT · 插件、原型
 [17] vfile-message@4.0.4 · MIT · 插件
-[41] vfile@6.0.3 · MIT · 插件
-[43] yaml@2.9.1 · ISC · 运行依赖
-[44] yauzl@3.4.0 · MIT · 运行依赖
-[45] yi-ui · MIT · 插件、原型
-[46] zod@4.6.7 · MIT · 插件、运行依赖
+[43] vfile@6.0.3 · MIT · 插件
+[45] yaml@2.9.1 · ISC · 运行依赖
+[46] yauzl@3.4.0 · MIT · 运行依赖
+[47] yi-ui · MIT · 插件、原型
+[48] zod@4.6.7 · MIT · 插件、运行依赖
 
 --------------------------------------------------------------------------
 [01] @base-ui/react@1.10.0, @base-ui/utils@0.6.0
@@ -891,7 +911,7 @@ OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 --------------------------------------------------------------------------
-[12] bail@2.0.2, mdast-util-to-string@4.0.0, unist-util-position@5.0.0
+[12] bail@2.0.2, ccount@2.0.1, mdast-util-to-string@4.0.0, unist-util-position@5.0.0
 
 (The MIT License)
 
@@ -1175,7 +1195,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[17] decode-named-character-reference@1.3.0, hast-util-to-jsx-runtime@2.3.7, lowlight@3.3.0, mdast-util-from-markdown@2.1.0, mdast-util-to-hast@13.2.2, micromark-core-commonmark@2.0.4, micromark-factory-destination@2.0.1, micromark-factory-label@2.0.1, micromark-factory-space@2.1.0, micromark-factory-title@2.0.1, micromark-factory-whitespace@2.0.1, micromark-util-character@2.1.1, micromark-util-chunked@2.0.1, micromark-util-classify-character@2.0.1, micromark-util-combine-extensions@2.0.1, micromark-util-decode-numeric-character-reference@2.0.2, micromark-util-decode-string@2.0.1, micromark-util-edit-map@1.0.0, micromark-util-html-tag-name@2.0.1, micromark-util-normalize-identifier@2.0.1, micromark-util-resolve-all@2.0.1, micromark-util-sanitize-uri@2.0.1, micromark-util-subtokenize@2.1.0, micromark@4.0.3, remark-rehype@11.1.2, unist-util-visit-parents@6.1.0, unist-util-visit@5.2.0, vfile-message@4.0.4
+[17] decode-named-character-reference@1.3.0, hast-util-to-jsx-runtime@2.3.7, lowlight@3.3.0, markdown-table@3.1.0, mdast-util-find-and-replace@3.0.5, mdast-util-from-markdown@2.1.0, mdast-util-gfm-autolink-literal@2.1.2, mdast-util-gfm-footnote@2.1.0, mdast-util-gfm-strikethrough@2.0.1, mdast-util-gfm-table@2.0.1, mdast-util-gfm-task-list-item@2.0.1, mdast-util-gfm@3.1.0, mdast-util-to-hast@13.2.2, mdast-util-to-markdown@2.2.6, micromark-core-commonmark@2.0.4, micromark-extension-gfm-table@2.1.2, micromark-factory-destination@2.0.1, micromark-factory-label@2.0.1, micromark-factory-space@2.1.0, micromark-factory-title@2.0.1, micromark-factory-whitespace@2.0.1, micromark-util-character@2.1.1, micromark-util-chunked@2.0.1, micromark-util-classify-character@2.0.1, micromark-util-combine-extensions@2.0.1, micromark-util-decode-numeric-character-reference@2.0.2, micromark-util-decode-string@2.0.1, micromark-util-edit-map@1.0.0, micromark-util-html-tag-name@2.0.1, micromark-util-normalize-identifier@2.0.1, micromark-util-resolve-all@2.0.1, micromark-util-sanitize-uri@2.0.1, micromark-util-subtokenize@2.1.0, micromark@4.0.3, remark-gfm@4.0.1, remark-rehype@11.1.2, unist-util-visit-parents@6.1.0, unist-util-visit@5.2.0, vfile-message@4.0.4
 
 (The MIT License)
 
@@ -1201,7 +1221,20 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[18] estree-util-is-identifier-name@3.0.0
+[18] escape-string-regexp@5.0.0, is-plain-obj@4.1.0
+
+MIT License
+
+Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------
+[19] estree-util-is-identifier-name@3.0.0, micromark-extension-gfm-autolink-literal@2.1.0, micromark-extension-gfm-strikethrough@2.1.0, micromark-extension-gfm-task-list-item@2.1.0, micromark-extension-gfm@3.0.0
 
 (The MIT License)
 
@@ -1227,7 +1260,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[19] extend@3.0.2
+[20] extend@3.0.2
 
 The MIT License (MIT)
 
@@ -1253,7 +1286,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[20] highlight.js@11.11.1
+[21] highlight.js@11.11.1
 
 BSD 3-Clause License
 
@@ -1286,7 +1319,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------
-[21] html-url-attributes@3.0.1
+[22] html-url-attributes@3.0.1
 
 (The MIT License)
 
@@ -1311,7 +1344,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[22] htmlparser2@10.0.0
+[23] htmlparser2@10.0.0
 
 Copyright 2010, 2011, Chris Winberry <chris@winberry.net>. All rights reserved.
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -1333,7 +1366,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[23] ignore@7.0.5
+[24] ignore@7.0.5
 
 Copyright (c) 2013 Kael Zhang <i@kael.me>, contributors
 http://kael.me/
@@ -1358,7 +1391,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[24] inline-style-parser@0.2.10
+[25] inline-style-parser@0.2.10
 
 (The MIT License)
 
@@ -1371,20 +1404,33 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[25] is-plain-obj@4.1.0
+[26] longest-streak@3.1.0, trim-lines@3.0.1
 
-MIT License
+(The MIT License)
 
-Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
+Copyright (c) 2015 Titus Wormer <mailto:tituswormer@gmail.com>
 
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
 
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[26] lucide-react@1.96.0
+[27] lucide-react@1.96.0
 
 ISC License
 
@@ -1431,7 +1477,60 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[27] pdfjs-dist@6.4.299
+[28] mdast-util-phrasing@4.1.0
+
+(The MIT License)
+
+Copyright (c) 2017 Titus Wormer <tituswormer@gmail.com>
+Copyright (c) 2017 Victor Felder <victor@draft.li>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------
+[29] micromark-extension-gfm-footnote@2.1.0
+
+(The MIT License)
+
+Copyright (c) 2021 Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------
+[30] pdfjs-dist@6.4.299
 
 
                                  Apache License
@@ -1612,7 +1711,7 @@ SOFTWARE.
    END OF TERMS AND CONDITIONS
 
 --------------------------------------------------------------------------
-[28] property-information@7.2.0
+[31] property-information@7.2.0
 
 (The MIT License)
 
@@ -1638,7 +1737,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[29] react-dom@19.3.1, react@19.3.1, scheduler@0.28.0, use-sync-external-store@1.7.0
+[32] react-dom@19.3.1, react@19.3.1, scheduler@0.28.0, use-sync-external-store@1.7.0
 
 MIT License
 
@@ -1663,7 +1762,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[30] react-markdown@10.1.0
+[33] react-markdown@10.1.0
 
 The MIT License (MIT)
 
@@ -1688,7 +1787,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[31] remark-parse@11.0.0
+[34] remark-parse@11.0.0
 
 (The MIT License)
 
@@ -1713,7 +1812,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[32] saxes@6.0.0
+[35] saxes@6.0.0
 
 The ISC License
 
@@ -1781,7 +1880,7 @@ MIT License, as follows:
     WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[33] shadcn/ui
+[36] shadcn/ui
 
 MIT License
 
@@ -1806,7 +1905,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[34] sharp@0.34.5
+[37] sharp@0.34.5
 
 Apache License
 Version 2.0, January 2004
@@ -2001,7 +2100,7 @@ third-party archives.
    limitations under the License.
 
 --------------------------------------------------------------------------
-[35] style-to-object@2.0.3
+[38] style-to-object@2.0.3
 
 The MIT License (MIT)
 
@@ -2027,7 +2126,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[36] tailwindcss@4.3.5
+[39] tailwindcss@4.3.5
 
 MIT License
 
@@ -2052,7 +2151,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[37] toml-eslint-parser@1.0.3
+[40] toml-eslint-parser@1.0.3
 
 MIT License
 
@@ -2077,33 +2176,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[38] trim-lines@3.0.1
-
-(The MIT License)
-
-Copyright (c) 2015 Titus Wormer <mailto:tituswormer@gmail.com>
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of this software and associated documentation files (the
-'Software'), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be
-included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
---------------------------------------------------------------------------
-[39] trough@2.2.0
+[41] trough@2.2.0
 
 (The MIT License)
 
@@ -2128,7 +2201,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[40] undici@8.12.4
+[42] undici@8.12.4
 
 MIT License
 
@@ -2153,7 +2226,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[41] unified@11.0.5, vfile@6.0.3
+[43] unified@11.0.5, vfile@6.0.3
 
 (The MIT License)
 
@@ -2178,7 +2251,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[42] unist-util-is@6.0.1
+[44] unist-util-is@6.0.1
 
 (The MIT license)
 
@@ -2204,7 +2277,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------
-[43] yaml@2.9.1
+[45] yaml@2.9.1
 
 Copyright Eemeli Aro <eemeli@gmail.com>
 
@@ -2221,7 +2294,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 --------------------------------------------------------------------------
-[44] yauzl@3.4.0
+[46] yauzl@3.4.0
 
 The MIT License (MIT)
 
@@ -2246,7 +2319,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[45] yi-ui
+[47] yi-ui
 
 MIT License
 
@@ -2271,7 +2344,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-[46] zod@4.6.7
+[48] zod@4.6.7
 
 MIT License
 
