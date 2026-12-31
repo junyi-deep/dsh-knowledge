@@ -4,12 +4,14 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
+  lstatSync,
+  type BigIntStats,
+  rmdirSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { extract, formatOf, readStable } from '../sync/files.ts'
 import { isImage, type MediaQuality } from '../sync/media.ts'
 import { systemOpen } from '../sync/details.ts'
@@ -23,6 +25,8 @@ import { parserFor, parserVersion, needsParser, plainFormat } from '../sync/form
 import { language } from '../sync/code.ts'
 const max = fileLimitBytes
 type Transfer = {
+  s: Store
+  identity?: string
   libraryId: string
   dir: string
   name: string
@@ -36,25 +40,49 @@ function discard(token: string) {
   if (!t) return
   uploads.delete(token)
   clearTimeout(t.timer)
-  rmSync(t.dir, { recursive: true, force: true })
+  clearStage(t.s, t.dir)
 }
 export function closeUploads() {
   for (const token of uploads.keys()) discard(token)
 }
-export function sweepUploads(s: Store) {
-  // Do not make a disconnected cache a prerequisite for opening the catalog.
+function checkedStage(s: Store, dir: string) {
+  const base = s.paths.require('cache')
+  check(
+    dir === join(base, basename(dir)) && /^kb-upload-[A-Za-z0-9]{6}$/.test(basename(dir)),
+    '接收目录已变化',
+  )
+  const owner = s.one('SELECT identity FROM kb_intake_stage WHERE path=?', dir)
+  const info = lstatSync(dir, { bigint: true })
+  check(owner && info.isDirectory() && owner.identity === identity(info), '接收目录已变化')
+}
+const identity = (info: BigIntStats) => [info.dev, info.ino, info.birthtimeNs].join(':')
+function clearStage(s: Store, dir: string) {
   try {
-    const base = s.paths.require('cache')
-    if (existsSync(base))
-      for (const name of readdirSync(base))
-        if (/^kb-upload-[A-Za-z0-9]{6}$/.test(name))
-          rmSync(join(base, name), { recursive: true, force: true })
-  } catch {}
+    checkedStage(s, dir)
+    rmSync(dir, { recursive: true })
+    s.run('DELETE FROM kb_intake_stage WHERE path=?', dir)
+  } catch {
+    // A replaced or offline cache must not be traversed during cleanup.
+  }
+}
+export function sweepUploads(s: Store) {
+  s.db.exec(`CREATE TABLE IF NOT EXISTS kb_intake_stage(path TEXT PRIMARY KEY,identity TEXT);
+    CREATE TABLE IF NOT EXISTS kb_intake_pending(l TEXT,name TEXT,size INTEGER,added INTEGER, PRIMARY KEY(l,name,size));
+    CREATE TRIGGER IF NOT EXISTS intake_drop AFTER UPDATE OF deleted ON kb_libraries WHEN NEW.deleted=1
+      BEGIN DELETE FROM kb_intake_pending WHERE l=NEW.id; END;`)
+  for (const row of s.all('SELECT path FROM kb_intake_stage')) clearStage(s, row.path)
 }
 function temp(s: Store) {
   const base = s.paths.require('cache')
   mkdirSync(base, { recursive: true, mode: 0o700 })
-  return mkdtempSync(join(base, 'kb-upload-'))
+  const dir = mkdtempSync(join(base, 'kb-upload-'))
+  try {
+    s.run('INSERT INTO kb_intake_stage VALUES(?,?)', dir, identity(lstatSync(dir, { bigint: true })))
+    return dir
+  } catch (error) {
+    rmdirSync(dir)
+    throw error
+  }
 }
 function original(s: Store, l: string, hash: string, format: string) {
   check(/^[a-f0-9]{64}$/.test(hash) && /^[a-z0-9]{1,16}$/.test(format), '托管文件记录有误')
@@ -95,6 +123,7 @@ async function collect(
     title: t.name,
     revision: uid(),
     parserVersion: parserVersion(format),
+    requestOCR: ocr,
     path,
     text: '',
     status: 'available',
@@ -103,6 +132,7 @@ async function collect(
   if (!previous && prior?.status === 'deleted') fail('同一托管原件已移除，请先在回收站恢复')
   if (update && prior && prior.id !== id) fail('这份原件已在库中，可直接指定为新版')
   if (!previous && prior && existsSync(path) && hashData(path) === hash) {
+    if (prior.parserVersion === 'pending') return { ...prior, duplicate: true }
     // Older Windows builds stored the original, but a duplicate upload used to
     // return the same extraction error indefinitely. Reuse its identity and tags.
     if (
@@ -111,7 +141,7 @@ async function collect(
         ((parserFor(format)?.kind === 'word' && prior.error?.startsWith('本机没有可用的 Word 提取器')) ||
           (plainFormat(format) && prior.error?.startsWith('正文超过 400 万字符')) ||
           (format === 'pdf' && prior.error?.startsWith('没有可提取的文字')) ||
-          (isImage(format) && ocr)))
+          (isImage(format) && ocr && !s.one('SELECT 1 FROM kb_media_jobs WHERE l=? AND doc=?', l, prior.id))))
     ) {
       const row = s.row(l, prior.id)
       return collect(
@@ -130,12 +160,41 @@ async function collect(
     }
     return { ...prior, duplicate: true }
   }
+  function storeOriginal() {
+    const target = original(s, l, hash, format)
+    if (!existsSync(target)) {
+      mkdirSync(join(target, '..'), { recursive: true, mode: 0o700 })
+      const tmp = target + '.' + uid()
+      try {
+        writeFileSync(tmp, bytes, { flag: 'wx', mode: 0o600, flush: true })
+        renameSync(tmp, target)
+      } finally {
+        rmSync(tmp, { force: true })
+      }
+    } else check(hashData(target) === hash, '已有托管副本内容改变，请检查存储')
+  }
+  if (!previous && !update && !prior) {
+    // Commit the verified original and a durable parser intent together.
+    // On restart refreshParsers sees a marker that cannot match a parser.
+    s.lib(l)
+    storeOriginal()
+    previous = s.tx(() => {
+      s.run('INSERT INTO kb_imports VALUES(?,?,?,?,?)', l, id, hash, format, bytes.length)
+      catalog.ingest({
+        ...item,
+        revision: uid(),
+        parserVersion: 'pending',
+        status: 'error',
+        error: '原件已接收，正在提取正文',
+      })
+      s.run('DELETE FROM kb_intake_pending WHERE l=? AND name=? AND size=?', l, t.name, bytes.length)
+      return { ...s.row(l, id), format, hash }
+    })
+  }
   try {
     Object.assign(
       item,
-      await extract({ key: t.name, title: t.name, location: t.name, hash, format }, bytes, t.dir, signal, {
-        ocr,
-      }),
+      await extract({ key: t.name, title: t.name, location: t.name, hash, format }, bytes, t.dir, signal),
     )
   } catch (e) {
     signal.throwIfAborted()
@@ -152,17 +211,7 @@ async function collect(
   s.lib(l)
   if (update) check(s.row(l, id).version === update.version, '资料已更新，请重新核对')
   if (previous) check(s.row(l, id).version === previous.version, '资料已更改，请刷新后重试')
-  const target = original(s, l, hash, format)
-  if (!existsSync(target)) {
-    mkdirSync(join(target, '..'), { recursive: true, mode: 0o700 })
-    const tmp = target + '.' + uid()
-    try {
-      writeFileSync(tmp, bytes, { flag: 'wx', mode: 0o600, flush: true })
-      renameSync(tmp, target)
-    } finally {
-      rmSync(tmp, { force: true })
-    }
-  } else check(hashData(target) === hash, '已有托管副本内容改变，请检查存储')
+  storeOriginal()
   return s.tx(() => {
     const old = duplicate(s, l, hash, format)
     if (!previous && old) return { ...old, duplicate: true }
@@ -223,8 +272,40 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
     try {
       return await collect(catalog, l, { name: row.title, dir }, path, signal, { ...row, ...meta }, ocr)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      clearStage(s, dir)
     }
+  }
+  if (op === 'import.pending')
+    return { items: s.all('SELECT name,size FROM kb_intake_pending WHERE l=? ORDER BY added LIMIT 100', l) }
+  if (op === 'import.dismiss') {
+    s.run('DELETE FROM kb_intake_pending WHERE l=? AND name=? AND size=?', l, required(i.name, 256), i.size)
+    return { ok: true }
+  }
+  if (op === 'import.batch') {
+    check(Array.isArray(i.files) && i.files.length <= 500, '单次最多记录 500 份文件')
+    return s.tx(() => {
+      for (const entry of i.files) {
+        if (
+          typeof entry?.name !== 'string' ||
+          !entry.name.trim() ||
+          entry.name.length > 256 ||
+          !Number.isSafeInteger(entry.size) ||
+          entry.size < 1 ||
+          entry.size > max ||
+          !parserFor(formatOf(entry.name)) ||
+          language(entry.name)
+        )
+          continue
+        s.run(
+          'INSERT OR IGNORE INTO kb_intake_pending VALUES(?,?,?,?)',
+          l,
+          entry.name.trim(),
+          entry.size,
+          Date.now(),
+        )
+      }
+      return { ok: true }
+    })
   }
   if (op === 'import.begin') {
     const name = required(i.name, 256)
@@ -236,6 +317,7 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
     check(uploads.size < 8, '导入任务过多，请稍后再试')
     const token = uid()
     uploads.set(token, {
+      s,
       libraryId: l,
       dir: temp(s),
       name,
@@ -252,7 +334,15 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
     discard(token)
     return { ok: true }
   }
+  checkedStage(s, t.dir)
   const path = join(t.dir, 'file')
+  if (t.offset) {
+    const info = lstatSync(path, { bigint: true })
+    check(
+      info.isFile() && info.nlink === 1n && identity(info) === t.identity && Number(info.size) === t.offset,
+      '文件接收已中断，请重新选择',
+    )
+  }
   if (op === 'import.chunk') {
     check(
       i.offset === t.offset && typeof i.data === 'string' && i.data.length <= 262144,
@@ -261,6 +351,7 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
     const bytes = Buffer.from(i.data, 'base64')
     check(bytes.length && t.offset + bytes.length <= t.size, '上传文件大小有误')
     appendFileSync(path, bytes, { mode: 0o600, flag: t.offset ? 'a' : 'wx' })
+    if (!t.offset) t.identity = identity(lstatSync(path, { bigint: true }))
     t.offset += bytes.length
     t.timer.refresh()
     return { offset: t.offset }
@@ -273,9 +364,11 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
     if (ocr) check(i.confirmed === true && isImage(formatOf(t.name)), '请确认在本机对图片识别文字')
     const row = i.update ? editable(s, l, i.update) : undefined
     if (row) check(s.one('SELECT 1 FROM kb_imports WHERE libraryId=? AND id=?', l, row.id), '请选择托管原件')
-    return await collect(catalog, l, t, path, signal, undefined, ocr, row)
+    const result = await collect(catalog, l, t, path, signal, undefined, ocr, row)
+    if (!row) s.run('DELETE FROM kb_intake_pending WHERE l=? AND name=? AND size=?', l, t.name, t.size)
+    return result
   } finally {
-    rmSync(t.dir, { recursive: true, force: true })
+    clearStage(t.s, t.dir)
   }
 }
 

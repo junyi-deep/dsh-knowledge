@@ -4,9 +4,11 @@ import { systemPaths, environment } from '../shared/tool-paths.ts'
 
 export class SyncFailure extends Error {
   retry: boolean
-  constructor(message: string, retry = false) {
+  readonly retryAfter: number
+  constructor(message: string, retry = false, retryAfter = 0) {
     super(message)
     this.retry = retry
+    this.retryAfter = retryAfter
   }
 }
 export const ensure = (ok: unknown, message: string) => {
@@ -103,9 +105,16 @@ export function execute(command: string, args: string[], options: Options) {
       if (code !== 0) {
         if (/Authentication failed|could not read Username|Permission denied|\b40[13]\b/i.test(error))
           return reject(new SyncFailure(label + '认证失败，请检查凭据与访问权限'))
+        if (options.git && /\b429\b|too many requests|rate limit/i.test(error)) {
+          const wait = Number(error.match(/Retry-After:\s*(\d+)/i)?.[1] || 60)
+          return reject(new SyncFailure(label + '限流，请稍后重试', true, wait * 1000))
+        }
         const retry =
           !!options.git &&
-          /Could not resolve host|timed out|connection (?:reset|refused)|\b50[234]\b/i.test(error)
+          /Could not resolve host|timed out|connection (?:reset|refused)|network is unreachable|failed to connect|\b50[234]\b/i.test(
+            error,
+          )
+        if (retry) return reject(new SyncFailure(label + '网络不可用，请检查连接', true))
         return reject(new SyncFailure(label + '失败（退出码 ' + code + '）', retry))
       }
       resolve(Buffer.concat(chunks))

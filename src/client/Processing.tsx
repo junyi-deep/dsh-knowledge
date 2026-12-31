@@ -24,7 +24,14 @@ const labels: Row = {
   repair: '可修复',
   unknown: '待检查',
 }
-const states: Row = { running: '处理中', queued: '排队中', paused: '已暂停', failed: '失败', done: '完成' }
+const states: Row = {
+  waiting: '自动等待',
+  running: '处理中',
+  queued: '排队中',
+  paused: '已暂停',
+  failed: '失败',
+  done: '完成',
+}
 const modes: Row = {
   repair: '修复正文',
   audit: '检查覆盖率',
@@ -110,6 +117,65 @@ const visionScopes: Record<string, string> = {
   figures: '图片、扫描页和 PDF 插图页',
 }
 
+function Limits({ data, call, scope, update }: { data: Row; call: Call; scope: Row; update: () => void }) {
+  const [total, limit] = useState(String(data.total))
+  const [library, cap] = useState(data.library === null ? '' : String(data.library))
+  const dirty = Number(total) !== data.total || (library ? Number(library) : null) !== data.library
+  return (
+    <div className="k-proc-form">
+      <strong>每日图片调用额度 · UTC</strong>
+      <span>
+        全部知识库 {data.totalUsed}/{data.total} 次 · 本库 {data.libraryUsed}/
+        {Math.min(data.total, data.library ?? data.total)} 次
+      </span>
+      <div className="k-proc-row">
+        <label>
+          全部知识库{' '}
+          <Input
+            aria-label="全部知识库每日图片调用上限"
+            type="number"
+            min={1}
+            max={10000}
+            value={total}
+            onChange={(e) => limit(e.target.value)}
+          />
+        </label>
+        <label>
+          本库{' '}
+          <Input
+            aria-label="本库每日图片调用上限"
+            type="number"
+            min={1}
+            max={Number(total)}
+            placeholder="沿用总额度"
+            value={library}
+            onChange={(e) => cap(e.target.value)}
+          />
+        </label>
+        {dirty && (
+          <Save
+            tip="保存每日图片额度"
+            run={async () => {
+              await call('media.limits', {
+                ...scope,
+                version: data.version,
+                total: Number(total),
+                library: library ? Number(library) : null,
+              })
+              update()
+            }}
+          >
+            保存额度
+          </Save>
+        )}
+      </div>
+      <span className="k-hint">
+        所有来源共享总额度。调高额度可能增加费用，已获授权的等待任务会继续。手动暂停不受影响。
+      </span>
+    </div>
+  )
+}
+
 function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Call; update: () => void }) {
   const [draft, change] = useState(data.config),
     [nonce, load] = useState(data.config.vision === 'off' ? 0 : 1)
@@ -136,6 +202,12 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
   const local = useData(call, 'source.ocrStatus', {})
   const lastLimit = useRef<number>(data.config.daily ?? 20)
   const onlyLimit = JSON.stringify({ ...data.config, daily: draft.daily }) === JSON.stringify(draft)
+  const additional =
+    draft.vision !== 'off' &&
+    (draft.vision !== data.config.vision ||
+      draft.provider !== data.config.provider ||
+      draft.model !== data.config.model ||
+      (draft.autoVision && !data.config.autoVision))
   const dirty = JSON.stringify(draft) !== JSON.stringify(data.config)
   return (
     <div className="k-proc-form">
@@ -177,7 +249,9 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
               : '包括独立图片和扫描页，也处理已有正文的 PDF 插图页。同批按页去重。可手动指定漏检的插图页。'}
             {draft.ocr &&
               draft.autoVision &&
-              '本机识别和模型解析会分别执行，识别成功的页面也可能发送给模型。'}
+              (draft.vision === 'missing'
+                ? '本机已识别文字的页面会跳过模型。'
+                : '插图模式下，本机识别成功的页面也可能发送给模型。')}
           </p>
           <div className="k-proc-row">
             <span>DSH 视觉模型</span>
@@ -220,11 +294,11 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
               amend({ daily: unlimited ? null : lastLimit.current })
             }}
           >
-            不限制每日图片调用次数
+            来源沿用本库和总额度
           </Toggle>
           <div className="k-proc-row">
             {draft.daily === null ? (
-              <span className="k-danger">插件不限制调用次数，自动解析可能持续产生费用。</span>
+              <span className="k-danger">来源不另设上限，仍受本库和总额度约束。</span>
             ) : (
               <label>
                 每天最多调用{' '}
@@ -245,7 +319,7 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
             模型接收单张图片或 PDF 整页预览，包含页面上的正文。DSH
             可能保留附件，提供方可能收费。转写和图像解读将单独标注，并按该资料已有的会话和索引设置使用。请对照原图核实。
           </p>
-          {dirty && configured && (
+          {dirty && configured && additional && (
             <Toggle checked={allow} set={confirm}>
               授权当前来源按上述范围使用 {draft.provider} / {draft.model}
             </Toggle>
@@ -258,13 +332,14 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
             (onlyLimit ? (
               <span className="k-hint">只修改额度会保留进度。已暂停的任务需点「继续」恢复。</span>
             ) : (
-              <span className="k-danger">修改识别或模型设置将取消尚未完成的识别与解析任务。</span>
+              <span className="k-danger">已完成页面会保留。超出新授权范围的处理将停止。</span>
             ))}
           <Save
             key={JSON.stringify([draft, allow])}
             tip="应用此来源的识别与图片设置"
             run={async () => {
-              if (draft.vision !== 'off' && (!configured || !allow)) throw Error('请先选择模型并确认图片授权')
+              if (draft.vision !== 'off' && (!configured || (additional && !allow)))
+                throw Error('请先选择模型并确认图片授权')
               if (
                 draft.daily !== null &&
                 (!Number.isInteger(draft.daily) || draft.daily < 1 || draft.daily > 10000)
@@ -318,7 +393,8 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
           changed.current = false
           refresh?.()
         }
-        if (value.active || (!docId && value.graph?.pending)) timer = window.setTimeout(poll, 1100)
+        if (value.active || value.autoWaiting || (!docId && value.graph?.pending))
+          timer = window.setTimeout(poll, 1100)
       } catch (e: any) {
         if (!c.signal.aborted) report(e.message)
       }
@@ -343,6 +419,13 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
   const manage = (type: string, r?: Row) => {
     const Icon = glyphs[type],
       verb = actionNames[type]
+    if (type === 'retry' && r?.message?.includes('模型请求结果不明'))
+      return (
+        <Btn tip={'核对「' + r.title + '」的模型请求'} onClick={() => ask({ review: r })}>
+          <RotateCcw />
+          核对账单
+        </Btn>
+      )
     return (
       <Save
         className=""
@@ -380,6 +463,7 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
             <span>图片待识别 {data.waiting}</span>
             <span>排队中 {data.queued}</span>
             <span>处理中 {data.running}</span>
+            <span>自动等待 {data.autoWaiting}</span>
             <span>已暂停 {data.paused}</span>
             {!!data.blank && <span>未检测到文字 {data.blank}</span>}
             <span className={data.failed ? 'k-danger' : ''}>失败 {data.failed}</span>
@@ -427,6 +511,13 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
               ' · ' +
               (data.config.daily === null ? '不限次数' : data.usage + '/' + data.config.daily + ' 次')}
         </summary>
+        <Limits
+          key={'budget' + data.limits.version}
+          data={data.limits}
+          scope={{ sourceId }}
+          call={call}
+          update={update}
+        />
         <Policy
           key={sourceId + ':' + data.version}
           call={call}
@@ -477,7 +568,28 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
           {page > 0 && data.config.vision !== 'off' && start('vision', single, page)}
         </div>
       )}
-      {confirm && (
+      {confirm?.review && (
+        <div className="k-proc-form">
+          <span>{confirm.review.title} · 上次模型请求结果不明，再次发送可能重复收费。请核对账单。</span>
+          <Save
+            tip="已核对，重新请求模型"
+            run={async () => {
+              await act('media.control', {
+                ...target(confirm.review),
+                action: 'retry',
+                reviewed: confirm.review.token,
+              })
+              ask(undefined)
+            }}
+          >
+            已核对，重新发送
+          </Save>
+          <Btn tip="暂不重新发送" onClick={() => ask(undefined)}>
+            取消
+          </Btn>
+        </div>
+      )}
+      {confirm && !confirm.review && (
         <div className="k-proc-form">
           <strong>
             {modes[confirm.mode]} ·{' '}
@@ -604,7 +716,7 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
               )}
             </div>
             <div className="k-proc-row">
-              {['running', 'queued'].includes(r.state) && manage('pause', r)}
+              {['running', 'queued', 'waiting'].includes(r.state) && manage('pause', r)}
               {r.state === 'paused' && manage('resume', r)}
               {r.state === 'failed' && manage('retry', r)}
               {r.state && r.state !== 'done' && manage('cancel', r)}

@@ -5,6 +5,7 @@ import { ensure, SyncFailure } from './process.ts'
 
 export type Row = Record<string, any>
 const schema = `
+CREATE TABLE IF NOT EXISTS sync_holds(sourceId TEXT PRIMARY KEY,runId TEXT);
 CREATE TABLE IF NOT EXISTS sync_version(version INTEGER NOT NULL);
 INSERT INTO sync_version(version) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sync_version);
 CREATE TABLE IF NOT EXISTS sync_devices(sourceId TEXT PRIMARY KEY,device TEXT);
@@ -37,6 +38,11 @@ CREATE TABLE IF NOT EXISTS sync_runs(
   readyAt INTEGER NOT NULL,lease INTEGER,attempt INTEGER DEFAULT 0,retries INTEGER DEFAULT 0,
   configRev INTEGER NOT NULL,message TEXT NOT NULL DEFAULT '',phase TEXT NOT NULL DEFAULT '',diff TEXT,decision TEXT,
   FOREIGN KEY(libraryId,sourceId) REFERENCES sync_sources(libraryId,id));
+CREATE TABLE IF NOT EXISTS sync_progress(
+ runId TEXT NOT NULL REFERENCES sync_runs(id) ON DELETE CASCADE,key TEXT NOT NULL,
+ fingerprint TEXT NOT NULL,body BLOB NOT NULL,checksum TEXT NOT NULL,PRIMARY KEY(runId,key)) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS sync_progress_end AFTER UPDATE OF status ON sync_runs
+ WHEN NEW.status NOT IN ('running','queued') BEGIN DELETE FROM sync_progress WHERE runId=OLD.id; END;
 CREATE TABLE IF NOT EXISTS sync_run_files(
  runId TEXT NOT NULL REFERENCES sync_runs(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,kind TEXT NOT NULL,
  original TEXT,filename TEXT NOT NULL,reason TEXT,docId TEXT,PRIMARY KEY(runId,ordinal)) WITHOUT ROWID;
@@ -61,7 +67,7 @@ CREATE TABLE IF NOT EXISTS sync_requests(
 const policies = {
   source: {
     from: 'sync_sources s LEFT JOIN sync_runs r ON r.id=s.latestId',
-    select: `s.id,s.libraryId,s.revision,s.name,s.kind,s.enabled,s.updated,r.status,r.message,r.ended,r.id AS runId,
+    select: `(SELECT h.runId FROM sync_holds h JOIN sync_runs u ON u.id=h.runId WHERE h.sourceId=s.id AND u.status<>'running') held,s.id,s.libraryId,s.revision,s.name,s.kind,s.enabled,s.updated,r.status,r.message,r.ended,r.id AS runId,
     (SELECT count(*) FROM sync_schedules WHERE sourceId=s.id AND enabled=1) AS plans`,
     order: ["CASE WHEN r.status='failed' THEN 0 WHEN r.status='running' THEN 1 ELSE 2 END", 's.name', 's.id'],
   },
@@ -105,6 +111,8 @@ export class SyncStore {
       }
       if (!this.one("SELECT 1 FROM pragma_table_info('sync_docs') WHERE name='parserVersion'"))
         this.db.exec("ALTER TABLE sync_docs ADD COLUMN parserVersion TEXT NOT NULL DEFAULT ''")
+      if (!this.one("SELECT 1 FROM pragma_table_info('sync_docs') WHERE name='failed'"))
+        this.db.exec("ALTER TABLE sync_docs ADD COLUMN failed TEXT NOT NULL DEFAULT ''")
       ensure(this.one('SELECT version FROM sync_version')?.version === 1, '同步数据库版本不兼容')
     })
   }

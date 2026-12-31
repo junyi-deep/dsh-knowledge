@@ -53,7 +53,7 @@ await runSession(async function formats({ page, click, button, field, fixture })
     log: 'trace=cedarTrace\nAuthorization: Bearer privateValue123',
   }
   await choose(Object.entries(fixtures).map(([ext, body]) => upload('sample.' + ext, body)))
-  await page.getByText('已收录 8 份 · 可提问 8 份').waitFor()
+  await page.getByText('已添加 8 份 · 可提问 8 份').waitFor()
   await click('查看已添加的资料')
   await click('知识搜索 · ⌘ K / Ctrl K')
   const query = async (term) => {
@@ -88,7 +88,7 @@ await runSession(async function formats({ page, click, button, field, fixture })
     upload('新版.pptx', slides()),
     upload('旧版.ppt', legacySlides()),
   ])
-  await page.getByText('已收录 4 份 · 可提问 4 份').waitFor()
+  await page.getByText('已添加 4 份 · 可提问 4 份').waitFor()
   await click('查看已添加的资料')
   await click('知识搜索 · ⌘ K / Ctrl K')
   for (const [term, name, location] of [

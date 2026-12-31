@@ -25,6 +25,7 @@ export type Mapping = {
   parserVersion: string
   metadata: string
   error: string
+  failed?: string
   mediaState?: string
 }
 type RecordChange = {
@@ -57,6 +58,19 @@ export type Diff = {
 }
 const upstreamMetadata = (file: RecordData) =>
   JSON.stringify(file.upstreamExpired ? { expired: true, tags: file.tags || [] } : file.tags || [])
+// Recheck the effective extraction inputs, not the source label or clock.
+function fingerprintOf(file: RecordData) {
+  return digest(
+    JSON.stringify([
+      file.key,
+      file.hash,
+      file.identity,
+      parserVersion(file.format),
+      file.remote,
+      upstreamMetadata(file),
+    ]),
+  )
+}
 export function compare(
   source: Source,
   previous: Mapping[],
@@ -239,6 +253,17 @@ export function compare(
       }
     }
     const renamed = old && old.key !== key
+    if (
+      !renamed &&
+      !decision?.retryErrors &&
+      old?.status === 'available' &&
+      old.failed &&
+      old.failed === fingerprintOf(file)
+    ) {
+      unchanged++
+      unchangedErrors++
+      continue
+    }
     const changed =
       !old ||
       old.hash !== file.hash ||
@@ -250,6 +275,7 @@ export function compare(
         (old.remote !== file.remote || old.metadata !== upstreamMetadata(file)))
     if (
       !changed &&
+      !old?.failed &&
       !renamed &&
       (old?.status === 'available' || old?.status === 'error') &&
       old.title === file.title &&
@@ -377,6 +403,7 @@ export async function prepare(
   details: Detail[] = diff.examples,
   prepareVersion?: Environment['prepareVersion'],
   publishedOriginal?: Environment['publishedOriginal'],
+  progress?: import('./progress.ts').Progress,
 ) {
   const out: Array<{ mapping: Mapping; item: Item; body?: string; inline?: string; checksum?: string }> = []
   let remaining = 4 * 1024 * 1024
@@ -454,9 +481,10 @@ export async function prepare(
         item.path = mapping.path = dest
       }
       item.originalBytes = bytes.length
+      const saved = progress?.get(file)
       let result
       try {
-        result = await extract(file, bytes, stage, signal)
+        result = saved ?? (await extract(file, bytes, stage, signal))
       } catch (error) {
         signal.throwIfAborted()
         item.status = mapping.status = 'error'
@@ -473,6 +501,7 @@ export async function prepare(
       }
       if (result) {
         const serialized = JSON.stringify(result)
+        if (!saved) progress?.save(file, serialized)
         // Keep a bounded amount of short JSON in memory. Large or excess
         // entries spill to disk and are read one at a time at commit.
         if (serialized.length * 2 <= remaining) {
@@ -487,6 +516,8 @@ export async function prepare(
       if (prepareVersion && !(item.status === 'error' && old?.status === 'available'))
         item.preparedVersion = await prepareVersion({ ...item, text: result?.text || '' }, signal)
     }
+    if (status === 'available' && newRevision) progress?.advance()
+    mapping.failed = item.status === 'error' ? fingerprintOf(file) : ''
     mapping.error = item.error || ''
     if (details[i]) details[i].docId = id
     out[i] = { mapping, item, body, inline, checksum }

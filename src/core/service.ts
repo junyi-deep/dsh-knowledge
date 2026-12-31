@@ -191,13 +191,18 @@ async function openKnowledge(env: Environment) {
           kind === 'vision' ? await env.askVision?.(value, signal) : await env.askModel?.(value, signal)
         if (!text) throw Error()
         if (!stopped) worker.postMessage({ kind: 'answer', id, value: text })
-      } catch {
+      } catch (e) {
+        const unavailable =
+          kind === 'vision' && e instanceof Error && 'code' in e && e.code === 'VISION_UNAVAILABLE'
         if (!stopped)
           worker.postMessage({
             kind: 'answer',
             id,
-            error:
-              kind === 'vision' ? '图片解析失败，请检查所选模型的图片输入能力、凭据和网络' : '模型重排失败',
+            error: unavailable
+              ? 'VISION_UNAVAILABLE'
+              : kind === 'vision'
+                ? '图片解析失败，请检查所选模型的图片输入能力、凭据和网络'
+                : '模型重排失败',
           })
       } finally {
         modelCalls.delete(id)
