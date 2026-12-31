@@ -9,9 +9,7 @@ import {
   lstatSync,
   type BigIntStats,
   rmdirSync,
-  renameSync,
   rmSync,
-  writeFileSync,
 } from 'node:fs'
 import { basename, join } from 'node:path'
 import { extract, formatOf, readStable } from '../sync/files.ts'
@@ -97,7 +95,7 @@ function duplicate(s: Store, l: string, hash: string, format: string) {
     `SELECT p.id,p.title,p.status,p.error,json_extract(e.meta,'$.parserVersion') parserVersion, json_extract(e.meta,'$.level')='partial' partial,1 AS duplicate
     FROM kb_imports f JOIN kb_items p ON f.libraryId=p.libraryId AND f.id=p.id
     LEFT JOIN kb_extract e ON e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision
-    WHERE f.libraryId=? AND f.hash=? AND f.format=?`,
+    WHERE f.libraryId=? AND f.hash=? AND f.format=? ORDER BY (p.status='deleted'),p.updated DESC,p.id LIMIT 1`,
     l,
     hash,
     format,
@@ -166,17 +164,8 @@ async function collect(
     return { ...prior, duplicate: true }
   }
   function storeOriginal() {
-    const target = original(s, l, hash, format)
-    if (!existsSync(target)) {
-      mkdirSync(join(target, '..'), { recursive: true, mode: 0o700 })
-      const tmp = target + '.' + uid()
-      try {
-        writeFileSync(tmp, bytes, { flag: 'wx', mode: 0o600, flush: true })
-        renameSync(tmp, target)
-      } finally {
-        rmSync(tmp, { force: true })
-      }
-    } else check(hashData(target) === hash, '已有托管副本内容改变，请检查存储')
+    s.publishFile(join('libraries', l, 'raw', 'originals', hash + '.' + format), bytes, hash)
+    s.write(l, id, item.revision, 'doc', item.text)
   }
   if (!previous && !update && !prior) {
     // Commit the verified original and a durable parser intent together.

@@ -43,8 +43,8 @@ export function safeFile(dir: string, file: string) {
   return path
 }
 const importsSchema =
-  'CREATE TABLE IF NOT EXISTS kb_imports(libraryId TEXT,id TEXT,hash TEXT,format TEXT,size INTEGER,PRIMARY KEY(libraryId,id),UNIQUE(libraryId,hash,format));'
-export const schemaVersion = 8
+  'CREATE TABLE IF NOT EXISTS kb_imports(libraryId TEXT,id TEXT,hash TEXT,format TEXT,size INTEGER,PRIMARY KEY(libraryId,id));'
+export const schemaVersion = 9
 const schema = `
 CREATE TABLE IF NOT EXISTS kb_libraries(
  id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,version INTEGER NOT NULL DEFAULT 1,seq INTEGER DEFAULT 1,created INTEGER NOT NULL,deleted INTEGER DEFAULT 0,
@@ -118,11 +118,11 @@ export class Store {
       if (old > schemaVersion) fail('数据库版本更高，请更新插件。', 'SCHEMA')
       this.tx(() => {
         this.db.exec(schema)
-        // Original paths already use both digest and extension. Keep every
-        // legacy item and its ID while aligning the unique key with the path.
+        // A rollback and an independent document can reference the same file.
+        // Only logical IDs are unique. Keep the physical lookup indexed.
         if (
           this.one(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_imports' AND replace(sql,' ','') LIKE '%UNIQUE(libraryId,hash)%'",
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_imports' AND replace(sql,' ','') LIKE '%UNIQUE(libraryId,hash%'",
           )
         ) {
           this.db.exec(`ALTER TABLE kb_imports RENAME TO kb_imports_legacy;
@@ -130,6 +130,7 @@ export class Store {
             INSERT INTO kb_imports SELECT libraryId,id,hash,format,size FROM kb_imports_legacy;
             DROP TABLE kb_imports_legacy;`)
         }
+        this.db.exec('CREATE INDEX IF NOT EXISTS kb_content ON kb_imports(libraryId,hash,format)')
         // Pre-v3 descriptors keep read-only access. Existing roles are unchanged.
         if (!this.one("SELECT 1 FROM pragma_table_info('kb_clients') WHERE name='access'"))
           this.db.exec(
@@ -314,17 +315,35 @@ export class Store {
       throw error
     }
   }
+  // Publish manual originals and extracted bodies synchronously. When called
+  // before the catalog transaction, both cleanup intents survive its rollback.
+  publishFile(file: string, data: Buffer | string, digest: string) {
+    const path = this.paths.file(file)
+    if (existsSync(path)) {
+      check(hashData(path) === digest, '已有文件内容改变，请检查存储')
+      return
+    }
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    const stage = file + '.' + uid()
+    const tmp = this.paths.file(stage)
+    writeFileSync(tmp, data, { mode: 0o600, flag: 'wx', flush: true })
+    try {
+      this.tx(() => {
+        track(this, stage)
+        track(this, file, '', stage)
+      })
+      renameSync(tmp, path)
+    } catch (error) {
+      unlinkSync(tmp)
+      throw error
+    }
+  }
   write(l: string, id: string, revision: string, kind: string, body: string) {
     const sub = join('libraries', l, kind === 'doc' ? 'excerpts' : 'wiki')
     mkdirSync(this.paths.file(sub), { recursive: true, mode: 0o700 })
     const digest = hash(body)
     const file = join(sub, digest + '.md')
-    const path = this.paths.file(file)
-    if (!existsSync(path)) {
-      const tmp = path + '.' + uid()
-      writeFileSync(tmp, body, { mode: 0o600, flag: 'wx', flush: true })
-      renameSync(tmp, path)
-    } else check(hashData(path) === digest, '正文文件已更改，请检查存储')
+    this.publishFile(file, body, digest)
     return file
   }
   version(l: string, id: string, revision: string): Row & { segments: Row[]; text: string } {

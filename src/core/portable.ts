@@ -324,7 +324,6 @@ export function validate(data: Manifest) {
     for (const d of lib.decisions) check(docs.has(d.doc), invalid)
     const chain = new Map<string, string>()
     const keys: string[] = []
-    const imports: string[] = []
     for (const p of lib.documents) {
       const src = configs.get(p.sourceId),
         file = p.content
@@ -346,7 +345,6 @@ export function validate(data: Manifest) {
         else check(file.kind === 'external', invalid)
       } else {
         check(!p.key && file.kind !== 'external', invalid)
-        if (file.kind === 'original') imports.push(file.hash + '.' + file.format)
       }
       check(!p.excluded || file.kind === 'external', invalid)
       if (file.kind === 'external') continue
@@ -354,7 +352,6 @@ export function validate(data: Manifest) {
       needed.set(file.hash, file.size)
     }
     unique(keys)
-    unique(imports)
     const visited = new Set<string>()
     for (const id of chain.keys()) {
       let current: string | undefined = id

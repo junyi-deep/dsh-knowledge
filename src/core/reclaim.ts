@@ -36,6 +36,7 @@ export function originalKey(s: Store, l: string, path: string) {
 export function retained(s: Store, file: string) {
   const [, l, kind] = file.split(/[\\/]/)
   if (kind === 'raw') {
+    if (basename(file).split('.').length !== 2) return false
     const [digest, format] = basename(file).split('.')
     return !!(
       s.one("SELECT 1 FROM kb_versions WHERE path<>'' AND path=? LIMIT 1", s.paths.file(file)) ||
@@ -55,7 +56,9 @@ function verify(s: Store, row: Row) {
   const [, l, kind, sub, name] = file.split(/[\\/]/)
   const raw = kind === 'raw' && sub === 'originals' && /^[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(name)
   const body = kind === 'excerpts' && /^[a-f0-9]{64}\.md$/.test(basename(path))
-  const temp = kind === 'excerpts' && /^[a-f0-9]{64}\.md\.[0-9a-f-]{36}$/.test(sub)
+  const temp =
+    (kind === 'excerpts' && /^[a-f0-9]{64}\.md\.[0-9a-f-]{36}$/.test(sub)) ||
+    (kind === 'raw' && sub === 'originals' && /^[a-f0-9]{64}\.[a-z0-9]{1,16}\.[0-9a-f-]{36}$/.test(name))
   check(raw || body || temp, '文件用途未知')
   if (!temp) {
     const digest = body && name ? hash(revision + '\n' + readFileSync(path, 'utf8')) : hashData(path)
