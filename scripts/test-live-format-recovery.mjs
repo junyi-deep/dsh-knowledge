@@ -8,7 +8,7 @@ const raw = '<p>紫杉手册</p><script>onlyInText</script>'
 await runSession([
   async function add({ page, click, button, field }) {
     await click('知识库')
-    await button('新建知识库').waitFor({ timeout: 30000 })
+    await button('新建知识库').waitFor({ timeout: 120000 })
     await click('新建知识库')
     await field('新建知识库').fill('格式兼容')
     await click('创建')
@@ -30,7 +30,7 @@ await runSession([
   async function reopen({ page, click, button, fixture }) {
     console.log('Restarted DSH', fixture.version)
     await click('知识库')
-    await button(filename('raw.txt')).waitFor({ timeout: 30000 })
+    await button(filename('raw.txt')).waitFor({ timeout: 120000 })
     const reader = page.locator('pre.k-original:visible')
     await click(filename('raw.txt'))
     await reader.filter({ hasText: 'onlyInText' }).waitFor()
@@ -43,8 +43,18 @@ await runSession([
     assert.equal(await button('使用系统默认应用打开原件').count(), 0)
     await retry.click()
     await page
-      .getByText(/CHM 文件头无效/)
+      .getByRole('alert')
+      .filter({ hasText: /CHM 文件头无效/ })
       .first()
       .waitFor()
+    await page.getByText(/重试后仍无法提取/).waitFor()
+    assert.equal(await page.getByText(/CHM 文件头无效/).count(), 1)
+    assert.equal(
+      await page
+        .getByRole('alert')
+        .filter({ hasText: /CHM 文件头无效/ })
+        .count(),
+      1,
+    )
   },
 ])

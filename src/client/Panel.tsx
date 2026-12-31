@@ -775,7 +775,9 @@ function Workspace(
                             <span className="k-truncate">
                               {r.error ? (
                                 <span className={waitingForImage(r) ? 'k-hint' : 'k-danger'}>
-                                  {mediaNotice(r)}
+                                  {dialog === 'upload' || target?.id === r.id
+                                    ? r.source || '手动添加'
+                                    : mediaNotice(r)}
                                 </span>
                               ) : r.code ? (
                                 [r.source, r.code.language, r.code.path].filter(Boolean).join(' · ')

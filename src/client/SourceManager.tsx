@@ -101,6 +101,17 @@ const datetime = (v: number, zone?: string) => {
     hour12: false,
   })
 }
+function sourceState(row: Row) {
+  if (row.reconnect != null) return '待连接'
+  if (!row.enabled) return '已停用'
+  if (awaitingReview(row)) return '待确认'
+  if (waiting(row)) return '自动等待'
+  if (active(row)) return row.readable ? '正在更新' : '处理中'
+  if (row.status === 'failed') return '需要处理'
+  if (row.readable) return row.readable === row.documents && !hasErrors(row) ? '可用' : '部分可用'
+  if (hasErrors(row)) return '需要处理'
+  return '已添加'
+}
 function frequency(rule: Row) {
   return rule.kind === 'cron'
     ? rule.cron
@@ -2183,23 +2194,18 @@ function Manager({
             <tbody>
               {result.items.map((r: Row) => {
                 const [kind, Icon] = types[r.kind as Kind]
-                const state = run
-                  ? outcome(r)
-                  : r.reconnect != null
-                    ? '待连接'
-                    : !r.enabled
-                      ? schedule
+                const state =
+                  tab === 'source'
+                    ? sourceState(r)
+                    : run
+                      ? outcome(r)
+                      : !r.enabled
                         ? '已暂停'
-                        : '已停用'
-                      : schedule && !r.sourceEnabled
-                        ? '来源停用'
-                        : active(r) || hasErrors(r) || awaitingReview(r)
-                          ? outcome(r)
-                          : schedule
-                            ? '已启用'
-                            : r.status === 'success'
-                              ? '可用'
-                              : '已添加'
+                        : !r.sourceEnabled
+                          ? '来源停用'
+                          : active(r) || hasErrors(r) || awaitingReview(r)
+                            ? outcome(r)
+                            : '已启用'
                 const retryable =
                   tab === 'source' && r.enabled && !r.reconnect && (waiting(r) || hasErrors(r))
                 const message = runMessage(r)
@@ -2257,7 +2263,7 @@ function Manager({
                           }}
                         >
                           <RotateCcw />
-                          {waiting(r) ? '自动等待' : r.status === 'success' ? '部分可用' : '需要处理'}
+                          {state}
                         </Btn>
                       ) : !run && state === '待确认' && r.runId ? (
                         <Btn
