@@ -888,6 +888,8 @@ function Workspace(
       {dialog === 'lifecycle' && (
         <LifecycleFilters
           call={call}
+          itemsOnPage={items}
+          refresh={refresh}
           rule={rule}
           close={close}
           apply={(r) => {

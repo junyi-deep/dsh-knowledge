@@ -897,7 +897,24 @@ export class Catalog {
     }
     const filtered = ranked.length - qualified.length
     const useModel = settings.rerank && !localOnly
-    const pool = blend(qualified, Math.min(settings.candidates, Math.max(n, useModel ? settings.window : 0)))
+    // Group only after resolving the user's current scope. Keep separate
+    // passages from one document, and keep source code path-sensitive.
+    const groups = new Map<string, Map<string, Row>>()
+    const unique = qualified
+      .sort((a, b) => b.score - a.score)
+      .filter((hit) => {
+        const digest = items.get(hit.id)?.digest
+        if (hit.code || !digest) return true
+        const group = groups.get(digest) ?? new Map<string, Row>()
+        groups.set(digest, group)
+        group.set(hit.id, { id: hit.id, name: hit.name, revision: hit.revision, source: hit.source })
+        return group.keys().next().value === hit.id
+      })
+    for (const hit of unique) {
+      const group = groups.get(items.get(hit.id)?.digest)
+      if (!hit.code && group && group.size > 1) hit.origins = [...group.values()]
+    }
+    const pool = blend(unique, Math.min(settings.candidates, Math.max(n, useModel ? settings.window : 0)))
     let selected = pool
     let reranked = false
     if (useModel && pool.length && this.ranker) {
@@ -920,7 +937,14 @@ export class Catalog {
       verifyScope?.()
       if (s.lib(l).seq !== seq) fail('资料已变化，请重新搜索')
     }
-    return { mode, warning, filtered, reranked, items: selected.slice(0, n) }
+    expireDue(this)
+    const visible = selected.slice(0, n).filter((hit) => {
+      const row = s.row(l, hit.id)
+      return row.status === 'available' && !row.review && row.revision === hit.revision
+    })
+    for (const id of new Set(visible.map((hit) => hit.id)))
+      s.run('UPDATE kb_lifecycle SET used=? WHERE libraryId=? AND id=?', Date.now(), l, id)
+    return { mode, warning, filtered, reranked, items: visible }
   }
   async lookup(l: string, query: string, n: number, signal: AbortSignal, docId?: string, localOnly = false) {
     const docs = await this.search(

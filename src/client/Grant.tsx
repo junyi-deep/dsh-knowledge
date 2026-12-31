@@ -1,3 +1,4 @@
+import { RecentCitations } from './Lifecycle'
 import { useId, useState } from 'react'
 import { Plus, X } from 'lucide-react'
 import { Btn, Modal } from '../ui'
@@ -395,6 +396,7 @@ function SessionChoices({
   }
   return (
     <>
+      <RecentCitations call={call} sessionId={sessionId} snapshot={snapshot} />
       <div className="k-grant-tabs" role="tablist" aria-label="选择范围">
         {(['library', 'source'] as const).map((k) => {
           const title = k === 'library' ? '知识库' : '知识源'

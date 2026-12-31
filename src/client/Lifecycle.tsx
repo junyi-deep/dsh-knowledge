@@ -112,16 +112,21 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
   )
 }
 export function LifecycleFilters({
+  itemsOnPage,
+  refresh,
   call,
   rule,
   apply,
   close,
 }: {
+  itemsOnPage: Row[]
+  refresh: () => void
   call: Shared['call']
   rule: Row
   apply: (r: Row) => void
   close: () => void
 }) {
+  const [batch, managePage] = useState(false)
   const [r, set] = useState(rule)
   const [source, choose] = useState(false)
   const patch = (key: string, value: unknown) => set({ ...r, [key]: value || undefined })
@@ -218,6 +223,11 @@ export function LifecycleFilters({
         ))}
       </div>
       <footer className="k-inline">
+        {!!itemsOnPage.length && (
+          <Btn tip="批量管理当前页" onClick={() => managePage(true)}>
+            批量管理
+          </Btn>
+        )}
         <Btn tip="管理排除项" onClick={() => show(true)}>
           已排除
         </Btn>
@@ -228,6 +238,17 @@ export function LifecycleFilters({
           应用
         </Btn>
       </footer>
+      {batch && (
+        <Batch
+          items={itemsOnPage}
+          call={call}
+          close={() => managePage(false)}
+          done={() => {
+            close()
+            refresh()
+          }}
+        />
+      )}
       {excluded && (
         <Modal
           title="已排除"
@@ -362,5 +383,154 @@ export function Trash({
         </Modal>
       )}
     </Modal>
+  )
+}
+
+function Batch({
+  items,
+  call,
+  close,
+  done,
+}: {
+  items: Row[]
+  call: Shared['call']
+  close: () => void
+  done: () => void
+}) {
+  const [ids, set] = useState<string[]>([])
+  const rows = items.filter((r) => ids.includes(r.id))
+  const change = async (options: Row) => {
+    await call('item.batch', { rows: rows.map(({ id, version }) => ({ id, version })), ...options })
+    done()
+  }
+  const managed = rows.filter((r) => r.ownership === 'managed').length
+  return (
+    <Modal title="批量管理资料" close={close}>
+      <Btn tip="全选本页" onClick={() => set(ids.length === items.length ? [] : items.map((r) => r.id))}>
+        {ids.length === items.length ? '清空选择' : '全选本页'}
+      </Btn>
+      <div className="k-choices scroll">
+        {items.map((p) => (
+          <label key={p.id} className="k-inline">
+            <input
+              type="checkbox"
+              checked={ids.includes(p.id)}
+              onChange={(e) => set(e.target.checked ? [...ids, p.id] : ids.filter((id) => id !== p.id))}
+            />
+            <span className="k-truncate">
+              {p.title} · {p.source || '手动添加'}
+            </span>
+          </label>
+        ))}
+      </div>
+      <span className="k-hint">
+        移出时，{managed} 份托管资料进入回收站，{rows.length - managed} 份同步资料排除收录。外部原件保留。
+      </span>
+      <div className="k-inline">
+        <Save disabled={!ids.length} tip="归档所选资料" className="" run={() => change({ archived: true })}>
+          归档
+        </Save>
+        <Save
+          disabled={!ids.length}
+          tip="取消所选资料归档"
+          className=""
+          run={() => change({ archived: false })}
+        >
+          取消归档
+        </Save>
+        <Save
+          disabled={!ids.length}
+          tip="标记所选资料过期"
+          className=""
+          run={() => change({ expires: Date.now() })}
+        >
+          标记过期
+        </Save>
+        <Save
+          disabled={!ids.length}
+          tip="按归属移出所选资料"
+          className="k-danger"
+          run={() => change({ remove: true })}
+        >
+          移出
+        </Save>
+      </div>
+    </Modal>
+  )
+}
+
+export function RecentCitations({
+  call,
+  snapshot,
+  sessionId,
+}: {
+  call: Shared['call']
+  snapshot: Row
+  sessionId: string
+}) {
+  const [list, show] = useState(false),
+    [hit, select] = useState<Row>(),
+    [message, notify] = useState('')
+  const hits: Row[] = snapshot.hits?.length ? snapshot.hits : snapshot.localHits || []
+  const context = { libraryId: hit?.libraryId, sessionId, ticket: hit?.ticket, docId: hit?.id }
+  const { value, error } = useData(call, hit ? 'grant.citation' : '', context)
+  const scoped: Shared['call'] = async (op, input, signal) => {
+    const result = await call(
+      op === 'item.manage' ? 'citation.manage' : 'citation.choices',
+      { ...input, ...context },
+      signal,
+    )
+    if (op === 'item.manage') notify(input?.archived ? '已归档，已退出默认问答' : '资料已更新')
+    return result
+  }
+  if (!hits.length) return null
+  return (
+    <>
+      <Btn tip="查看本轮引用" onClick={() => show(true)}>
+        本轮引用（{hits.length}）
+      </Btn>
+      {list && (
+        <Modal title="本轮引用" close={() => show(false)}>
+          <div className="scroll k-choices">
+            {hits.map((r) => (
+              <Btn
+                key={r.ticket}
+                className="nav"
+                tip={'核对引用「' + r.title + '」'}
+                onClick={() => {
+                  select(r)
+                  notify('')
+                }}
+              >
+                <span className="k-truncate">
+                  {r.title} · {r.locator}
+                </span>
+              </Btn>
+            ))}
+          </div>
+          {hit && (
+            <Modal title={hit.title} close={() => select(undefined)}>
+              {message || error ? (
+                <p role="status">{message || error}</p>
+              ) : value ? (
+                <>
+                  <p className="k-hint">
+                    {[value.source, value.path, value.locator].filter(Boolean).join(' · ')}
+                  </p>
+                  <p className="scroll" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                    {value.before}
+                    <mark>{value.quote}</mark>
+                    {value.after}
+                  </p>
+                  <Lifecycle data={value} call={scoped} close={() => {}} notify={notify} refresh={() => {}} />
+                </>
+              ) : (
+                '正在复核引用…'
+              )}
+            </Modal>
+          )}
+        </Modal>
+      )}
+    </>
   )
 }

@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { Highlight, CodeSnippet } from './Syntax'
-import { Btn } from '../ui'
+import { Btn, Menu } from '../ui'
 import { levels, type Level } from '../shared/retrieval'
 import { Ask } from './Reader'
 import { useData, type Shared, type Row } from './common'
@@ -255,6 +255,19 @@ export function Lookup({
                     </span>
                     <ChevronRight />
                   </Btn>
+                  {p.origins?.length > 1 && (
+                    <div className="k-hit-tools">
+                      <Menu
+                        tip="查看可访问的全部出处"
+                        items={p.origins.map((r: Row, j: number) => ({
+                          label: j + 1 + ' · ' + (r.source || '手动添加') + ' · ' + r.name,
+                          action: () => open({ ...r, quote: p.quote, query }),
+                        }))}
+                      >
+                        {p.origins.length} 个出处
+                      </Menu>
+                    </div>
+                  )}
                   {p.code && (
                     <div className="k-hit-tools">
                       {p.excerpt.split('\n').length > 6 && (

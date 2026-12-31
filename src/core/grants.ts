@@ -1,3 +1,4 @@
+import { lifecycle } from './lifecycle.ts'
 import { z } from 'zod'
 import type { Catalog } from './catalog.ts'
 import { relevance, retrievalSettings } from './relevance.ts'
@@ -294,6 +295,10 @@ export function agentHit(s: Store, actor: Actor, g: Row, r: Row, kind: string) {
   const locator = publicLocator(r.locator)
   if (!quote) return
   const ticket = remember(s, actor, g, r, kind, quote)
+  const origins = r.origins?.flatMap((origin: Row) => {
+    const p = eligible(s, g, origin.id, origin.revision)
+    return p ? [{ name: p.title, ...publicOrigin(s, g.libraryId, p.id, p.revision, p.sourceId) }] : []
+  })
   return {
     libraryId: g.libraryId,
     kind,
@@ -301,6 +306,7 @@ export function agentHit(s: Store, actor: Actor, g: Row, r: Row, kind: string) {
     docId: item.id,
     ...(r.hops ? { hops: r.hops } : {}),
     pageId: ticket,
+    ...(origins?.length > 1 ? { origins } : {}),
     revision: item.revision,
     name: item.title,
     ...publicOrigin(s, g.libraryId, item.id, item.revision, item.sourceId),
@@ -665,7 +671,15 @@ export function grantCall(s: Store, op: string, i: Row): Row {
   if (op === 'grant.citation') {
     const g = actorGrants(s, actor).find((r) => r.libraryId === l)
     const hit = g && resolveTicket(s, actor, g, required(i.ticket))
-    if (!hit) fail('引用已变化或授权已失效，请重新检索')
+    if (!hit) {
+      const old = recent.get(s)?.get(i.ticket)
+      if (g && old && old.actor === key(actor) && old.libraryId === l && old.version === g.version) {
+        const now = s.one('SELECT revision,status FROM kb_items WHERE libraryId=? AND id=?', l, old.id)
+        if (!now || ['deleted', 'excluded'].includes(now.status)) fail('原文已移除')
+        if (now.revision !== old.revision) fail('版本已更新，无法核对原文')
+      }
+      fail('引用已变化或授权已失效，请重新检索')
+    }
     const v = s.version(l, hit.id, hit.revision)
     const text = (v.segments?.[hit.segment ?? -1]?.text || v.text) as string
     const start =
@@ -673,6 +687,10 @@ export function grantCall(s: Store, op: string, i: Row): Row {
     if (start < 0) fail('未找到对应原句，请重新检索')
     return {
       id: hit.id,
+      version: s.row(l, hit.id).version,
+      status: 'available',
+      lifecycle: lifecycle(s, l, hit.id),
+      ...publicOrigin(s, l, hit.id, hit.revision, hit.sourceId),
       revision: hit.revision,
       segment: hit.segment,
       title: hit.title,

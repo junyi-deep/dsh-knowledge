@@ -13,7 +13,7 @@ import { semanticSegments } from './code-search.ts'
 import { CodeGraphTool } from '../search/codegraph-tool.ts'
 import { Processing } from './processing.ts'
 import { KnowledgeMap } from './knowledge-map.ts'
-import { grantCall, initGrants, sessionPreflight } from './grants.ts'
+import { actorGrants, eligible, grantCall, initGrants, sessionPreflight } from './grants.ts'
 import { importCall, closeUploads, sweepUploads } from './imports.ts'
 import { unsupported } from './passages.ts'
 import { Storage } from './storage.ts'
@@ -356,7 +356,42 @@ async function ask(i: Row, parent: string, signal: AbortSignal) {
 }
 function change(op: string, i: Row) {
   const l = i.libraryId
+  if (op === 'citation.choices' || op === 'citation.manage') {
+    const ref = grantCall(s, 'grant.citation', i)
+    const g = actorGrants(s, { sessionId: i.sessionId }).find((row) => row.libraryId === l)
+    if (!g?.raw || ref.id !== i.docId) fail('引用已变化或授权失效')
+    if (op === 'citation.choices') {
+      const page = catalog.browse({
+        libraryId: l,
+        onlyAvailable: true,
+        verified: true,
+        scope: g.raw,
+        query: i.query,
+        limit: 20,
+        cursor: i.cursor,
+      })
+      return {
+        nextCursor: page.nextCursor,
+        items: page.items.map(({ id, title, source, version }) => ({ id, title, source, version })),
+      }
+    }
+    if (i.replacement && !eligible(s, g, i.replacement)) fail('新版不可用，请重新选择')
+    return manage(catalog, { ...i, id: ref.id })
+  }
   if (op === 'item.manage') return manage(catalog, i)
+  if (op === 'item.batch') {
+    if (!Array.isArray(i.rows) || i.rows.length > 100 || !i.rows.length) fail('请先选择资料')
+    return i.rows.map((row: Row) =>
+      manage(catalog, {
+        libraryId: l,
+        id: row.id,
+        expectedRevision: row.version,
+        remove: i.remove === true,
+        archived: i.archived,
+        expires: i.expires,
+      }),
+    )
+  }
   if (op === 'doc.add') {
     const text = required(i.text, 2000000)
     const id = uid()
