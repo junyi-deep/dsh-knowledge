@@ -38,9 +38,18 @@ await runSession([
     const reader = page.locator('pre.k-original:visible')
     await click(filename('raw.txt'))
     await reader.filter({ hasText: 'onlyInText' }).waitFor()
+    await reader.hover()
     await click(filename('web.html'))
     await page.locator('.k-reader').getByText('web.html', { exact: true }).first().waitFor()
     assert.equal((await reader.innerText()).trim(), '紫杉手册')
+    // A row's hoverable tip can cover the center of the row above it.
+    // Exercise that state, then return to the reader before choosing the next file.
+    await reader.hover()
+    await button(filename('web.html')).hover()
+    const tip = page.getByRole('tooltip', { name: filename('web.html'), exact: true })
+    await tip.waitFor()
+    await reader.hover()
+    await tip.waitFor({ state: 'hidden' })
     await click(filename('broken.chm'))
     const retry = button('重新提取此份资料')
     await retry.waitFor()
