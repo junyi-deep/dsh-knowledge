@@ -896,7 +896,8 @@ export class Processing {
         ...totals,
         graph,
         semantic: !!(index?.enabled && index.includeRaw),
-        indexError: !!index?.error,
+        indexError:
+          !!index?.error || !!s.one("SELECT 1 FROM kb_rebuild WHERE libraryId=? AND state='failed'", l),
         media: rows.length,
         blank: count(
           (r) =>

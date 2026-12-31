@@ -131,14 +131,24 @@ export function createSearch(env: SearchEnvironment) {
       const old = s.progress(gen, kind, id)
       const pieces = item ? chunks(item) : []
       const parts = pieces.length
+      if (current.rebuilding && item && old?.revision === item.revision && old.parts === parts) continue
       const width = Math.max(parts, old?.parts ?? 0)
+      // Only the private generation may contain partial progress. Include both
+      // widths to account for trailing deletes after a revision shrinks.
+      const pending = current.rebuilding ? JSON.stringify([item?.revision, parts, width]) : ''
+      const start = pending && old?.revision === pending ? old.links : 0
       // Keep the largest attempted width even if a bulk only partially commits.
       // A subsequent shorter revision must delete every possible trailing part.
-      s.record(libraryId, gen, kind, id, { revision: '', parts: width, links: 0 })
-      for (let i = 0; i < width; i++) {
+      s.record(libraryId, gen, kind, id, { revision: pending, parts: width, links: start })
+      for (let i = start; i < width; i++) {
         const data = item && i < parts ? document(item, i, pieces[i]) : undefined
         ops.push({ index: indexName(gen, kind), id: chunkId(id, i), data })
-        if (ops.length === 32) await flush()
+        if (ops.length === 32) {
+          await flush()
+          signal.throwIfAborted()
+          if (current.rebuilding)
+            s.record(libraryId, gen, kind, id, { revision: pending, parts: width, links: i + 1 })
+        }
       }
       updates.push({
         kind,
@@ -157,7 +167,8 @@ export function createSearch(env: SearchEnvironment) {
 
   async function synchronize(cfg: Config, rebuild: boolean, background: boolean, signal: AbortSignal) {
     const { libraryId } = cfg
-    const gen = rebuild ? generation() : cfg.active
+    const resumed = rebuild && s.begin(cfg)
+    const gen = rebuild ? resumed || generation() : cfg.active
     const current = activity.get(libraryId)!
     const phase = (message: string) => {
       current.phase = message
@@ -170,53 +181,64 @@ export function createSearch(env: SearchEnvironment) {
     phase('检查服务版本和索引后端')
     const version = await client.version()
     let through = rebuild ? s.high(libraryId) : 0
-    try {
-      if (rebuild) for (const kind of kinds) await client.create(indexName(gen, kind))
-      const backend = await client.backend(indexName(gen, 'doc'))
-      phase(rebuild ? '分批写入新索引' : '同步变更')
-      if (rebuild)
-        for (const kind of kinds) {
-          let cursor = ''
-          for (;;) {
-            signal.throwIfAborted()
-            const ids = env.listIds(libraryId, kind, cursor, 24, cfg.credentialRef === localRef)
-            if (!ids.length) break
-            if (ids.at(-1) === cursor) throw new IndexError('正文清单未向前翻页')
-            await project(
-              client,
-              cfg,
-              gen,
-              ids.map((id) => ({ kind, id })),
-              signal,
-            )
-            cursor = ids.at(-1)!
-          }
-        }
-      // Mutations committed during the full scan have a higher sequence. Replay
-      // up to a fixed fence, leaving any concurrent changes for the next tick.
-      const fence = s.high(libraryId)
-      while (through < fence) {
-        const batch = s.batch(libraryId, through, fence)
-        if (!batch.length) break
-        await project(client, cfg, gen, batch, signal)
-        through = batch.at(-1)!.seq
-        signal.throwIfAborted()
-        if (!rebuild && background) break
-      }
-      if (rebuild) {
-        phase('核对分块数和抽样版本')
-        for (const kind of kinds) {
-          const { count, sample } = s.inventory(gen, kind)
-          await client.verify(indexName(gen, kind), count, sample)
-        }
-      }
+    if (rebuild && !resumed) {
+      for (const kind of kinds) await client.create(indexName(gen, kind))
       signal.throwIfAborted()
-      s.finish(libraryId, gen, through, backend, version)
-      log(libraryId, rebuild ? '重建完成，已切换到新索引' : '同步完成')
-    } catch (error) {
-      if (rebuild) s.discard(gen)
-      throw error
+      s.created(libraryId, gen)
     }
+    const backend = await client.backend(indexName(gen, 'doc'))
+    phase(rebuild ? '分批写入新索引' : '同步变更')
+    if (resumed) {
+      // Incremental work on the old active index may already have consumed
+      // deletion events during the outage. Revalidate every checkpoint.
+      let cursor = ''
+      for (;;) {
+        signal.throwIfAborted()
+        const previous = s.previous(gen, cursor)
+        if (!previous.length) break
+        await project(client, cfg, gen, previous, signal)
+        cursor = previous.at(-1)!.id
+      }
+    }
+    if (rebuild)
+      for (const kind of kinds) {
+        let cursor = ''
+        for (;;) {
+          signal.throwIfAborted()
+          const ids = env.listIds(libraryId, kind, cursor, 24, cfg.credentialRef === localRef)
+          if (!ids.length) break
+          if (ids.at(-1) === cursor) throw new IndexError('正文清单未向前翻页')
+          await project(
+            client,
+            cfg,
+            gen,
+            ids.map((id) => ({ kind, id })),
+            signal,
+          )
+          cursor = ids.at(-1)!
+        }
+      }
+    // Mutations committed during the full scan have a higher sequence. Replay
+    // up to a fixed fence, leaving any concurrent changes for the next tick.
+    const fence = s.high(libraryId)
+    while (through < fence) {
+      const batch = s.batch(libraryId, through, fence)
+      if (!batch.length) break
+      await project(client, cfg, gen, batch, signal)
+      through = batch.at(-1)!.seq
+      signal.throwIfAborted()
+      if (!rebuild && background) break
+    }
+    if (rebuild) {
+      phase('核对分块数和抽样版本')
+      for (const kind of kinds) {
+        const { count, sample } = s.inventory(gen, kind)
+        await client.verify(indexName(gen, kind), count, sample)
+      }
+    }
+    signal.throwIfAborted()
+    s.finish(libraryId, gen, through, backend, version, rebuild)
+    log(libraryId, rebuild ? '重建完成，已切换到新索引' : '同步完成')
   }
 
   function status(id: string) {
@@ -243,7 +265,12 @@ export function createSearch(env: SearchEnvironment) {
       !env.listIds(id, 'doc', '', 1, true).length
     )
       return
-    const full = force || !cfg.active
+    const job = s.rebuild(id)
+    const full =
+      force ||
+      !cfg.active ||
+      job?.state === 'queued' ||
+      (job?.state === 'waiting' && job.retryAt <= Date.now())
     activity.set(id, {
       rebuilding: full,
       phase: '',
@@ -257,8 +284,10 @@ export function createSearch(env: SearchEnvironment) {
         if (!life.aborted) {
           const message = publicError(error)
           log(id, activity.get(id)!.phase + '失败 · ' + message)
-          s.fail(id, message)
-        }
+          const delay = error instanceof IndexError ? error.delay : 0
+          if (full) s.rebuildFailed(id, message, error instanceof IndexError && error.terminal, delay)
+          else s.fail(id, message, delay)
+        } else if (full) s.interrupted(id)
       })
       .finally(() => {
         activity.delete(id)
@@ -326,6 +355,7 @@ export function createSearch(env: SearchEnvironment) {
     }
     // The settings panel can unmount while indexing. Keep its work attached
     // to the library's lifetime, with the usual synchronous API for other callers.
+    if (op === 'index.rebuild' && s.get(id).enabled && !activity.get(id)?.rebuilding) s.request(s.get(id))
     if (input.background === true) {
       if (!s.get(id).enabled) throw new IndexError('请先启用 XERJ')
       if (!tasks.has(id)) void run(id, op === 'index.rebuild').catch(() => {})
