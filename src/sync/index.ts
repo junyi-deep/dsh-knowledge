@@ -1,3 +1,4 @@
+import { intakeConfig, distinctName } from './intake.ts'
 import { onSourceSave, editPreference, readPreferences } from './preferences.ts'
 import { contentCounts } from './code.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -62,10 +63,11 @@ export function createSync(env: Environment) {
     return t.data
   }
   async function preview(l: string, x: Row, signal: AbortSignal) {
-    const config = configuration.parse(x.config)
+    const intake = !!x.intake && !x.id
+    const config = intake ? intakeConfig(x.intake) : configuration.parse(x.config)
     if (config.kind === 'wiki') config.content = 'docs'
     const old = x.id ? db.source(l, x.id) : undefined
-    if (config.kind !== 'wiki' && x.config.codeSemantic === undefined)
+    if (!intake && config.kind !== 'wiki' && x.config.codeSemantic === undefined)
       config.codeSemantic = old ? old.config.codeSemantic === true : true
     if (config.kind === 'local') config.projectRules = old ? old.config.projectRules : true
     if (old) {
@@ -79,7 +81,7 @@ export function createSync(env: Environment) {
       )
     }
     ensure(
-      !db.one(
+      intake || !db.one(
         'SELECT id FROM sync_sources WHERE libraryId=? AND name=? AND deleted=0 AND id<>?',
         l,
         config.name,
@@ -110,13 +112,13 @@ export function createSync(env: Environment) {
       source.proof = check.proof
       scriptHash = check.hash
     } else {
-      checkGit(config)
-      source.proof = digest(JSON.stringify(config))
+      checkGit(config, true)
       const credential = config.credential ? await env.resolveCredential(config.credential) : undefined
       ensure(!config.credential || credential, '请先配置 Git 凭据')
       const temp = randomUUID()
       try {
         snapshot = await pullGit({ ...ctx, credential, source: { ...source, id: temp, cursor: null } })
+        source.proof = digest(JSON.stringify(config))
       } finally {
         await rm(ctx.cachePath('repos', temp), { recursive: true, force: true })
       }
@@ -125,7 +127,9 @@ export function createSync(env: Environment) {
     const content = snapshot ? contentCounts(snapshot) : undefined
     return {
       content,
-      token: issue(l, 'config', { source, content }),
+      name: config.name,
+      branch: config.kind === 'git' ? config.branch : undefined,
+      token: issue(l, 'config', { source, content, intake }),
       count: snapshot?.rows.length,
       skipped: snapshot?.skipped,
       skipReasons: snapshot ? skipReasons(snapshot) : undefined,
@@ -138,7 +142,10 @@ export function createSync(env: Environment) {
   function save(l: string, x: Row) {
     const ticket = lookup(l, x.token, 'config')
     const source = ticket.source as Source
-    if (ticket.content?.code) ensure(x.codeConfirmed === true, '请先确认将源码加入知识库')
+    if (ticket.intake && x.documentsOnly) {
+      ensure(ticket.content?.documents || ticket.content?.images, '未找到文档或图片')
+      source.config.content = 'docs'
+    } else if (ticket.content?.code) ensure(x.codeConfirmed === true, '请先确认将源码加入知识库')
     else if (source.config.content === 'code' || source.config.content === 'auto') {
       ensure(source.config.content !== 'code', '未检测到可纳入的源码，请检查文件类型和筛选条件')
       ensure(
@@ -146,6 +153,10 @@ export function createSync(env: Environment) {
         '没有可纳入的文件，请检查预览中的跳过原因或调整筛选条件',
       )
       source.config.content = 'docs'
+      if (source.config.kind === 'git') source.proof = digest(JSON.stringify(source.config))
+    }
+    if (ticket.intake) {
+      source.config.name = distinctName(db, l, source.config.name)
       if (source.config.kind === 'git') source.proof = digest(JSON.stringify(source.config))
     }
     const { config: c, id, proof } = source
@@ -227,7 +238,7 @@ export function createSync(env: Environment) {
     runner.wake()
     const run =
       x.start === true ? runner.enqueue(db.source(l, id), source.revision ? 'manual' : 'initial') : undefined
-    return { id, revision, run }
+    return { id, name: c.name, revision, run }
   }
 
   function sourceChange(l: string, x: Row) {

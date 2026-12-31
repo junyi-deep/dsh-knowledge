@@ -53,8 +53,8 @@ await runSession(async function markdown({ fixture, page, button, click, field, 
   assert.equal(await reader.locator('img').count(), 0)
   await shot('markdown')
   await click('关闭详情')
-  await click('添加资料或配置知识源')
-  await page.getByRole('menuitem', { name: '添加原始资料', exact: true }).click()
+  await click('添加资料')
+  await click('粘贴文字作为原始资料')
   await field('标题').fill('手动记录')
   const pasted = '# 值班记录\n\n备注\n\n## 交接\n\n' + source
   await field('正文').fill(pasted)

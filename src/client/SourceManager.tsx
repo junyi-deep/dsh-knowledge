@@ -531,7 +531,7 @@ const baseConfig: Row = {
   credential: '',
   interpreter: 'node',
   cwd: '',
-  branch: 'main',
+  branch: '',
   subdir: '',
   args: [],
   content: 'auto',
@@ -734,7 +734,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
             <>
               {!local && (
                 <div className="sync-pair">
-                  {field('branch', '分支或引用')}
+                  {field('branch', '分支或引用', '自动识别默认分支')}
                   {field('subdir', '子目录', '留空读取整库')}
                 </div>
               )}
@@ -845,6 +845,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                   : '匹配 ' + check.count + ' 份资料，跳过 ' + check.skipped + ' 项'}
                 {check.plans ? ' · 影响 ' + check.plans + ' 条计划' : ''}
               </b>
+              {check.branch && <small>分支 · {check.branch}</small>}
               {check.content && !script && <ContentPreview content={check.content} />}
               {!script &&
                 (check.examples || [])

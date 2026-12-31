@@ -1,3 +1,4 @@
+import { SourceBatch } from './SourceBatch'
 import { fileLimitMiB } from '../shared/file-limits'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Clipboard, Database, FilePlus2, FileText, FlaskConical, Upload, X } from 'lucide-react'
@@ -16,6 +17,8 @@ import {
 
 type UploadProps = {
   call: Call
+  pickDirectory: () => Promise<string | undefined>
+  changed: () => void
   lib?: Row
   files?: File[]
   close: () => void
@@ -23,7 +26,17 @@ type UploadProps = {
   paste?: () => void
   source?: () => void
 }
-export function Intake({ call, lib, files = [], close, done, paste, source }: UploadProps) {
+export function Intake({
+  call,
+  lib,
+  files = [],
+  close,
+  done,
+  paste,
+  source,
+  pickDirectory,
+  changed,
+}: UploadProps) {
   const [ocr, recognize] = useState(false)
   const [batch, pick] = useState(files)
   const [epoch, reload] = useState(0)
@@ -118,7 +131,11 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
         else if (library.current && !lib) done(library.current, rows[0] || {})
         else close()
       }}
-      description={'保存托管副本至「' + (lib?.name || '个人资料 · 自动创建') + '」。不会自动授权会话。'}
+      description={
+        '文件托管至「' +
+        (lib?.name || '个人资料 · 自动创建') +
+        '」。目录和 Git 跟随来源更新，不新增会话授权。'
+      }
     >
       {autoImageNotice(media.value) && (
         <p className="k-scope-alert" role="status">
@@ -203,6 +220,9 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
               {formatLabels} · 单份最多 {fileLimitMiB} MiB
             </span>
           </Btn>
+          {!busy && !batch.length && (
+            <SourceBatch call={call} pickDirectory={pickDirectory} ensure={ensure} changed={changed} />
+          )}
           {batch.some(imageFile) && !media.value?.config?.ocr && (
             <label className="k-proc-toggle">
               <input type="checkbox" checked={ocr} onChange={(e) => recognize(e.target.checked)} />
