@@ -26,6 +26,7 @@ import {
   executable,
 } from './managed.ts'
 import { CodeGraphTool, validGraph, unpackGraph, externalBundle } from './codegraph-tool.ts'
+import { OfflinePackage } from './offline.ts'
 import { IndexError } from './xerj.ts'
 import { syncDirectory, writeJSON } from '../core/paths.ts'
 
@@ -68,6 +69,7 @@ export class Components {
   readonly managed: ManagedXerj
   readonly tool: CodeGraphTool
   readonly root: string
+  readonly offline: OfflinePackage
   phase = ''
   bytes = 0
   total = 0
@@ -135,6 +137,7 @@ export class Components {
     this.managed = new ManagedXerj(home)
     this.tool = new CodeGraphTool(home, this.managed.network)
     this.root = join(home, 'components')
+    this.offline = new OfflinePackage(this.root)
     this.consentFile = join(this.root, 'downloads.json')
     try {
       const st = lstatSync(this.consentFile)
@@ -207,6 +210,8 @@ export class Components {
       privateDir(dirname(path))
       if (!existsSync(path) && existsSync(path + '.previous')) renameSync(path + '.previous', path)
     }
+    this.phase = '校验离线包'
+    await this.offline.extract(signal)
     this.phase = '检查本机组件'
     const installedBin = join(engineDir, executable)
     const binary =
@@ -292,6 +297,7 @@ export class Components {
   }
   async close() {
     this.unwatch()
+    this.offline.cancel()
     await Promise.allSettled([this.managed.close(), this.tool.close()])
   }
 }

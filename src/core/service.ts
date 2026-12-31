@@ -56,7 +56,7 @@ export async function createKnowledge(env: Environment) {
   let job: Promise<void> | undefined
   function check() {
     if (service && !components.valid()) invalidate()
-    if (closed || service || job || stopping) return
+    if (closed || service || job || stopping || components.offline.progress) return
     control = new AbortController()
     job = begin()
       .catch((e) => {
@@ -104,8 +104,19 @@ export async function createKnowledge(env: Environment) {
       if (!actor && !service && op === 'components.cancel') {
         components.authorize(false)
         control.abort()
+        components.offline.cancel()
         error = ''
         return { cancelled: true }
+      }
+      if (!actor && !service && op === 'components.offline') {
+        if (job || stopping) throw Error('正在准备组件，请稍后再试')
+        const result = components.offline.begin(input.size)
+        error = ''
+        return result
+      }
+      if (!actor && !service && op === 'components.chunk') {
+        if (components.offline.append({ token: input.token, offset: input.offset, data: input.data })) check()
+        return { accepted: true }
       }
       if (!actor && !service && op === 'components.install') {
         if (input.confirmed !== true) throw Error('请确认下载并安装组件')
@@ -114,20 +125,22 @@ export async function createKnowledge(env: Environment) {
         check()
         return { started: true }
       }
-      if (!actor && op === 'components.status')
+      if (!actor && op === 'components.status') {
+        const transfer = components.offline.progress
         return {
           ready: !!service,
           error,
-          phase: components.phase,
+          phase: transfer ? '接收离线包' : components.phase,
           platform,
           supported: !!assets,
-          busy: !!job,
-          bytes: components.bytes,
-          total: components.total,
+          busy: !!job || !!transfer,
+          bytes: transfer?.bytes ?? components.bytes,
+          total: transfer?.total ?? components.total,
           retrying: components.authorized && components.failures > 0 && components.failures < 3,
           paused: components.paused,
           network: components.network.current(),
         }
+      }
       const current = requireReady()
       const result = await current.call(op, input, actor, signal)
       if (current !== requireReady()) throw new Error('知识库组件已变化，请重试')
