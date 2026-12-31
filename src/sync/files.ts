@@ -1,6 +1,7 @@
 import { fileLimitBytes } from '../shared/file-limits.ts'
 import { lineSegments } from './parsers/lines.ts'
 import { screenLines } from './parsers/sensitive.ts'
+import { worktree, type Worktree } from './worktree.ts'
 import ignore from 'ignore'
 import { constants } from 'node:fs'
 import { parallel } from './parallel.ts'
@@ -43,7 +44,8 @@ export class IgnoreRules {
       bytes.length <= 256 * 1024 && this.bytes <= 4 * 1024 * 1024 && this.sets.size < 2048,
       '来源中的 .gitignore 规则过大，请精简规则',
     )
-    this.sets.set(base, ignore({ ignorecase: process.platform === 'win32' }).add(bytes.toString('utf8')))
+    const set = this.sets.get(base) ?? ignore({ ignorecase: process.platform === 'win32' })
+    this.sets.set(base, set.add(bytes.toString('utf8')))
   }
   excludes(key: string) {
     if (!this.sets.size) return false
@@ -162,8 +164,7 @@ export async function scan(
   const root = await stat(canonical, { bigint: true })
   const rows: RecordData[] = []
   const skippedItems: NonNullable<Snapshot['skippedItems']> = []
-  const rules = new IgnoreRules()
-  const visit = async (file: string) => {
+  const visit = async (file: string, rules = new IgnoreRules(), git?: Worktree) => {
     signal.throwIfAborted()
     const key = isFile ? basename(file) : relativeName(canonical, file)
     const skip = (reason: string) => {
@@ -176,11 +177,19 @@ export async function scan(
     }
     const entry = await lstat(file)
     if (entry.isSymbolicLink()) return skip('符号链接')
-    if (key && rules.excludes(key + (entry.isDirectory() ? '/' : ''))) return skip('匹配 .gitignore')
+    if (git?.modules.has(key)) return skip('Git 子模块')
+    if (key && !git?.tracked.has(key) && rules.excludes(key + (entry.isDirectory() ? '/' : '')))
+      return skip('匹配 .gitignore')
     if (entry.isDirectory()) {
       if (key && excludedByUser(c, key, true)) return skip('匹配排除规则')
       if (!c.recursive && key) return skip('未启用递归扫描')
       const entries = await readdir(file)
+      if (c.projectRules && entries.includes('.git')) {
+        ensure(inside(canonical, await externalPath(privateRoots, file)), '项目目录越界')
+        git = await worktree(canonical, file, key, privateRoots, signal, readStable)
+        rules = new IgnoreRules()
+        if (c.gitignore !== false && git.excludes) rules.add(key ? key + '/' : '', git.excludes)
+      }
       if (c.gitignore !== false && entries.includes('.gitignore')) {
         const ruleFile = join(file, '.gitignore')
         if ((await lstat(ruleFile)).isFile()) {
@@ -188,7 +197,7 @@ export async function scan(
           rules.add(key ? key + '/' : '', (await readStable(ruleFile, 256 * 1024, signal)).bytes)
         }
       }
-      for (const child of entries) await visit(join(file, child))
+      for (const child of entries) await visit(join(file, child), rules, git)
       return
     }
     if (!entry.isFile()) return skip('非普通文件')

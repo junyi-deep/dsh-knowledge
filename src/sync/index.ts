@@ -62,6 +62,7 @@ export function createSync(env: Environment) {
     const config = configuration.parse(x.config)
     if (config.kind === 'wiki') config.content = 'docs'
     const old = x.id ? db.source(l, x.id) : undefined
+    if (config.kind === 'local') config.projectRules = old ? old.config.projectRules : true
     if (old) {
       guard(old, x)
       // Preserve a saved opt-out when an older client edits other settings.

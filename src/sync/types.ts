@@ -16,6 +16,7 @@ export const configuration = z.strictObject({
   content: z.enum(['docs', 'code', 'auto', 'documents', 'images']).default('docs'),
   codeGraph: z.boolean().default(true),
   codeSemantic: z.boolean().default(false),
+  projectRules: z.boolean().optional(),
   gitignore: z.boolean().default(true),
   include: line.default(''),
   exclude: line.default(''),
