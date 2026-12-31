@@ -115,6 +115,7 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
           <Save
             tip="验证并更新原件"
             disabled={!file}
+            disabledReason="请先选择文件"
             run={async () => {
               if (!file) return
               if (hasMedia(file))
@@ -135,6 +136,7 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
           <Save
             tip="保存新版正文"
             disabled={!body.trim() || body === d.text}
+            disabledReason="请输入新的正文"
             run={async () => {
               await call('doc.update', {
                 ...update,
@@ -157,7 +159,12 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
           close={cancel}
         >
           <Input type="date" aria-label="有效期截止日" value={date} onChange={(e) => set(e.target.value)} />
-          <Save disabled={!date} tip="保存有效期" run={() => manage({ expires: endDate(date) })}>
+          <Save
+            disabled={!date}
+            disabledReason="请先选择日期"
+            tip="保存有效期"
+            run={() => manage({ expires: endDate(date) })}
+          >
             保存
           </Save>
         </Modal>
@@ -510,11 +517,18 @@ function Batch({
         移出时，{managed} 份托管资料进入回收站，{rows.length - managed} 份同步资料排除收录。外部原件保留。
       </span>
       <div className="k-inline">
-        <Save disabled={!ids.length} tip="归档所选资料" className="" run={() => change({ archived: true })}>
+        <Save
+          disabled={!ids.length}
+          disabledReason="请先选择资料"
+          tip="归档所选资料"
+          className=""
+          run={() => change({ archived: true })}
+        >
           归档
         </Save>
         <Save
           disabled={!ids.length}
+          disabledReason="请先选择资料"
           tip="取消所选资料归档"
           className=""
           run={() => change({ archived: false })}
@@ -523,6 +537,7 @@ function Batch({
         </Save>
         <Save
           disabled={!ids.length}
+          disabledReason="请先选择资料"
           tip="标记所选资料过期"
           className=""
           run={() => change({ expires: Date.now() })}
@@ -531,6 +546,7 @@ function Batch({
         </Save>
         <Save
           disabled={!ids.length}
+          disabledReason="请先选择资料"
           tip="按归属移出所选资料"
           className="k-danger"
           run={() => change({ remove: true })}

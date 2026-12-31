@@ -330,6 +330,7 @@ export function AnalyzeTags({ call, docId, refresh, notify, close }: AnalyzeProp
             className="icon"
             tip="上一页建议"
             disabled={!offset || busy}
+            disabledReason="暂时无法返回上一页"
             onClick={() => move(Math.max(0, offset - limit))}
           >
             <ChevronLeft />
@@ -341,6 +342,7 @@ export function AnalyzeTags({ call, docId, refresh, notify, close }: AnalyzeProp
             className="icon"
             tip="下一页建议"
             disabled={offset + limit >= total || busy}
+            disabledReason="暂时无法进入下一页"
             onClick={() => move(offset + limit)}
           >
             <ChevronRight />

@@ -168,7 +168,13 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
         <>
           <div className="k-code-controls" ref={top}>
             <div className="k-inline k-parts">
-              <Btn tip="上一页源码" className="icon" disabled={!page} onClick={() => turn(page - 1)}>
+              <Btn
+                tip="上一页源码"
+                className="icon"
+                disabled={!page}
+                disabledReason="已是第一页"
+                onClick={() => turn(page - 1)}
+              >
                 <ArrowLeft />
               </Btn>
               <span>
@@ -178,6 +184,7 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
                 tip="下一页源码"
                 className="icon"
                 disabled={offset + linesPerPage >= lines.length}
+                disabledReason="没有下一页"
                 onClick={() => turn(page + 1)}
               >
                 <ArrowRight />
@@ -235,6 +242,7 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
                 tip="上一处匹配 (Shift+Enter)"
                 className="icon"
                 disabled={!matches.length}
+                disabledReason="没有匹配的代码"
                 onClick={() => move(true)}
               >
                 <ArrowLeft />
@@ -243,6 +251,7 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
                 tip="下一处匹配 (Enter)"
                 className="icon"
                 disabled={!matches.length}
+                disabledReason="没有匹配的代码"
                 onClick={() => move(false)}
               >
                 <ArrowRight />
@@ -520,7 +529,13 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
           <div className="k-inline k-parts">
             {!whole && (
               <>
-                <Btn className="icon" tip="上一段原文" disabled={!part} onClick={() => turn(part - 1)}>
+                <Btn
+                  className="icon"
+                  tip="上一段原文"
+                  disabled={!part}
+                  disabledReason="已是第一段"
+                  onClick={() => turn(part - 1)}
+                >
                   <ArrowLeft />
                 </Btn>
                 <span>{current.location}</span>
@@ -545,6 +560,7 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
                   className="icon"
                   tip="下一段原文"
                   disabled={part >= segments.length - 1}
+                  disabledReason="已是最后一段"
                   onClick={() => turn(part + 1)}
                 >
                   <ArrowRight />

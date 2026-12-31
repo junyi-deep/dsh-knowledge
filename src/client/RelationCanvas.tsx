@@ -274,13 +274,25 @@ export default function RelationCanvas({ graph, active, select, full, focus }: P
         })}
       </div>
       <div className="kr-controls">
-        <Btn className="icon" tip="缩小图谱" disabled={zoom <= 0.45} onClick={() => scale(clamp(zoom / 1.2))}>
+        <Btn
+          className="icon"
+          tip="缩小图谱"
+          disabled={zoom <= 0.45}
+          disabledReason="已缩至最小"
+          onClick={() => scale(clamp(zoom / 1.2))}
+        >
           <Minus />
         </Btn>
         <Btn tip="还原图谱缩放和位置" onClick={reset}>
           {Math.round(zoom * 100)}%
         </Btn>
-        <Btn className="icon" tip="放大图谱" disabled={zoom >= 4} onClick={() => scale(clamp(zoom * 1.2))}>
+        <Btn
+          className="icon"
+          tip="放大图谱"
+          disabled={zoom >= 4}
+          disabledReason="已放至最大"
+          onClick={() => scale(clamp(zoom * 1.2))}
+        >
           <Plus />
         </Btn>
         <Btn className="icon" tip="适应画布" onClick={reset}>

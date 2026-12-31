@@ -907,6 +907,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                   <Btn
                     tip="真实执行脚本并校验输出，不写入知识库"
                     disabled={!authorized}
+                    disabledReason="请先允许执行脚本"
                     onClick={() => run('test')}
                   >
                     <Play />
@@ -940,7 +941,12 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
           </Btn>
         ) : (
           <>
-            <Btn tip="保存来源，暂不执行同步" disabled={blocked} onClick={() => run('save')}>
+            <Btn
+              tip="保存来源，暂不执行同步"
+              disabled={blocked}
+              disabledReason="请先检查来源并核对授权"
+              onClick={() => run('save')}
+            >
               仅保存
             </Btn>
             {(row.reconnect ?? row.enabled) !== 0 && (
@@ -948,6 +954,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                 className="primary"
                 tip="保存来源并立即同步"
                 disabled={blocked}
+                disabledReason="请先检查来源并核对授权"
                 onClick={() => run('start')}
               >
                 <RefreshCw />
@@ -1659,6 +1666,7 @@ function Manager({
                 className="primary"
                 tip="立即执行一次同步，不修改计划时间"
                 disabled={item === 'source' && !context.enabled}
+                disabledReason="请先启用知识源"
                 onClick={() => start(item, context)}
               >
                 <Play /> 立即执行
@@ -1767,6 +1775,7 @@ function Manager({
               <Btn
                 tip="为此知识源新建计划"
                 disabled={!context.enabled}
+                disabledReason="请先启用知识源"
                 onClick={() => add('schedule', { sourceId: context.id, sourceName: context.config.name })}
               >
                 <Plus /> 新建任务
@@ -1811,6 +1820,7 @@ function Manager({
                 <Btn
                   tip="重新提取上次失败的文件"
                   disabled={!context.enabled}
+                  disabledReason="请先启用知识源"
                   onClick={() =>
                     action(
                       'run.start',

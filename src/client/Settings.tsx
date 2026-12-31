@@ -636,6 +636,7 @@ function Engine({ call, epoch, refresh, notify }: Shared) {
                     <Save
                       className=""
                       disabled={!!value.activity}
+                      disabledReason="索引任务正在进行"
                       tip="重试未完成的索引任务"
                       run={() => save('index.sync')}
                     >
@@ -645,6 +646,7 @@ function Engine({ call, epoch, refresh, notify }: Shared) {
                     <Save
                       className=""
                       disabled={!!value.activity}
+                      disabledReason="索引任务正在进行"
                       tip="新建索引，成功后切换"
                       run={() => save('index.rebuild')}
                     >
@@ -695,10 +697,20 @@ function Log({ call, epoch }: Shared) {
       </div>
       {(stack.length > 0 || next) && (
         <div className="k-pager">
-          <Btn tip="返回较新的记录" disabled={!stack.length} onClick={() => set(stack.slice(0, -1))}>
+          <Btn
+            tip="返回较新的记录"
+            disabled={!stack.length}
+            disabledReason="已是最新记录"
+            onClick={() => set(stack.slice(0, -1))}
+          >
             上一页
           </Btn>
-          <Btn tip="查询更早的记录" disabled={!next} onClick={() => set([...stack, items.at(-1).id])}>
+          <Btn
+            tip="查询更早的记录"
+            disabled={!next}
+            disabledReason="没有更早的记录"
+            onClick={() => set([...stack, items.at(-1).id])}
+          >
             下一页
           </Btn>
         </div>

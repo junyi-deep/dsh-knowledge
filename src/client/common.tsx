@@ -265,11 +265,13 @@ export function Save({
   children,
   tip,
   className = 'primary',
+  disabledReason,
   disabled = false,
 }: {
   run: () => Promise<void>
   children: ReactNode
   tip: string
+  disabledReason?: string
   disabled?: boolean
   className?: string
 }) {
@@ -287,7 +289,7 @@ export function Save({
         tip={tip}
         className={className}
         disabled={busy || disabled}
-        disabledReason={busy ? '操作正在进行中' : undefined}
+        disabledReason={busy ? '操作正在进行中' : disabledReason}
         onClick={async () => {
           if (lock.current) return
           lock.current = true

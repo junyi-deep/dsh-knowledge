@@ -236,7 +236,13 @@ function Migration({
                 }
               }}
             />
-            <Btn className="icon" tip="选择目标目录" disabled={!!stage} onClick={() => void run('pick')}>
+            <Btn
+              className="icon"
+              tip="选择目标目录"
+              disabled={!!stage}
+              disabledReason="正在处理目录"
+              onClick={() => void run('pick')}
+            >
               <FolderOpen />
             </Btn>
           </div>
@@ -251,7 +257,12 @@ function Migration({
         </p>
       )}
       <footer>
-        <Btn tip={plan ? '返回修改' : '取消迁移'} onClick={plan ? back : close} disabled={!!stage}>
+        <Btn
+          tip={plan ? '返回修改' : '取消迁移'}
+          onClick={plan ? back : close}
+          disabled={!!stage}
+          disabledReason="正在处理目录"
+        >
           {plan ? '返回修改' : '取消'}
         </Btn>
         {plan ? (
@@ -260,6 +271,7 @@ function Migration({
             className="primary"
             tip="确认迁移"
             disabled={!!stage}
+            disabledReason="正在处理目录"
             onClick={() => void run('move')}
           >
             {stage === 'move' ? '迁移中…' : '确认迁移'}
@@ -270,6 +282,7 @@ function Migration({
             className="primary"
             tip="预览迁移"
             disabled={!!stage || !revision}
+            disabledReason="正在读取目录信息"
             onClick={() => void run('preview')}
           >
             {stage === 'preview' ? '正在核对…' : '预览迁移'}
@@ -319,6 +332,7 @@ function LibraryUsage({ libraries }: { libraries: Usage[] }) {
                 className="icon"
                 tip="查看上一页空间占用"
                 disabled={!current}
+                disabledReason="已是第一页"
                 onClick={() => setPage(current - 1)}
               >
                 <ChevronLeft />
@@ -330,6 +344,7 @@ function LibraryUsage({ libraries }: { libraries: Usage[] }) {
                 className="icon"
                 tip="查看下一页空间占用"
                 disabled={current + 1 >= total}
+                disabledReason="没有下一页"
                 onClick={() => setPage(current + 1)}
               >
                 <ChevronRight />
@@ -462,11 +477,22 @@ export function Storage(props: Props) {
         </div>
         <div className="k-inline">
           {custom && (
-            <Btn tip={field.reset} className="icon" disabled={offline} onClick={() => open(true)}>
+            <Btn
+              tip={field.reset}
+              className="icon"
+              disabled={offline}
+              disabledReason="请先连接原磁盘"
+              onClick={() => open(true)}
+            >
               <RotateCcw />
             </Btn>
           )}
-          <Btn tip={'更改' + field.label} disabled={offline} onClick={() => open(false)}>
+          <Btn
+            tip={'更改' + field.label}
+            disabled={offline}
+            disabledReason="请先连接原磁盘"
+            onClick={() => open(false)}
+          >
             更改
           </Btn>
         </div>
