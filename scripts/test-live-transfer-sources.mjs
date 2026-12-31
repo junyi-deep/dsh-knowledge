@@ -48,6 +48,18 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
   await page.getByRole('checkbox', { name: '同意使用本机账号权限执行此脚本' }).check()
   await click('保存来源并立即同步')
   await result('变更流', /1 份变更/)
+  const verifyMetadata = async () => {
+    const reader = page.locator('.k-reader')
+    await reader.getByText(/#巡检/).waitFor()
+    await reader.getByText(/确认记录于三月/).waitFor()
+  }
+  await click('打开「上游资料」')
+  await click('整理标签和摘要')
+  await field('输入标签').fill('巡检')
+  await field('摘要').fill('确认记录于三月')
+  await click('保存标签和摘要')
+  await verifyMetadata()
+  await click('关闭详情')
   const repo = join(fixture.cwd, '库')
   const git = (...args) =>
     execFileSync(
@@ -137,6 +149,7 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
     .locator('.k-reader')
     .getByText(/ALTA883/)
     .waitFor()
+  await verifyMetadata()
   await click('关闭详情')
   await click('查看知识源')
   await button('重新连接 变更流').waitFor()
