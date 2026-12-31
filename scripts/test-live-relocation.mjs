@@ -3,7 +3,7 @@
 import { runSession } from './dsh-ui-test.mjs'
 import assert from 'node:assert/strict'
 import {
-  watch,
+  lstatSync,
   readFileSync,
   writeFileSync,
   readdirSync,
@@ -61,19 +61,21 @@ await runSession([
     await preview()
     // Kill only the disposable child immediately after the pointer switch.
     // The destination then becomes unavailable until the next restart.
+    // macOS batches fs.watch notifications. Poll the atomically replaced
+    // config's inode so the fault lands before the migration has finished.
+    const active = join(home, 'storage.json')
+    const before = lstatSync(active).ino
     const switched = new Promise((resolve, reject) => {
-      const monitor = watch(home, (_event, name) => {
-        if (name !== 'storage.json') return
-        monitor.close()
-        clearTimeout(timeout)
-        crash().then(resolve, reject)
-      })
-      const timeout = setTimeout(() => {
-        monitor.close()
-        reject(Error('未发生目录切换'))
-      }, 30000)
+      const deadline = Date.now() + 30000
+      const check = () => {
+        if (lstatSync(active).ino !== before) return crash().then(resolve, reject)
+        if (Date.now() > deadline) return reject(Error('未发生目录切换'))
+        setImmediate(check)
+      }
+      check()
     })
     await Promise.all([click('确认迁移').catch(() => {}), switched])
+    assert(existsSync(join(home, 'migration.json')), '错过迁移中断窗口')
     renameSync(target, target + '断开')
   },
   async function afterInterruption({ click, button, page }) {
