@@ -775,7 +775,7 @@ function Workspace(
                             <span className="k-truncate">
                               {r.error ? (
                                 <span className={waitingForImage(r) ? 'k-hint' : 'k-danger'}>
-                                  {dialog === 'upload' || target?.id === r.id
+                                  {dialog === 'upload' || dialog === 'repair' || target?.id === r.id
                                     ? r.source || '手动添加'
                                     : mediaNotice(r)}
                                 </span>
@@ -866,7 +866,18 @@ function Workspace(
           )}
         </div>
       </main>
-      {dialog === 'repair' && <RetryImports call={call} rows={seed.items} close={close} refresh={refresh} />}
+      {dialog === 'repair' && (
+        <RetryImports
+          details={(r) => {
+            close()
+            open({ id: r.id, kind: 'doc' })
+          }}
+          call={call}
+          rows={seed.items}
+          close={close}
+          refresh={refresh}
+        />
+      )}
       {dialog === 'upload' && (
         <Intake
           call={call}
