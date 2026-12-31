@@ -361,20 +361,18 @@ function SessionChoices({
       function append(p: Row, add: boolean) {
         const { libraryId, id, sourceId, sourceRevision, revision, kind, focus, code } = p
         if (!groups.has(libraryId)) groups.set(libraryId, [])
-        groups
-          .get(libraryId)!
-          .push({
-            item: {
-              id,
-              sourceId,
-              sourceRevision: sourceRevision ?? undefined,
-              revision: String(revision),
-              kind,
-              code: !!code,
-            },
-            add,
-            focus,
-          })
+        groups.get(libraryId)!.push({
+          item: {
+            id,
+            sourceId,
+            sourceRevision: sourceRevision ?? undefined,
+            revision: String(revision),
+            kind,
+            code: !!code,
+          },
+          add,
+          focus,
+        })
       }
       for (const p of picks) {
         const old = initial.find((r) => equals(p, r))
@@ -446,6 +444,17 @@ function SessionChoices({
             onClick={() => choose(picks.map((p) => (p === selected ? { ...p, code: !p.code } : p)))}
           >
             {selected.code ? '含源码' : '仅文档'}
+          </Btn>
+        )}
+        {selected && (
+          <Btn
+            className="icon"
+            tip={'从会话移除「' + r.name + '」'}
+            disabled={busy}
+            disabledReason="正在保存会话选择"
+            onClick={() => change([r], false)}
+          >
+            <X />
           </Btn>
         )}
       </div>

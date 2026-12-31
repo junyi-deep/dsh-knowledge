@@ -48,6 +48,7 @@ import {
   Filter,
   useData,
   usePages,
+  useStableRows,
   date,
   type PanelProps,
   type Shared,
@@ -283,12 +284,14 @@ function Workspace(
     }
   }, [call, refresh, sequence, watch])
   const { items: rules, pager: rulePager } = usePages(call, 'collection.list', { limit: 10 }, epoch)
-  const { items, pager, loading } = usePages(
+  const { items, pager, loading, page } = usePages(
     call,
     view === 'doc' ? 'browse.list' : '',
     { ...rule, limit: 50 },
     epoch,
   )
+  const listKey = JSON.stringify([rule, page])
+  const listingRows = useStableRows(listKey, items)
   const open = (r: Row) => {
     push((prev) => [...prev.slice(-19), r])
   }
@@ -754,8 +757,8 @@ function Workspace(
                       source={(sourceId) => reset('doc', { sourceId })}
                     />
                   ) : (
-                    <div className="scroll k-list" key={items[0]?.id || 'none'}>
-                      {items.map((r) => (
+                    <div className="scroll k-list" key={listKey} {...listingRows.events}>
+                      {listingRows.rows.map((r) => (
                         <Btn
                           key={r.id}
                           className="k-result"

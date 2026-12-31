@@ -14,7 +14,7 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { Btn, Input, Menu } from '../ui'
-import { type Row, type Call, useData, Filter, Save } from './common'
+import { type Row, type Call, useData, useStableRows, Filter, Save } from './common'
 
 const labels: Row = {
   complete: '已收录',
@@ -447,6 +447,7 @@ export function Processing({ call, sourceId, docId, refresh, onOpen, costs }: Pr
       clearTimeout(timer)
     }
   }, [call, sourceId, docId, epoch, offset, query, issue])
+  const rows = useStableRows(JSON.stringify([sourceId, docId, query, issue, offset]), data?.items || [])
   if (!data)
     return error ? (
       <div role="alert">
@@ -774,8 +775,8 @@ export function Processing({ call, sourceId, docId, refresh, onOpen, costs }: Pr
       )}
       {notice && <span role="status">{notice}</span>}
       {error && <span role="alert">{error}</span>}
-      <div className="k-proc-list scroll">
-        {data.items.map((r: Row) => (
+      <div className="k-proc-list scroll" {...rows.events}>
+        {rows.rows.map((r: Row) => (
           <div key={r.id} className="k-proc-entry">
             <div>
               {!docId && (

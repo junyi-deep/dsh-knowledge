@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, useRef, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, Search, X, Check } from 'lucide-react'
 import { Btn, Input, Modal } from '../ui'
 
@@ -165,22 +165,92 @@ export function Paged<T>({
   )
 }
 
+// Keep active controls in place while status text updates. Missing rows
+// disappear immediately, and newly visible rows wait at the end until idle.
+export function useStableRows(key: string, items: Row[]) {
+  const [held, hold] = useState<{ key: string; positions: Map<string, number> }>()
+  const begin = () =>
+    hold((old) =>
+      old?.key === key
+        ? old
+        : {
+            key,
+            positions: new Map(items.map((item, index) => [item.id, index])),
+          },
+    )
+  const position = (item: Row) => held?.positions.get(item.id) ?? Number.MAX_SAFE_INTEGER
+  return {
+    rows: held?.key === key ? [...items].sort((a, b) => position(a) - position(b)) : items,
+    events: {
+      onMouseEnter: begin,
+      onFocus: begin,
+      onMouseLeave: (event: { currentTarget: HTMLElement }) => {
+        if (!event.currentTarget.contains(document.activeElement)) hold(undefined)
+      },
+      onBlur: (event: { currentTarget: HTMLElement; relatedTarget: EventTarget | null }) => {
+        if (
+          !event.currentTarget.matches(':hover') &&
+          !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))
+        )
+          hold(undefined)
+      },
+    },
+  }
+}
+
 export function usePages(call: Call, op: string, input: Row, epoch = 0) {
-  const key = JSON.stringify([op, input, epoch])
+  const key = JSON.stringify([op, input, op === 'browse.list' ? 0 : epoch])
   const [history, set] = useState<{ key: string; stack: Row[] }>({ key, stack: [] })
   useEffect(() => {
     if (history.key !== key) set({ key, stack: [] })
   }, [history.key, key])
   const stack = key === history.key ? history.stack : []
   const params = stack.at(-1) || {}
-  const { value, error } = useData(call, op, { ...input, ...params }, epoch)
+  const page = stack.length
+  const read = useCallback<Call>(
+    async (operation, args, signal) => {
+      try {
+        return await call(operation, args, signal)
+      } catch (e: any) {
+        if (
+          operation !== 'browse.list' ||
+          !page ||
+          signal?.aborted ||
+          (e.code !== 'STALE' && !e.message?.includes('列表已更新'))
+        )
+          throw e
+        // Cursors belong to a single library revision. Rebuild them from
+        // the same filter, stopping at the last page if the result shrank.
+        const fresh: Row[] = []
+        let current = await call(operation, input, signal)
+        while (current.nextCursor && fresh.length < page && !signal?.aborted) {
+          const next = { cursor: current.nextCursor }
+          fresh.push(next)
+          current = await call(operation, { ...input, ...next }, signal)
+        }
+        if (!signal?.aborted) set({ key, stack: fresh })
+        return current
+      }
+    },
+    [call, key, page],
+  )
+  const response = useData(read, op, { ...input, ...params }, epoch)
+  const previous = useRef<{ key: string; page: number; value: Row }>(undefined)
+  useEffect(() => {
+    if (response.value && op === 'browse.list') previous.current = { key, page, value: response.value }
+  }, [key, page, response.value, op])
+  const { error } = response
+  const value =
+    response.value ??
+    (!error && previous.current?.key === key && previous.current.page === page
+      ? previous.current.value
+      : undefined)
   const last = value?.items?.at(-1)
   const next = value?.nextCursor
     ? { cursor: value.nextCursor }
     : value?.more && last
       ? { after: last.name, lastId: last.id }
       : null
-  const page = stack.length
   const pager = (
     <Pager
       page={page}

@@ -459,7 +459,8 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
     </>
   )
 }
-function Engine({ call, epoch, refresh, notify }: Shared) {
+function Engine({ call, epoch, refresh }: Shared) {
+  const [note, inform] = useState('')
   const { value, error } = useEngineStatus(call, 'index.status', epoch)
   const [cfg, set] = useState<Row>({})
   const { value: local, error: problem } = useEngineStatus(call, 'index.local', epoch)
@@ -474,6 +475,7 @@ function Engine({ call, epoch, refresh, notify }: Shared) {
       credentialRef: value?.managed ? '' : value?.credentialRef,
     })
   const save = async (op: string) => {
+    inform('')
     if (op === 'index.config' && config.enabled && !config.includeRaw)
       throw Error('请先同意将本库原文用于索引')
     const r = await call(
@@ -490,11 +492,12 @@ function Engine({ call, epoch, refresh, notify }: Shared) {
     )
     set({})
     refresh()
-    notify(r.activity ? '索引任务已在后台运行' : r.error || '索引状态已更新')
+    inform(r.error || r.activity ? '' : '索引状态已更新')
   }
   return (
     <>
       <h3>原文语义检索</h3>
+      {note && !error && !value?.error && <span role="status">{note}</span>}
       <p className="k-hint">新建库默认使用已验证的本机组件。这里仅设置当前库的语义索引。</p>
       {error && <span role="alert">{error}</span>}
       {value && (
