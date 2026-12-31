@@ -43,6 +43,7 @@ const change = z.discriminatedUnion('type', [
     format: z.enum(['markdown', 'text', 'html']),
     content: z.string().min(1),
     url: safeUrl.optional(),
+    expired: z.boolean().optional(),
     tags: z.array(identifier.max(100)).max(80).optional(),
   }),
   z.strictObject({ type: z.literal('delete'), externalId: identifier, revision: identifier }),
@@ -190,6 +191,7 @@ export async function pullWiki({
             hash: digest(data.content),
             url: data.url,
             tags: data.tags,
+            upstreamExpired: data.expired,
           })
         }
       } catch (err) {

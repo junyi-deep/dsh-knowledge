@@ -55,6 +55,8 @@ export type Diff = {
   detailsVersion: 1
   confirmation?: { signature: string; reasons: string[]; canLink: boolean; total: number }
 }
+const upstreamMetadata = (file: RecordData) =>
+  JSON.stringify(file.upstreamExpired ? { expired: true, tags: file.tags || [] } : file.tags || [])
 export function compare(
   source: Source,
   previous: Mapping[],
@@ -245,7 +247,7 @@ export function compare(
       (renamed && (!!language(file.key) || !!language(old.key))) ||
       (source.config.kind === 'local' && source.config.keep && old.path === file.path) ||
       (source.config.kind === 'wiki' &&
-        (old.remote !== file.remote || old.metadata !== JSON.stringify(file.tags || [])))
+        (old.remote !== file.remote || old.metadata !== upstreamMetadata(file)))
     if (
       !changed &&
       !renamed &&
@@ -396,7 +398,7 @@ export async function prepare(
             status,
             path: source.config.kind === 'local' && !source.config.keep ? file.path! : old?.path || '',
             parserVersion: parserVersion(file.format),
-            metadata: JSON.stringify(file.tags || []),
+            metadata: upstreamMetadata(file),
             error: '',
           }
     const item: Item = {
@@ -412,6 +414,7 @@ export async function prepare(
       url: mapping.url || undefined,
       path: mapping.path || undefined,
       tags: file.tags,
+      upstreamExpired: file.upstreamExpired,
       ...(source.config.kind !== 'wiki' && language(mapping.key)
         ? {
             code: {
@@ -474,7 +477,7 @@ export async function prepare(
           await writeFile(body, serialized, { mode: 0o600, signal })
         }
       }
-      if (prepareVersion)
+      if (prepareVersion && !(item.status === 'error' && old?.status === 'available'))
         item.preparedVersion = await prepareVersion({ ...item, text: result?.text || '' }, signal)
     }
     mapping.error = item.error || ''

@@ -84,8 +84,10 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
             : []),
           action(a.archived ? '取消归档' : '归档', { archived: !a.archived }),
           ...(a.expires ? [action('清除有效期', { expires: 0 })] : []),
-          ...(!a.expires || a.expires > Date.now() ? [action('标记过期', { expires: Date.now() })] : []),
-          { label: '设置有效期', action: () => show('date') },
+          ...(a.base !== 'expired' && (!a.expires || a.expires > Date.now())
+            ? [action('标记过期', { expires: Date.now() })]
+            : []),
+          ...(a.base !== 'expired' ? [{ label: '设置有效期', action: () => show('date') }] : []),
           ...(a.replacement ? [action('取消替代', { replacement: '' })] : []),
           { label: '指定新版', action: () => show('replacement') },
           action(a.ownership === 'managed' ? '移至回收站' : '排除此资料', { remove: true }),

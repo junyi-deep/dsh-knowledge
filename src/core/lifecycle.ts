@@ -135,7 +135,7 @@ export function filterLifecycle(filter: Row, where: string[], args: any[]) {
     where.push('a.expires>? AND a.expires<=?')
     args.push(now, now + 30 * day)
   } else if (filter.validity === 'expired') {
-    where.push('a.expires>0 AND a.expires<=?')
+    where.push("(a.base='expired' OR (a.expires>0 AND a.expires<=?))")
     args.push(now)
   } else if (filter.validity === 'replaced') where.push("a.replacement<>''")
   else if (filter.validity === 'current') where.push("p.status='available'")

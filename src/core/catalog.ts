@@ -110,7 +110,7 @@ export class Catalog {
       const narrowed = changed || (c.content !== 'auto' && (old.content || 'docs') !== c.content)
       if (narrowed) {
         const rows = s.all(
-          "SELECT p.*,f.id code FROM kb_items p LEFT JOIN kb_code_files f ON p.id=f.id AND p.libraryId=f.libraryId WHERE p.libraryId=? AND p.sourceId=? AND p.status='available'",
+          "SELECT p.*,f.id code FROM kb_items p LEFT JOIN kb_code_files f ON p.id=f.id AND p.libraryId=f.libraryId WHERE p.libraryId=? AND p.sourceId=? AND p.status NOT IN ('deleted','excluded','missing')",
           l,
           id,
         )
@@ -192,7 +192,13 @@ export class Catalog {
         s.touch(l, 'source.failedUpdate', id)
         return
       }
-      const status = recordStatus(s, l, id, sourceId, item.status || 'available')
+      const status = recordStatus(
+        s,
+        l,
+        id,
+        sourceId,
+        item.upstreamExpired ? 'expired' : item.status || 'available',
+      )
       const same = existing?.revision === revision
       if (!same) {
         const meta = s.one('SELECT size,format FROM kb_imports WHERE libraryId=? AND id=?', l, id)
@@ -670,6 +676,7 @@ export class Catalog {
       !s.one('SELECT 1 FROM kb_versions WHERE libraryId=? AND id=? AND revision=?', l, id, revision)
     )
       fail('版本已更新，无法核对原文')
+    if (p.status === 'missing') fail('当前收录范围内无法复核原文')
     const v = s.version(l, id, revision || p.revision)
     s.run('UPDATE kb_lifecycle SET used=? WHERE libraryId=? AND id=?', Date.now(), l, id)
     const { folderId, star, ...doc } = p

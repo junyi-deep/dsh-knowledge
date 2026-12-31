@@ -51,6 +51,7 @@ export type Item = {
   location: string
   text: string
   revision: string
+  upstreamExpired?: boolean
   originalBytes?: number
   description?: string
   tags?: string[]
@@ -112,6 +113,7 @@ export type RecordData = {
   staged?: { path: string; size: number }
   url?: string
   format: string
+  upstreamExpired?: boolean
   removed?: boolean
   previous?: string
   uncertain?: boolean
