@@ -198,6 +198,33 @@ export function useStableRows(key: string, items: Row[]) {
   }
 }
 
+// Cursors belong to a single library revision. Rebuild from the
+// same filter, stopping at the last page if the result shrank.
+export async function readPage(
+  call: Call,
+  operation: string,
+  input: Row,
+  cursor: string | undefined,
+  page: number,
+  replace: (cursors: string[]) => void,
+  signal?: AbortSignal,
+) {
+  try {
+    return await call(operation, { ...input, cursor }, signal)
+  } catch (e: any) {
+    if (!page || signal?.aborted || (e.code !== 'STALE' && !e.message?.includes('列表已更新'))) throw e
+    const fresh: string[] = []
+    let current = await call(operation, input, signal)
+    while (current.nextCursor && fresh.length < page && !signal?.aborted) {
+      const cursor = current.nextCursor
+      fresh.push(cursor)
+      current = await call(operation, { ...input, cursor }, signal)
+    }
+    if (!signal?.aborted) replace(fresh)
+    return current
+  }
+}
+
 export function usePages(call: Call, op: string, input: Row, epoch = 0) {
   const key = JSON.stringify([op, input, op === 'browse.list' ? 0 : epoch])
   const [history, set] = useState<{ key: string; stack: Row[] }>({ key, stack: [] })
@@ -208,30 +235,18 @@ export function usePages(call: Call, op: string, input: Row, epoch = 0) {
   const params = stack.at(-1) || {}
   const page = stack.length
   const read = useCallback<Call>(
-    async (operation, args, signal) => {
-      try {
-        return await call(operation, args, signal)
-      } catch (e: any) {
-        if (
-          operation !== 'browse.list' ||
-          !page ||
-          signal?.aborted ||
-          (e.code !== 'STALE' && !e.message?.includes('列表已更新'))
-        )
-          throw e
-        // Cursors belong to a single library revision. Rebuild them from
-        // the same filter, stopping at the last page if the result shrank.
-        const fresh: Row[] = []
-        let current = await call(operation, input, signal)
-        while (current.nextCursor && fresh.length < page && !signal?.aborted) {
-          const next = { cursor: current.nextCursor }
-          fresh.push(next)
-          current = await call(operation, { ...input, ...next }, signal)
-        }
-        if (!signal?.aborted) set({ key, stack: fresh })
-        return current
-      }
-    },
+    (operation, args, signal) =>
+      operation !== 'browse.list'
+        ? call(operation, args, signal)
+        : readPage(
+            call,
+            operation,
+            input,
+            args?.cursor,
+            page,
+            (cursors) => set({ key, stack: cursors.map((cursor) => ({ cursor })) }),
+            signal,
+          ),
     [call, key, page],
   )
   const response = useData(read, op, { ...input, ...params }, epoch)

@@ -582,6 +582,10 @@ function Workspace(
               call={remote}
               pickDirectory={pickDirectory}
               notify={notify}
+              onCosts={() => {
+                reset('settings')
+                selectSettingsTab('模型与费用')
+              }}
               onCodeSettings={codeSettings}
               onCodeGraph={(sourceId) => {
                 reset('graph')

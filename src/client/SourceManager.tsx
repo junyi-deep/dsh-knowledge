@@ -28,7 +28,7 @@ import {
 import { Btn, Input, Menu } from '../ui'
 import { Preferences, NewPreferences, type Choices } from './Preferences'
 import { Processing } from './Processing'
-import { Filter, useData, usePages } from './common'
+import { Filter, useData, usePages, useStableRows, readPage } from './common'
 import { CodeProgress } from './CodeGraph'
 import { initialFiles, SkipReasons, SyncFiles, SyncStatus, type FileView } from './SyncFiles'
 
@@ -42,6 +42,7 @@ type Props = {
   pickDirectory: () => Promise<string | undefined>
   notify: (message: string) => void
   onFiles: (sourceId?: string, content?: 'code') => void
+  onCosts: () => void
   onCodeSettings: () => void
   onCodeGraph: (sourceId: string) => void
   onOpen?: (target: { id: string; kind: 'doc' }) => void
@@ -1247,6 +1248,7 @@ function Manager({
   notify,
   onFiles,
   onOpen,
+  onCosts,
   onCodeSettings,
   onCodeGraph,
 }: Props) {
@@ -1264,7 +1266,15 @@ function Manager({
   const [pages, turn] = useState<string[]>([])
   const [version, refresh] = useState(0)
   const [result, show] = useState<Row>({ items: [] })
+  const stable = useStableRows(JSON.stringify([tab, filters, limit, pages.length]), result.items)
   const removed = useData(call, 'source.removed', {}, result.revision)
+  const [now, time] = useState(() => Date.now())
+  useEffect(() => {
+    const expires = removed.value?.items?.filter((r: Row) => r.removed + 300000 > now).at(-1)?.removed
+    if (!expires) return
+    const timer = setTimeout(() => time(Date.now()), Math.max(0, expires + 300001 - Date.now()))
+    return () => clearTimeout(timer)
+  }, [removed.value, now])
   const [busy, wait] = useState(false)
   const [error, report] = useState('')
   const [issue, problem] = useState<{ message: string; retry: () => void }>()
@@ -1333,7 +1343,7 @@ function Manager({
     const ctrl = new AbortController()
     wait(true)
     report('')
-    call(tab + '.list', { ...filters, limit, cursor: pages.at(-1) }, ctrl.signal)
+    readPage(call, tab + '.list', { ...filters, limit }, pages.at(-1), pages.length, turn, ctrl.signal)
       .then((page) => {
         if (ctrl.signal.aborted) return
         show(page)
@@ -1371,8 +1381,7 @@ function Manager({
         try {
           const next = await call('source.revision', {}, ctrl.signal)
           if (ctrl.signal.aborted || next.revision === result.revision) return
-          if (!detail && (pages.length || global || selected.length || scroller.current?.scrollTop))
-            updates(next.revision - result.revision)
+          if (!detail && (global || selected.length)) updates(next.revision - result.revision)
           else load()
         } catch (e) {
           if (!ctrl.signal.aborted) report(failure(e))
@@ -1485,9 +1494,10 @@ function Manager({
       const data = await call(op, { ...x, requestId })
       if (mounted.current) {
         problem(undefined)
-        if (x.action === 'delete') inspect(undefined)
-        reset()
-        turn([])
+        if (x.action === 'delete') {
+          inspect(undefined)
+          reset()
+        }
         load()
       }
       return data
@@ -2001,7 +2011,7 @@ function Manager({
     )
   }
   const update = () => {
-    if (error || pending) first()
+    if (pending) reset()
     load()
   }
   const noResults = !!(filters.query || filters.kind || filters.status || filters.outcome || filters.focus)
@@ -2032,17 +2042,19 @@ function Manager({
         </div>
         {!run &&
           !schedule &&
-          removed.value?.items?.map((r: Row) => (
-            <div className="sync-line" key={r.id}>
-              已停止跟踪「{r.name}」，5 分钟内可撤销
-              <Btn
-                tip={'撤销移除「' + r.name + '」'}
-                onClick={() => action('source.change', { id: r.id, action: 'undo' }, '已恢复知识源')}
-              >
-                撤销移除
-              </Btn>
-            </div>
-          ))}
+          removed.value?.items
+            ?.filter((r: Row) => r.removed + 300000 > now)
+            .map((r: Row) => (
+              <div className="sync-line" key={r.id}>
+                已停止跟踪「{r.name}」，5 分钟内可撤销
+                <Btn
+                  tip={'撤销移除「' + r.name + '」'}
+                  onClick={() => action('source.change', { id: r.id, action: 'undo' }, '已恢复知识源')}
+                >
+                  撤销移除
+                </Btn>
+              </div>
+            ))}
         {filters.focus && (
           <div className="sync-back">
             <Btn tip="返回上一列表" onClick={restore}>
@@ -2143,7 +2155,7 @@ function Manager({
               </Btn>
             )
           ))}
-        <div className="sync-scroll scroll" ref={scroller}>
+        <div className="sync-scroll scroll" ref={scroller} {...stable.events}>
           <table className={'sync-table sync-' + tab} aria-label={tabs[tab]} aria-busy={busy}>
             <thead>
               <tr>
@@ -2173,7 +2185,7 @@ function Manager({
               </tr>
             </thead>
             <tbody>
-              {result.items.map((r: Row) => {
+              {stable.rows.map((r: Row) => {
                 const [kind, Icon] = types[r.kind as Kind]
                 const state =
                   tab === 'source'
@@ -2343,7 +2355,7 @@ function Manager({
           }}
         >
           <div className="sync-body scroll">
-            <Processing call={call} sourceId={processing} onOpen={onOpen} />
+            <Processing call={call} sourceId={processing} onOpen={onOpen} costs={onCosts} />
           </div>
         </Subpage>
       )}

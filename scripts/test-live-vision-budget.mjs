@@ -101,6 +101,7 @@ await runSession(
       await click('查看手动资料与图片')
       await limit(page, click, 1)
       await page.getByRole('checkbox', { name: /在本机自动识别/ }).uncheck()
+      await page.getByText(/来源设置 · 按需识别/).waitFor()
       await click('图片解析范围')
       await page.getByRole('menuitem', { name: '图片和扫描页', exact: true }).click()
       await page.getByText('正在读取模型…').waitFor({ state: 'hidden' })

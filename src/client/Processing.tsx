@@ -212,8 +212,11 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
   const [draft, change] = useState(data.config),
     [nonce, load] = useState(data.config.vision === 'off' ? 0 : 1)
   const [allow, confirm] = useState(false)
+  const [saving, wait] = useState(false)
+  const [error, report] = useState('')
   const models = useData(call, nonce ? 'media.models' : '', {}, nonce)
   const amend = (x: Row) => {
+    report('')
     change({ ...draft, ...x })
     confirm(false)
   }
@@ -241,13 +244,37 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
       draft.model !== data.config.model ||
       (draft.autoVision && !data.config.autoVision))
   const dirty = JSON.stringify(draft) !== JSON.stringify(data.config)
+  const save = async (config: Row, allowImages = false) => {
+    report('')
+    await call('media.save', { ...scope, version: data.version, config, allowOCR: config.ocr, allowImages })
+    update()
+  }
+  // Standalone local edits and reductions in scope are immediately safe.
+  // Disabling OCR with auto-vision on can send more pages to the model.
+  async function apply(patch: Row) {
+    amend(patch)
+    if (dirty || (data.config.autoVision && patch.ocr === false)) return
+    wait(true)
+    try {
+      await save({ ...data.config, ...patch })
+    } catch (e: any) {
+      report(e.message || '设置未保存，请重试')
+    } finally {
+      wait(false)
+    }
+  }
   return (
-    <div className="k-proc-form">
+    <div className="k-proc-form" inert={saving}>
       <strong>新资料和后续更新</strong>
-      <Toggle checked={draft.ocr} set={(ocr) => amend({ ocr })}>
+      <Toggle checked={draft.ocr} set={(ocr) => void apply({ ocr })}>
         在本机自动识别图片、无文字页和文字稀少的扫描页
       </Toggle>
       <span className="k-hint">{local.value?.message || local.error}</span>
+      {saving && <span role="status">正在保存…</span>}
+      {error && <span role="alert">{error}</span>}
+      {dirty && data.config.ocr && !draft.ocr && draft.autoVision && (
+        <span className="k-danger">关闭本机识别后，更多页面可能发送给视觉模型并产生费用。</span>
+      )}
       <div className="k-proc-row">
         <span>图片理解</span>
         <Menu
@@ -258,7 +285,8 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
             selected: draft.vision === vision,
             action: () => {
               if (vision === draft.vision) return
-              amend(vision === 'off' ? { vision, autoVision: false } : { vision })
+              if (vision === 'off') void apply({ vision, autoVision: false })
+              else amend({ vision })
               if (vision !== 'off' && !nonce) load(1)
             },
           }))}
@@ -315,7 +343,10 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
                   : '正在读取模型…')}
             </p>
           )}
-          <Toggle checked={draft.autoVision} set={(autoVision) => amend({ autoVision })}>
+          <Toggle
+            checked={draft.autoVision}
+            set={(autoVision) => (autoVision ? amend({ autoVision }) : void apply({ autoVision }))}
+          >
             自动解析新增和更新的资料（关闭时需手动发起）
           </Toggle>
           <Toggle
@@ -358,7 +389,7 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
           )}
         </>
       )}
-      {dirty && (
+      {dirty && !saving && (
         <div className="k-proc-row">
           {data.active + data.paused + data.failed > 0 &&
             (onlyLimit ? (
@@ -377,14 +408,7 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
                 (!Number.isInteger(draft.daily) || draft.daily < 1 || draft.daily > 10000)
               )
                 throw Error('请输入 1 至 10000 的整数，或勾选不限制每日图片调用次数')
-              await call('media.save', {
-                ...scope,
-                version: data.version,
-                config: draft,
-                allowOCR: draft.ocr,
-                allowImages: allow,
-              })
-              update()
+              await save(draft, allow)
             }}
           >
             保存设置
