@@ -1,42 +1,19 @@
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import {
-  accessSync,
-  chmodSync,
-  constants,
-  existsSync,
-  lstatSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statfsSync,
-  writeFileSync,
-} from 'node:fs'
+import { createHash } from 'node:crypto'
+import { assets, graphRelease as release, platform as target } from './manifest.ts'
+import { readdir } from 'node:fs/promises'
+import { accessSync, chmodSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { environment, toolPaths } from '../shared/tool-paths.ts'
 import { promisify } from 'node:util'
 import type { NetworkPreferences } from './download-network.ts'
-import { downloadVerified, hash, privateDir } from './managed.ts'
+import { hash, privateDir } from './managed.ts'
 import { IndexError } from './xerj.ts'
 
-const release = '1.6.0'
-const target = process.platform + '-' + process.arch
-// https://github.com/colbymchenry/codegraph/releases/download/v1.6.0/SHA256SUMS
-const digests: Record<string, string> = {
-  'darwin-arm64': '1c73033512d55f67be04717e81532e8beaf7be6fb8531f51a179fa23064ad480',
-  'darwin-x64': 'cb86a2b62ee676b62a56bf8423600e7d867e752e57f323cdc98c0f6236efd908',
-  'linux-arm64': '6dc935a7b8f1a61e688a578b98ea34680eb2e36d7b91db079d64f4011f1a668f',
-  'linux-x64': 'de3391f79ed42622d937e6cd5b7642a7ea8bb7d1473607e80b879ba73ef216b0',
-  'win32-arm64': '3ca980010bd718a6b5e75be1145806ae6491afb1a59a2cec6cee4bf5c39f1b3a',
-  'win32-x64': 'cd76c3c3391f2d40abef12b142151950b6d77abc2d8429e648f89eaa90f5b68a',
-}
 const win = process.platform === 'win32'
 const tar = win ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : '/usr/bin/tar'
 const bundle = 'codegraph-' + target
-const archive = bundle + (win ? '.zip' : '.tar.gz')
-const url = 'https://github.com/colbymchenry/codegraph/releases/download/v' + release + '/' + archive
 const runtime = win ? 'node.exe' : 'node'
 const entry = 'lib/dist/bin/codegraph.js'
 const files = [runtime, entry, 'lib/kernel/codegraph-kernel.node']
@@ -59,7 +36,7 @@ function identify(dir: string) {
 
 // Discover the vendor bundle directly. Running arbitrary PATH shims can trigger
 // npm downloads, global upgrades and agent setup, even for a version check.
-function externalBundle() {
+export function externalBundle() {
   const local = win
     ? join(environment('LOCALAPPDATA') || join(homedir(), 'AppData', 'Local'), 'codegraph')
     : undefined
@@ -124,7 +101,7 @@ function isolatedEnv(home: string): NodeJS.ProcessEnv {
   }
 }
 
-async function unpack(dir: string, file: string, signal: AbortSignal) {
+export async function unpackGraph(dir: string, file: string, signal: AbortSignal) {
   const opts = {
     signal,
     cwd: dir,
@@ -146,147 +123,71 @@ async function unpack(dir: string, file: string, signal: AbortSignal) {
   return staged
 }
 
+// Digest every file including imported JavaScript, the native kernel and
+// the bundled Node runtime. Reject links, extra executable files and shims.
+export async function validGraph(dir: string, signal: AbortSignal) {
+  try {
+    if (identify(dir)?.version !== release || realpathSync(dir) !== dir) return false
+    const entries = await readdir(dir, { recursive: true, withFileTypes: true })
+    const files: string[] = []
+    for (const entry of entries) {
+      if (entry.isDirectory()) continue
+      if (!entry.isFile()) return false
+      const path = join(entry.parentPath, entry.name)
+        .slice(dir.length + 1)
+        .replaceAll('\\', '/')
+      if (path !== 'verified.json') files.push(path)
+    }
+    if (files.length !== 940) return false
+    files.sort()
+    const checksums: string[][] = []
+    for (let i = 0; i < files.length; i += 16) {
+      checksums.push(
+        ...(await Promise.all(
+          files.slice(i, i + 16).map(async (p) => [p, await hash(join(dir, p), signal)]),
+        )),
+      )
+    }
+    return createHash('sha256').update(JSON.stringify(checksums)).digest('hex') === assets?.graph.installed
+  } catch {
+    signal.throwIfAborted()
+    return false
+  }
+}
+
 export class CodeGraphTool {
-  afterInstall?: () => void
+  readonly assets: string
   private root: string
-  private assets: string
   private sandbox: string
-  private network: NetworkPreferences
   private life = new AbortController()
-  private job?: Promise<void>
-  private controller?: AbortController
   private active = new Set<Promise<string>>()
-  private checked?: Promise<boolean>
-  private fingerprint = ''
-  private phase = ''
-  private bytes = 0
-  private error = ''
-  constructor(home: string, network: NetworkPreferences) {
-    this.network = network
+  constructor(
+    home: string,
+    private network: NetworkPreferences,
+  ) {
     this.root = join(home, 'local-codegraph')
     this.assets = join(this.root, release + '-' + target)
     this.sandbox = join(this.root, 'sandbox')
   }
-  private async installed() {
-    const marker = join(this.assets, 'verified.json')
-    const found = identify(this.assets)
-    if (!found || found.dir !== this.assets || found.version !== release) return false
-    const stamp = [...files, 'verified.json']
-      .map((f) => {
-        const stat = lstatSync(join(this.assets, f), { throwIfNoEntry: false, bigint: true })
-        return stat?.isFile() ? String(stat.ino) + '/' + stat.ctimeNs : ''
-      })
-      .join(',')
-    if (this.fingerprint !== stamp) this.checked = undefined
-    this.fingerprint = stamp
-    this.checked ??= (async () => {
-      const stat = lstatSync(marker)
-      if (!stat.isFile() || stat.size > 8192) return false
-      const record = JSON.parse(readFileSync(marker, 'utf8'))
-      if (record.archive !== archive || record.digest !== digests[target]) return false
-      for (const f of files)
-        if ((await hash(join(this.assets, f), this.life.signal)) !== record.hashes[f]) return false
-      return true
-    })().catch(() => false)
-    return this.checked
-  }
   async status() {
-    const installed = await this.installed()
-    const external = installed || this.job ? undefined : externalBundle()
+    const installed = identify(this.assets)?.version === release
     return {
       installed,
-      external: !!external,
-      externalPath: external?.dir,
-      available: installed || !!external,
-      supported: !!digests[target] && existsSync(tar),
+      external: false,
+      available: installed,
+      supported: !!assets,
       running: this.active.size > 0,
-      phase: this.phase,
-      bytes: this.bytes,
-      error: this.error,
-      version: installed ? release : external?.version || release,
+      phase: '',
+      bytes: 0,
+      error: '',
+      version: release,
       folder: this.root,
       network: this.network.current(),
     }
   }
-  async install() {
-    this.life.signal.throwIfAborted()
-    const status = await this.status()
-    if (this.job || status.installed) return this.status()
-    if (!status.supported) throw new IndexError('当前平台缺少 CodeGraph 安装包或系统 tar')
-    this.controller = new AbortController()
-    const signal = AbortSignal.any([this.controller.signal, this.life.signal])
-    this.phase = '准备下载'
-    this.bytes = 0
-    this.error = ''
-    this.job = this.setup(signal)
-      .catch((err) => {
-        this.error = signal.aborted
-          ? '已取消安装'
-          : err instanceof IndexError
-            ? err.message
-            : 'CodeGraph 安装未完成，请检查网络、系统 tar 和磁盘权限后重试。'
-      })
-      .finally(() => {
-        this.phase = ''
-        this.controller = undefined
-        this.job = undefined
-        if (!this.error && !signal.aborted) this.afterInstall?.()
-      })
-    return this.status()
-  }
-  cancel() {
-    this.controller?.abort()
-  }
-  private async setup(signal: AbortSignal) {
-    privateDir(this.root)
-    const space = statfsSync(this.root)
-    if (space.bavail * space.bsize < 512 * 1024 ** 2)
-      throw new IndexError('安装 CodeGraph 至少需要 512 MiB 可用磁盘空间')
-    const dir = join(this.root, '.install-' + randomUUID())
-    privateDir(dir)
-    try {
-      const file = join(dir, archive)
-      const client = await this.network.open()
-      try {
-        this.phase = '下载 CodeGraph'
-        await downloadVerified(
-          url,
-          file,
-          digests[target],
-          signal,
-          (bytes) => {
-            this.bytes = bytes
-          },
-          client,
-        )
-      } finally {
-        await client.close()
-      }
-      this.phase = '校验并解压 CodeGraph'
-      const staged = await unpack(dir, file, signal)
-      const hashes: Record<string, string> = {}
-      for (const f of files) hashes[f] = await hash(join(staged, f), signal)
-      writeFileSync(
-        join(staged, 'verified.json'),
-        JSON.stringify({ archive, digest: digests[target], hashes }),
-        { flag: 'wx', mode: 0o600 },
-      )
-      const version = await this.invoke(staged, dir, ['--version'], signal)
-      if (version.trim() !== release) throw new IndexError('CodeGraph 版本检查失败')
-      signal.throwIfAborted()
-      const old = dir + '-previous'
-      if (existsSync(this.assets)) renameSync(this.assets, old)
-      try {
-        renameSync(staged, this.assets)
-        this.checked = undefined
-      } catch (err) {
-        if (existsSync(old)) renameSync(old, this.assets)
-        throw err
-      }
-      rmSync(old, { recursive: true, force: true })
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
+  async probe(base: string, cwd: string, signal: AbortSignal) {
+    const version = await this.invoke(base, cwd, ['--version'], signal)
+    if (version.trim() !== release) throw new IndexError('CodeGraph 版本检查失败')
   }
   private async invoke(base: string, cwd: string, args: string[], signal: AbortSignal) {
     privateDir(this.root)
@@ -328,8 +229,8 @@ export class CodeGraphTool {
       throw new IndexError('CodeGraph 快照目录不可用')
     const joined = AbortSignal.any([this.life.signal, signal])
     joined.throwIfAborted()
-    const base = (await this.installed()) ? this.assets : externalBundle()?.dir
-    if (!base) throw new IndexError('请先在库设置中安装 CodeGraph')
+    const base = this.assets
+    if (!(await validGraph(base, joined))) throw new IndexError('CodeGraph 校验失败，请重新准备组件')
     const task = this.invoke(base, directory, args, joined)
     this.active.add(task)
     try {
@@ -340,6 +241,6 @@ export class CodeGraphTool {
   }
   async close() {
     this.life.abort()
-    await Promise.allSettled([this.job, this.checked, ...this.active])
+    await Promise.allSettled([...this.active])
   }
 }

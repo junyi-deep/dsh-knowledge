@@ -143,7 +143,6 @@ function open() {
     continuityGuards: (l, ids) => continuityGuards(s, l, ids),
   })
   const graph: CodeGraphIndex = new CodeGraphIndex(s, tool, (l, id, rev) => catalog.enqueueCode(l, id, rev))
-  tool.afterInstall = () => graph.wake()
   catalog.graph = graph
   initGrants(s)
   function modelRequest(kind: 'vision' | 'rerank', value: unknown, signal: AbortSignal): Promise<string> {
@@ -438,14 +437,6 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   if (op === 'code.status') return graph.status(l, i.sourceId)
   if (op === 'code.relations') return graph.relations(l, i)
   if (op === 'codegraph.status') return tool.status()
-  if (op === 'codegraph.install') {
-    check(i.confirmed === true, '请先确认下载并校验 CodeGraph')
-    return tool.install()
-  }
-  if (op === 'codegraph.cancel') {
-    tool.cancel()
-    return tool.status()
-  }
   if (op === 'network.set')
     check(!(await tool.status()).phase, 'CodeGraph 正在下载，请等待完成或取消后再修改网络设置')
   if (op.startsWith('index.') || op.startsWith('network.')) return engine.call(op, i, signal)

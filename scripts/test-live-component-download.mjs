@@ -1,0 +1,117 @@
+// Only interact through the real DSH composer and its preparation dialog.
+// A disposable loopback proxy emulates the fixed release hosts. Force an
+// interruption and assert that the next DSH process resumes the transfer.
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { createServer as httpsServer } from 'node:https'
+import { connect } from 'node:net'
+import { once } from 'node:events'
+import { execFileSync } from 'node:child_process'
+import { readFileSync, createReadStream, statSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import { runSession } from './dsh-ui-test.mjs'
+const cache = process.env.DSH_KNOWLEDGE_COMPONENTS
+const dir = mkdtempSync(join(tmpdir(), 'dsh-test-https-'))
+const cut = 1024 ** 2
+const requests = []
+let online = false
+const proxy = createServer()
+let origin
+try {
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-days',
+      '1',
+      '-subj',
+      '/CN=localhost',
+      '-keyout',
+      join(dir, 'key'),
+      '-out',
+      join(dir, 'cert'),
+    ],
+    { stdio: 'ignore' },
+  )
+  origin = httpsServer(
+    { key: readFileSync(join(dir, 'key')), cert: readFileSync(join(dir, 'cert')) },
+    (req, res) => {
+      const name = basename(req.url)
+      const file = join(cache, name)
+      const size = statSync(file).size
+      const start = Number(req.headers.range?.match(/^bytes=(\d+)-$/)?.[1] || 0)
+      requests.push({ url: req.url, name, start })
+      if (!online && start) {
+        res.writeHead(503).end()
+        return
+      }
+      res.writeHead(start ? 206 : 200, {
+        'Content-Length': size - start,
+        ...(start ? { 'Content-Range': 'bytes ' + start + '-' + (size - 1) + '/' + size } : {}),
+      })
+      if (!online) {
+        createReadStream(file, { end: cut - 1 }).pipe(res, { end: false })
+        return
+      }
+      createReadStream(file, { start }).pipe(res)
+    },
+  )
+  origin.listen(0, '127.0.0.1')
+  await once(origin, 'listening')
+  proxy.on('connect', (_, socket, head) => {
+    const upstream = connect(origin.address().port, '127.0.0.1', () => {
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head.length) upstream.write(head)
+      socket.pipe(upstream).pipe(socket)
+    })
+    socket.on('error', () => upstream.destroy())
+    socket.on('close', () => upstream.destroy())
+    upstream.on('error', () => socket.destroy())
+  })
+  proxy.listen(0, '127.0.0.1')
+  await once(proxy, 'listening')
+  await runSession(
+    [
+      async function transfer({ page, click, field, shot }) {
+        await click('配置当前会话的知识库')
+        await click('打开组件下载网络设置')
+        const toggle = page.getByRole('switch', { name: '忽略证书校验' })
+        assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+        await click('使用 HTTP 代理')
+        await field('HTTP 代理地址').fill('127.0.0.1:' + proxy.address().port)
+        await toggle.click()
+        await click('保存网络设置')
+        await click('下载并安装知识库组件')
+        await page
+          .getByText(/1\.0 MiB/)
+          .first()
+          .waitFor({ timeout: 18000 })
+        assert(requests[0].url.startsWith('/junyi-deep/dsh-knowledge/releases/download/'))
+        await shot('components-download')
+        await page.keyboard.press('Escape')
+      },
+      async function resume({ click, button }) {
+        await click('知识库')
+        await button('新建知识库').waitFor({ timeout: 60000 })
+        assert(requests.some((r) => r.name === requests[0].name && r.start === cut))
+        assert.equal(new Set(requests.map((r) => r.name)).size, 5)
+      },
+    ],
+    {
+      components: false,
+      beforeStart(_, index) {
+        online = index > 0
+      },
+    },
+  )
+} finally {
+  proxy.close()
+  origin?.close()
+  origin?.closeAllConnections()
+  rmSync(dir, { recursive: true, force: true })
+}

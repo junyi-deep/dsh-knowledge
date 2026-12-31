@@ -4,7 +4,7 @@ import { Btn, Input, Modal, Textarea } from '../ui'
 import { RetrievalSettings } from './RetrievalSettings'
 import { Processing } from './Processing'
 import { Storage } from './Storage'
-import { DownloadNetwork, NetworkSettings } from './Network'
+import { NetworkSettings } from './Network'
 import { CodeGraphSettings } from './CodeGraph'
 import { ScopePicker, serialize, selected, scopeLabel } from './Grant'
 import {
@@ -452,10 +452,10 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
     </>
   )
 }
-function Engine({ call, epoch, refresh, notify, network }: Shared & { network: () => void }) {
+function Engine({ call, epoch, refresh, notify }: Shared) {
   const { value, error } = useEngineStatus(call, 'index.status', epoch)
   const [cfg, set] = useState<Row>({})
-  const { value: local, error: problem, reload } = useEngineStatus(call, 'index.local', epoch)
+  const { value: local, error: problem } = useEngineStatus(call, 'index.local', epoch)
   const config = { ...value, ...cfg }
   const managed = cfg.managed ?? (value?.managed || (!value?.enabled && !value?.credentialRef))
   const change = (managed: boolean) =>
@@ -466,14 +466,6 @@ function Engine({ call, epoch, refresh, notify, network }: Shared & { network: (
       url: value?.managed ? 'http://127.0.0.1:9200' : value?.url,
       credentialRef: value?.managed ? '' : value?.credentialRef,
     })
-  const install = async (cancel: boolean) => {
-    reload(
-      await call(cancel ? 'index.cancel' : 'index.install', {
-        confirmed: !cancel,
-        repair: !!local?.installed,
-      }),
-    )
-  }
   const save = async (op: string) => {
     if (op === 'index.config' && config.enabled && !config.includeRaw)
       throw Error('请先同意将本库原文用于索引')
@@ -496,7 +488,7 @@ function Engine({ call, epoch, refresh, notify, network }: Shared & { network: (
   return (
     <>
       <h3>原文语义检索</h3>
-      <p className="k-hint">不启用 XERJ 也能全文检索和查看图谱。启用后仅为当前库建立语义索引。</p>
+      <p className="k-hint">新建库默认使用已验证的本机组件。这里仅设置当前库的语义索引。</p>
       {error && <span role="alert">{error}</span>}
       {value && (
         <>
@@ -538,7 +530,7 @@ function Engine({ call, epoch, refresh, notify, network }: Shared & { network: (
               aria-pressed={managed}
               onClick={() => !managed && change(true)}
             >
-              本机安装
+              托管本机组件
             </Btn>
             <Btn
               tip="连接已有的本机或远程服务"
@@ -560,49 +552,10 @@ function Engine({ call, epoch, refresh, notify, network }: Shared & { network: (
               ) : (
                 local && (
                   <>
-                    {local.external && !local.installed && (
-                      <p className="k-hint">
-                        已检测到本机 XERJ · {local.externalPath}
-                        。如服务已启动，可切换至「已有服务」。插件管理的引擎与模型使用独立副本。
-                      </p>
-                    )}
-                    {local.phase ? (
-                      <div className="k-inline">
-                        <span role="status">
-                          后台安装中，切换页面后将继续 · {local.phase} · {(local.bytes / 1048576).toFixed(1)}{' '}
-                          MiB
-                        </span>
-                        <Save className="" tip="取消本次安装" run={() => install(true)}>
-                          取消安装
-                        </Save>
-                      </div>
-                    ) : !local.supported ? (
-                      <p>当前系统缺少支持的安装包或 tar 解压工具，请连接已有服务。</p>
-                    ) : (
-                      <>
-                        <strong>
-                          {local.installed ? '插件已安装' : '插件独立副本未安装'} · XERJ {local.version}
-                        </strong>
-                        {!local.installed && (
-                          <p className="k-hint">
-                            从 GitHub 和 Hugging Face 下载引擎与 MiniLM 模型，约 125
-                            MB。校验后安装到本机，不上传资料。安装后可在下方启用。
-                          </p>
-                        )}
-                        <p className="k-hint" style={{ overflowWrap: 'anywhere' }}>
-                          {local.folder}
-                        </p>
-                        {(!local.installed || (!local.running && local.error)) && (
-                          <div className="k-inline k-download-actions">
-                            <DownloadNetwork settings={local.network} open={network} />
-                            <Save tip="下载并校验 XERJ 与本机模型" run={() => install(false)}>
-                              <Download />
-                              {local.installed ? '重新安装' : local.external ? '安装独立副本' : '一键安装'}
-                            </Save>
-                          </div>
-                        )}
-                      </>
-                    )}
+                    <strong>已验证 · XERJ {local.version} · MiniLM</strong>
+                    <p className="k-hint" style={{ overflowWrap: 'anywhere' }}>
+                      {local.folder}
+                    </p>
                     {local.error && (
                       <p role="alert" className="k-danger">
                         {local.error}
@@ -915,9 +868,9 @@ export function Settings(
           notify={notify}
         />
       ) : tab === 'XERJ' ? (
-        <Engine {...props} network={() => set('网络')} />
+        <Engine {...props} />
       ) : tab === 'CodeGraph' ? (
-        <CodeGraphSettings {...props} network={() => set('网络')} />
+        <CodeGraphSettings {...props} />
       ) : tab === '网络' ? (
         <NetworkSettings {...props} />
       ) : tab === '备份与恢复' ? (

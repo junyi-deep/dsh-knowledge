@@ -32,6 +32,7 @@ const filterSchema = z.object({
   state: z.enum(['all', 'recent', 'untagged']).default('all'),
 })
 type SearchEngine = {
+  initialize(id: string): void
   enqueue(item: any): void
   search(
     args: SearchArgs,
@@ -219,6 +220,7 @@ export class Catalog {
         name = required(i.name, 64)
       s.run('INSERT INTO kb_libraries(id,name,created) VALUES(?,?,?)', id, name, Date.now())
       s.run('INSERT INTO kb_locations VALUES(?,?)', id, s.paths.library(id))
+      this.engine.initialize(id)
       s.touch(id, op, id)
       return s.lib(id)
     }
