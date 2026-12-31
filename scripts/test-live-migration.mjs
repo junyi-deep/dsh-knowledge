@@ -1,8 +1,8 @@
 // The only seam is the isolated DSH main session and its reachable knowledge panel.
 // Use synthetic documents, the user-selected destination and exported bytes only.
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { readFileSync, readdirSync, writeFileSync, statfsSync } from 'node:fs'
 import { join } from 'node:path'
 import { runSession } from './dsh-ui-test.mjs'
 import { manual } from './fixtures/manual.mjs'
@@ -79,6 +79,29 @@ await runSession(async function migration({ page, click, button, field, fixture 
   }
   const badPath = extension('../zip', '错误路径')
   const future = extension('dshexample', '无解析器')
+  // A single de-duplicated asset would require one independent copy per
+  // destination library. Never fill the test disk, even on a failed check.
+  const storage = await page.locator('[data-storage-scope="root"] code').innerText()
+  const stat = statfsSync(storage)
+  const bytes = Buffer.alloc(16 * 1024 * 1024)
+  const count = Math.ceil((stat.bavail * stat.bsize) / bytes.length) + 8
+  const oversized = join(fixture.cwd, '需要更多空间.dshkb')
+  if (count < 4096) {
+    const file = { hash: createHash('sha256').update(bytes).digest('hex'), size: bytes.length }
+    const lib = manifest.libraries[0]
+    const doc = lib.documents.find((d) => d.content.kind === 'original')
+    const libraries = Array.from({ length: count }, (_, n) => ({
+      ...lib,
+      id: randomUUID(),
+      name: '容量检查' + n,
+      documents: [{ ...doc, content: { kind: 'original', format: 'dshexample', ...file } }],
+    }))
+    const header = Buffer.from(JSON.stringify({ version: 1, libraries, files: [file] }))
+    const first = Buffer.from(pkg.subarray(0, 44))
+    first.writeUInt32BE(header.length, 8)
+    createHash('sha256').update(header).digest().copy(first, 12)
+    writeFileSync(oversized, Buffer.concat([first, header, bytes]))
+  }
   const hash = createHash('sha256').update(manual()).digest('hex')
   const offset = manifest.files
     .slice(
@@ -100,6 +123,17 @@ await runSession(async function migration({ page, click, button, field, fixture 
   const inspect = async (path) => {
     await field('迁移文件路径').fill(path)
     await click('检查迁移文件')
+  }
+  if (count < 4096) {
+    await inspect(oversized)
+    await page
+      .getByText(/可用空间不足/)
+      .first()
+      .waitFor()
+    assert(await button('确认导入').isDisabled())
+    await page.getByLabel('选择导入范围').selectOption({ label: '容量检查0' })
+    assert(await button('确认导入').isEnabled())
+    await click('重新选择迁移文件')
   }
   await inspect(badPath)
   await page
