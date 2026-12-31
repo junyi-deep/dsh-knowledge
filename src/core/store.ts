@@ -79,6 +79,11 @@ CREATE TABLE IF NOT EXISTS kb_locations(libraryId TEXT PRIMARY KEY,folder TEXT N
 CREATE TABLE IF NOT EXISTS kb_extract(libraryId TEXT,id TEXT,revision TEXT,meta TEXT,PRIMARY KEY (libraryId,id,revision));
 ${importsSchema}
 CREATE INDEX IF NOT EXISTS kb_docs_only ON kb_items(libraryId,sourceId,id) WHERE kind='doc' AND status='available';
+CREATE TABLE IF NOT EXISTS kb_projects(
+ libraryId TEXT NOT NULL,id TEXT NOT NULL,sourceId TEXT NOT NULL,projectId TEXT NOT NULL,root TEXT NOT NULL,
+ PRIMARY KEY(libraryId,id),FOREIGN KEY(libraryId,id) REFERENCES kb_items(libraryId,id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS kb_project_source ON kb_projects(libraryId,sourceId,projectId);
+CREATE INDEX IF NOT EXISTS kb_project_members ON kb_projects(libraryId,projectId,id);
 CREATE TABLE IF NOT EXISTS kb_code_files(
  libraryId TEXT NOT NULL,id TEXT NOT NULL,sourceId TEXT NOT NULL,revision TEXT NOT NULL,path TEXT NOT NULL,
  language TEXT NOT NULL,remote TEXT NOT NULL,graph INTEGER NOT NULL,semantic INTEGER NOT NULL,

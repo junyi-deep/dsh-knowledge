@@ -1,3 +1,4 @@
+import { ProjectFilter } from './ProjectFilter'
 import { Trash, LifecycleFilters, lifecycleLabels } from './Lifecycle'
 import { waitingForImage, mediaLabels, mediaNotice } from './upload'
 import { useState, useCallback, useEffect, useRef, type ReactNode } from 'react'
@@ -250,7 +251,13 @@ function Workspace(
   const graph = view === 'graph',
     listing = graph || view === 'doc'
   // Synchronization can update the list in the background. Keep open editors stable.
-  const watch = props.active && (listing || view === 'source') && !target && !dialog && !drawer && !full
+  const watch =
+    props.active &&
+    (listing || view === 'source' || view === 'search') &&
+    !target &&
+    !dialog &&
+    !drawer &&
+    !full
   const sequence = info.value?.seq
   useEffect(() => {
     if (!watch || sequence == null) return
@@ -635,6 +642,13 @@ function Workspace(
                   )}
                   {view === 'doc' && !!lib.docs && (
                     <div className="k-docbar">
+                      <ProjectFilter
+                        call={call}
+                        epoch={epoch}
+                        sourceId={rule.sourceId}
+                        projectId={rule.projectId}
+                        choose={(projectId) => filter({ ...rule, projectId })}
+                      />
                       {(!!lib.codeCount || !!rule.content) && (
                         <div role="group" aria-label="资料类型" className="k-content-types">
                           {Object.keys(contents).map((key) => (
@@ -650,7 +664,12 @@ function Workspace(
                         </div>
                       )}
                       <span>
-                        {rule.sourceId || rule.content || rule.query || tags.length || rule.state
+                        {rule.projectId ||
+                        rule.sourceId ||
+                        rule.content ||
+                        rule.query ||
+                        tags.length ||
+                        rule.state
                           ? '全库 '
                           : ''}
                         {lib.available} 份可用
@@ -798,6 +817,7 @@ function Workspace(
                       ))}
                       {empty &&
                       (rule.query ||
+                        rule.projectId ||
                         rule.sourceId ||
                         rule.issue ||
                         tags.length ||
@@ -933,7 +953,8 @@ function Workspace(
           initial={seed.name}
           close={close}
           save={async (name) => {
-            const criteria = view === 'search' ? { kind: 'doc', query: lookup.query } : rule
+            const criteria =
+              view === 'search' ? { kind: 'doc', query: lookup.query, projectId: lookup.projectId } : rule
             await call('collection.save', {
               name,
               rule: criteria,

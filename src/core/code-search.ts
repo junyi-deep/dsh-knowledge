@@ -105,7 +105,6 @@ export function candidates(
   limit: number,
 ) {
   const hints = new Map<string, Row>()
-  if (scope && !scope.includeCode) return hints
   const filter = scope ? scopeFilter('p', scope) : { sql: '1', args: [] }
   const visible =
     " FROM kb_code_files f JOIN kb_items p ON f.libraryId=p.libraryId AND f.id=p.id AND f.sourceId=p.sourceId AND f.revision=p.revision JOIN sync_sources a ON a.id=p.sourceId AND a.libraryId=p.libraryId AND a.deleted=0 WHERE p.libraryId=? AND p.status='available' AND p.review=0 AND " +

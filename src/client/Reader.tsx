@@ -208,7 +208,11 @@ export function Ask({
     wait(true)
     set(undefined)
     try {
-      const res = await call('model.ask', { question: query, docId: seed.id, localOnly: local }, c.signal)
+      const res = await call(
+        'model.ask',
+        { question: query, docId: seed.id, projectId: seed.projectId, localOnly: local },
+        c.signal,
+      )
       if (!c.signal.aborted) set({ ...res, question: query })
     } catch (e: any) {
       if (!c.signal.aborted) err(e.message)
