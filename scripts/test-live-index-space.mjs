@@ -47,7 +47,7 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
   if (process.env.DSH_TEST_ENGINE === '1') {
     await click('查看XERJ')
     await page
-      .getByText(/已索引 1 · 排队 0/)
+      .getByText(/XERJ · neural · 已索引 2 · 排队 0/)
       .first()
       .waitFor({ timeout: 45000 })
   }
