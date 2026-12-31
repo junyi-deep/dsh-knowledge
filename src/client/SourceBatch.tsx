@@ -1,9 +1,12 @@
 import { useState } from 'react'
-import { FolderOpen, Plus, RefreshCw, Undo2, X } from 'lucide-react'
+import { FilePlus2, FolderOpen, Plus, RefreshCw, Undo2, X } from 'lucide-react'
 import { Btn, Input } from '../ui'
 import { type PanelProps, type Row, Save } from './common'
 
 type Props = Pick<PanelProps, 'call' | 'pickDirectory'> & {
+  uploads: number
+  uploading: boolean
+  transfer: (mixed: boolean) => Promise<void>
   ensure: () => Promise<string>
   changed: () => void
   open: (id: string) => Promise<void>
@@ -16,7 +19,16 @@ type Entry = {
   result?: Row
   error?: string
 }
-export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Props) {
+export function SourceBatch({
+  call,
+  pickDirectory,
+  ensure,
+  changed,
+  open,
+  uploads,
+  uploading,
+  transfer,
+}: Props) {
   const [draft, type] = useState('')
   const [commits, track] = useState(false)
   const [branch, setBranch] = useState('')
@@ -70,6 +82,10 @@ export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Prop
     return run(async () => {
       const location = choose ? await pickDirectory() : draft
       if (!location) return
+      if (choose && uploads) {
+        type((old) => [old, location].filter(Boolean).join('\n'))
+        return
+      }
       const lines = location
         .split(/\r?\n/)
         .map((line) => line.trim())
@@ -110,53 +126,75 @@ export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Prop
   }
   return (
     <section className="k-source-batch" aria-label="跟随来源更新">
-      <label>
-        本地路径或 Git 地址
-        <textarea
-          aria-label="本地路径或 Git 地址"
-          rows={2}
-          value={draft}
-          disabled={busy}
-          onChange={(e) => type(e.target.value)}
-          placeholder="每行一个文件或目录的绝对路径，也可粘贴 Git 地址"
-        />
-      </label>
-      <div className="k-inline">
-        <Btn tip="选择目录并添加到知识库" onClick={() => add(true)} disabled={busy}>
-          <FolderOpen />
-          选择并添加目录
-        </Btn>
-        <Btn
-          tip="添加来源"
-          className={draft.trim() ? 'primary' : ''}
-          onClick={() => add()}
-          disabled={!draft.trim() || busy}
-        >
-          <Plus />
-          {busy ? '检查中…' : '添加来源'}
-        </Btn>
-      </div>
-      <details>
-        <summary data-tip="设置本地仓库跟踪方式、Git 分支和子目录">Git 选项</summary>
-        <label>
-          <input type="checkbox" checked={commits} onChange={(e) => track(e.target.checked)} />{' '}
-          本地仓库跟踪提交，忽略未提交修改
-        </label>
-        <div className="k-inline">
-          <Input
-            aria-label="Git 分支或引用"
-            placeholder="自动识别默认分支"
-            value={branch}
-            onChange={(e) => setBranch(e.target.value)}
-          />
-          <Input
-            aria-label="Git 子目录"
-            placeholder="整个仓库"
-            value={subdir}
-            onChange={(e) => setSubdir(e.target.value)}
-          />
-        </div>
-      </details>
+      {!uploading && (
+        <>
+          <label>
+            本地路径或 Git 地址
+            <textarea
+              aria-label="本地路径或 Git 地址"
+              rows={2}
+              value={draft}
+              disabled={busy}
+              onChange={(e) => type(e.target.value)}
+              placeholder="每行一个文件或目录的绝对路径，也可粘贴 Git 地址"
+            />
+          </label>
+          <div className="k-inline">
+            <Btn
+              tip={uploads ? '选择目录加入此批' : '选择目录并添加到知识库'}
+              onClick={() => add(true)}
+              disabled={busy}
+            >
+              <FolderOpen />
+              {uploads ? '选择目录' : '选择并添加目录'}
+            </Btn>
+            {uploads ? (
+              <Save
+                tip={draft.trim() ? '同时添加文件和来源' : '确认加入本库'}
+                disabled={busy}
+                run={async () => {
+                  const mixed = !!draft.trim()
+                  await Promise.all([transfer(mixed || items.length > 0), mixed ? add() : Promise.resolve()])
+                }}
+              >
+                <FilePlus2 />
+                {draft.trim() ? '同时添加文件和来源' : '加入本库 · ' + uploads + ' 份'}
+              </Save>
+            ) : (
+              <Btn
+                tip="添加来源"
+                className={draft.trim() ? 'primary' : ''}
+                onClick={() => add()}
+                disabled={!draft.trim() || busy}
+              >
+                <Plus />
+                {busy ? '检查中…' : '添加来源'}
+              </Btn>
+            )}
+          </div>
+          <details>
+            <summary data-tip="设置本地仓库跟踪方式、Git 分支和子目录">Git 选项</summary>
+            <label>
+              <input type="checkbox" checked={commits} onChange={(e) => track(e.target.checked)} />{' '}
+              本地仓库跟踪提交，忽略未提交修改
+            </label>
+            <div className="k-inline">
+              <Input
+                aria-label="Git 分支或引用"
+                placeholder="自动识别默认分支"
+                value={branch}
+                onChange={(e) => setBranch(e.target.value)}
+              />
+              <Input
+                aria-label="Git 子目录"
+                placeholder="整个仓库"
+                value={subdir}
+                onChange={(e) => setSubdir(e.target.value)}
+              />
+            </div>
+          </details>
+        </>
+      )}
       {error && (
         <p role="alert" className="k-danger">
           {error}
