@@ -1,0 +1,359 @@
+import type { Catalog } from './catalog.ts'
+import { type Store, type Row, guard, fail } from './store.ts'
+
+// Keep extraction results independent of manual decisions. All retrieval
+// paths already require kb_items.status='available', including stale indexes.
+export function initLifecycle(s: Store) {
+  s.db.exec(`
+    CREATE TABLE IF NOT EXISTS kb_removed_sources(id TEXT PRIMARY KEY, libraryId TEXT, name TEXT, enabled INTEGER, removed INTEGER);
+    CREATE TABLE IF NOT EXISTS kb_removed_libraries(libraryId TEXT PRIMARY KEY,name TEXT);
+    CREATE TABLE IF NOT EXISTS kb_lifecycle(
+      libraryId TEXT,id TEXT,ownership TEXT,base TEXT,archived INTEGER DEFAULT 0,
+      expires INTEGER DEFAULT 0,replacement TEXT DEFAULT '',removed INTEGER DEFAULT 0,
+      used INTEGER DEFAULT 0,size INTEGER DEFAULT 0,digest TEXT DEFAULT '',format TEXT DEFAULT '',
+      PRIMARY KEY(libraryId,id));
+    CREATE INDEX IF NOT EXISTS kb_deadlines ON kb_lifecycle(expires) WHERE expires>0;
+    CREATE INDEX IF NOT EXISTS kb_digest ON kb_lifecycle(libraryId,digest);
+    CREATE INDEX IF NOT EXISTS kb_title ON kb_items(libraryId,title);
+    INSERT OR IGNORE INTO kb_lifecycle(libraryId,id,ownership,base)
+      SELECT p.libraryId,p.id,CASE WHEN src.kind IN ('local','git') OR
+        (src.kind='wiki' AND json_extract(src.config,'$.mode')='full') THEN 'synced' ELSE 'managed' END,
+        p.status FROM kb_items p LEFT JOIN sync_sources src ON src.libraryId=p.libraryId AND src.id=p.sourceId
+        WHERE p.kind='doc';
+    UPDATE kb_items SET status='deleted' WHERE kind='doc' AND status<>'deleted'
+      AND libraryId IN (SELECT id FROM kb_libraries WHERE deleted=1);
+  `)
+}
+
+export function lifecycle(s: Store, library: string, id: string): Row {
+  return s.one('SELECT * FROM kb_lifecycle WHERE libraryId=? AND id=?', library, id) || fail('资料归属待核对')
+}
+
+export function visibility(record: Row) {
+  if (record.base === 'deleted' || record.base === 'missing') return record.base
+  if (record.archived) return 'archived'
+  if (record.replacement) return 'replaced'
+  if (record.expires && record.expires <= Date.now()) return 'expired'
+  return record.base
+}
+
+export function recordStatus(s: Store, library: string, id: string, source: string, base: string) {
+  s.run(
+    `INSERT INTO kb_lifecycle(libraryId,id,ownership,base)
+    VALUES(?,?,CASE WHEN EXISTS(SELECT 1 FROM sync_sources WHERE libraryId=? AND id=? AND
+      (kind IN ('local','git') OR (kind='wiki' AND json_extract(config,'$.mode')='full')))
+      THEN 'synced' ELSE 'managed' END,?)
+    ON CONFLICT(libraryId,id) DO UPDATE SET base=excluded.base,removed=0`,
+    library,
+    id,
+    library,
+    source,
+    base,
+  )
+  return visibility(lifecycle(s, library, id))
+}
+
+export function publish(c: Catalog, p: Row, status: string) {
+  const { libraryId: l, id, revision } = p,
+    s = c.s
+  s.run('UPDATE kb_items SET status=?,version=version+1 WHERE libraryId=? AND id=?', status, l, id)
+  s.index.enqueue(l, id)
+  if (s.one('SELECT 1 FROM kb_code_files WHERE libraryId=? AND id=?', l, id)) {
+    c.enqueueCode(l, id, revision, status !== 'available')
+    c.graph?.wake()
+  } else {
+    c.engine.enqueue({ libraryId: l, id, revision, kind: 'doc', deleted: status !== 'available' })
+    c.map?.wake()
+  }
+  s.touch(l, 'item.' + status, id)
+}
+
+export function manage(c: Catalog, input: Row) {
+  const s = c.s,
+    { libraryId: l, id } = input,
+    p = s.row(l, id)
+  guard(p, input)
+  if (p.kind !== 'doc' || ['deleted', 'excluded'].includes(p.status)) fail('原文已移除')
+  if (input.remove) {
+    if (lifecycle(s, l, id).ownership === 'managed') {
+      removeDocument(c, p)
+      s.run("UPDATE sync_docs SET status='deleted' WHERE sourceId=? AND id=?", p.sourceId, p.id)
+    } else exclude(c, p)
+    return { id }
+  }
+  if (input.expires != null) {
+    if (!Number.isSafeInteger(input.expires) || input.expires < 0 || input.expires > 8640000000000000)
+      fail('请检查有效期')
+    s.run('UPDATE kb_lifecycle SET expires=? WHERE libraryId=? AND id=?', input.expires, l, id)
+  } else if (typeof input.replacement === 'string') {
+    if (input.replacement) {
+      const next = s.row(l, input.replacement)
+      if (
+        next.id === id ||
+        next.kind !== 'doc' ||
+        next.status !== 'available' ||
+        next.review ||
+        next.version !== input.revision
+      )
+        fail('新版不可用或已更新，请重新选择')
+      if (
+        s.one(
+          `WITH RECURSIVE chain(id) AS (SELECT ? UNION SELECT a.id FROM kb_lifecycle a JOIN chain ON a.replacement=chain.id WHERE a.libraryId=?) SELECT 1 FROM chain WHERE id=?`,
+          id,
+          l,
+          next.id,
+        )
+      )
+        fail('替代关系不能循环')
+    }
+    s.run('UPDATE kb_lifecycle SET replacement=? WHERE libraryId=? AND id=?', input.replacement, l, id)
+  } else if (typeof input.archived === 'boolean')
+    s.run('UPDATE kb_lifecycle SET archived=? WHERE libraryId=? AND id=?', Number(input.archived), l, id)
+  else fail('请选择资料操作')
+  publish(c, p, visibility(lifecycle(s, l, id)))
+  return { id }
+}
+
+export function expireDue(c: Catalog) {
+  const s = c.s
+  const rows = s.all(
+    `SELECT p.* FROM kb_lifecycle a JOIN kb_items p USING(libraryId,id)
+    WHERE a.expires>0 AND a.expires<=? AND p.status IN ('available','error')`,
+    Date.now(),
+  )
+  if (rows.length)
+    s.tx(() => {
+      for (const p of rows) publish(c, p, 'expired')
+    })
+}
+
+export function filterLifecycle(filter: Row, where: string[], args: any[]) {
+  const now = Date.now(),
+    day = 86400000
+  if (filter.validity === 'soon') {
+    where.push('a.expires>? AND a.expires<=?')
+    args.push(now, now + 30 * day)
+  } else if (filter.validity === 'expired') {
+    where.push('a.expires>0 AND a.expires<=?')
+    args.push(now)
+  } else if (filter.validity === 'replaced') where.push("a.replacement<>''")
+  else if (filter.validity === 'current') where.push("p.status='available'")
+  if (filter.archive) where.push('a.archived=1')
+  if (filter.format) {
+    where.push('a.format=?')
+    args.push(filter.format.toLowerCase().replace(/^\./, ''))
+  }
+  if (filter.minMB) {
+    where.push('a.size>=?')
+    args.push(filter.minMB * 1048576)
+  }
+  if (filter.ownership) {
+    where.push('a.ownership=?')
+    args.push(filter.ownership)
+  }
+  if (filter.updatedSince) {
+    where.push('p.updated>=?')
+    args.push(filter.updatedSince)
+  }
+  if (filter.usedBefore) {
+    where.push('a.used<?')
+    args.push(filter.usedBefore)
+  }
+  if (filter.expiresBefore) {
+    where.push('a.expires>0 AND a.expires<?')
+    args.push(filter.expiresBefore)
+  }
+  if (filter.offline)
+    where.push(`(p.status='missing' OR EXISTS(SELECT 1 FROM sync_sources src
+    JOIN sync_runs run ON src.latestId=run.id WHERE src.id=p.sourceId AND run.status IN ('failed','waiting')))`)
+  if (filter.duplicate)
+    where.push(`a.digest<>'' AND EXISTS(SELECT 1 FROM kb_lifecycle b JOIN kb_items q USING(libraryId,id)
+    WHERE b.libraryId=a.libraryId AND b.digest=a.digest AND b.id<>p.id AND q.status NOT IN ('excluded','deleted'))`)
+  if (filter.conflict)
+    where.push(`EXISTS(SELECT 1 FROM kb_items q JOIN kb_lifecycle b USING(libraryId,id)
+    WHERE q.libraryId=p.libraryId AND q.title=p.title AND b.digest<>a.digest AND q.status NOT IN ('excluded','deleted'))`)
+}
+
+const retention = 30 * 86400000
+export function removeDocument(c: Catalog, p: Row, removed = Date.now()) {
+  const s = c.s,
+    { libraryId: l, id } = p
+  s.run('UPDATE kb_lifecycle SET removed=? WHERE libraryId=? AND id=?', removed, l, id)
+  // Prevent a completion that races removal and subsequent restoration.
+  s.run("DELETE FROM kb_media_jobs WHERE l=? AND doc=? AND state<>'done'", l, id)
+  publish(c, p, 'deleted')
+}
+
+export function removeLibrary(c: Catalog, lib: Row) {
+  const s = c.s
+  s.run('DELETE FROM kb_removed_sources WHERE libraryId=?', lib.id)
+  s.run('INSERT OR REPLACE INTO kb_removed_libraries VALUES(?,?)', lib.id, lib.name)
+  for (const p of s.all(
+    "SELECT * FROM kb_items WHERE libraryId=? AND kind='doc' AND status<>'deleted'",
+    lib.id,
+  )) {
+    removeDocument(c, p, lifecycle(s, lib.id, p.id).ownership === 'managed' ? Date.now() : 1)
+  }
+}
+
+export function trash(c: Catalog, op: string, i: Row) {
+  const s = c.s
+  const from = `FROM kb_lifecycle a JOIN kb_items p USING(libraryId,id) JOIN kb_libraries b ON b.id=a.libraryId
+    LEFT JOIN kb_removed_libraries old ON old.libraryId=b.id
+    WHERE a.ownership='managed' AND p.status='deleted' AND (a.removed=0 OR a.removed>?)
+    AND EXISTS(SELECT 1 FROM kb_versions v WHERE v.libraryId=p.libraryId AND v.id=p.id AND v.revision=p.revision)`
+  const cutoff = Date.now() - retention
+  if (op === 'trash.list') {
+    const items = s.all(
+      `SELECT p.id,p.version,p.title,p.libraryId,coalesce(old.name,b.name) libraryName,b.deleted,a.removed
+      ${from} AND instr(lower(p.title),?)>0 ORDER BY a.removed DESC,p.id LIMIT 51 OFFSET ?`,
+      cutoff,
+      String(i.query || '').toLowerCase(),
+      Math.max(0, Number(i.offset) || 0),
+    )
+    return { items: items.slice(0, 50), more: items.length > 50 }
+  }
+  return s.tx(() => {
+    const { libraryId: l, id } = i
+    const p = s.one(
+      `SELECT p.*,old.name AS previous,b.deleted ${from} AND p.libraryId=? AND p.id=?`,
+      cutoff,
+      l,
+      id,
+    )
+    if (!p) fail('资料已恢复或已清理')
+    guard(p, i)
+    if (op === 'trash.purge') {
+      if (i.confirmed !== true) fail('请确认永久删除资料')
+      s.run('UPDATE kb_lifecycle SET removed=1 WHERE libraryId=? AND id=?', l, id)
+      s.touch(l, op, id)
+      return { id }
+    }
+    if (op !== 'trash.restore') fail('未知回收站操作')
+    s.paths.require('library', l)
+    s.version(l, id, p.revision)
+    if (p.deleted) {
+      const base = String(p.previous || '恢复的资料')
+      let name = base,
+        n = 1
+      while (s.one('SELECT 1 FROM kb_libraries WHERE name=?', name))
+        name = base.slice(0, 47) + ' · 恢复 ' + n++
+      // Never restart scripts, grants or external model calls on recovery.
+      s.run('UPDATE kb_libraries SET deleted=0,name=?,model=0,version=version+1 WHERE id=?', name, l)
+      s.run('DELETE FROM kb_removed_libraries WHERE libraryId=?', l)
+      s.run('DELETE FROM kb_grants WHERE libraryId=?', l)
+      s.run('DELETE FROM kb_clients WHERE libraryId=?', l)
+    }
+    const other = s.one(
+      "SELECT 1 FROM kb_items WHERE libraryId=? AND title=? AND status NOT IN ('deleted','excluded')",
+      l,
+      p.title,
+    )
+    if (other)
+      s.run(
+        'UPDATE kb_items SET title=? WHERE libraryId=? AND id=?',
+        p.title + ' · 恢复 ' + id.slice(0, 6),
+        l,
+        id,
+      )
+    s.run(
+      `UPDATE kb_lifecycle SET removed=0,base=CASE WHEN base='deleted' THEN
+      CASE WHEN ?='' THEN 'available' ELSE 'error' END ELSE base END WHERE libraryId=? AND id=?`,
+      p.error,
+      l,
+      id,
+    )
+    if (p.sourceId !== 'manual') {
+      s.run(
+        'UPDATE sync_docs SET status=? WHERE sourceId=? AND id=?',
+        lifecycle(s, l, id).base,
+        p.sourceId,
+        id,
+      )
+    }
+    publish(c, p, visibility(lifecycle(s, l, id)))
+    return { id, libraryId: l }
+  })
+}
+
+export function exclude(c: Catalog, p: Row) {
+  const s = c.s,
+    { libraryId: l, id, sourceId } = p
+  if (!s.run("UPDATE sync_docs SET status='deleted' WHERE sourceId=? AND id=?", sourceId, id).changes)
+    fail('找不到对应来源')
+  s.run('DELETE FROM kb_media_jobs WHERE l=? AND doc=?', l, id)
+  publish(c, p, 'excluded')
+}
+export function exclusions(s: Store, l: string, sourceId: string) {
+  return s.all(
+    `SELECT d.id,d.key,d.identity FROM sync_docs d JOIN kb_items p ON p.id=d.id AND p.sourceId=d.sourceId
+    JOIN kb_lifecycle a ON p.libraryId=a.libraryId AND p.id=a.id WHERE p.libraryId=? AND p.sourceId=?
+    AND (p.status='excluded' OR (p.status='deleted' AND a.ownership='managed')) ORDER BY p.id`,
+    l,
+    sourceId,
+  )
+}
+export function reinclude(c: Catalog, i: Row) {
+  const { libraryId: l, id } = i,
+    s = c.s,
+    p = s.row(l, id)
+  guard(p, i)
+  if (p.status !== 'excluded') fail('资料已重新收录')
+  const src = s.one('SELECT * FROM sync_sources WHERE libraryId=? AND id=? AND deleted=0', l, p.sourceId)
+  if (!src) fail('知识源已移除')
+  s.run("UPDATE sync_docs SET status='missing' WHERE sourceId=? AND id=?", src.id, id)
+  s.run('UPDATE kb_lifecycle SET removed=1 WHERE libraryId=? AND id=?', l, id)
+  publish(c, p, 'deleted')
+  return { sourceId: src.id, enabled: src.enabled }
+}
+
+export function removeSource(c: Catalog, l: string, source: string) {
+  const s = c.s,
+    now = Date.now()
+  s.run(
+    'INSERT INTO kb_removed_sources SELECT id,libraryId,name,enabled,? FROM sync_sources WHERE libraryId=? AND id=?',
+    now,
+    l,
+    source,
+  )
+  for (const p of s.all(
+    "SELECT * FROM kb_items WHERE libraryId=? AND sourceId=? AND status NOT IN ('deleted','excluded')",
+    l,
+    source,
+  ))
+    removeDocument(c, p, now)
+}
+export function undoSource(c: Catalog, i: Row) {
+  const { libraryId: l, id } = i,
+    s = c.s
+  const old = s.one(
+    'SELECT * FROM kb_removed_sources WHERE libraryId=? AND id=? AND removed>?',
+    l,
+    id,
+    Date.now() - 300000,
+  )
+  if (!old) fail('撤销时间已过，请重新添加来源')
+  if (s.one('SELECT 1 FROM sync_sources WHERE libraryId=? AND name=? AND deleted=0', l, old.name))
+    fail('已有同名知识源，请先改名')
+  if (
+    !s.run(
+      'UPDATE sync_sources SET deleted=0,enabled=?,revision=revision+1,lease=lease+1 WHERE libraryId=? AND id=? AND deleted=1',
+      old.enabled,
+      l,
+      id,
+    ).changes
+  )
+    fail('来源状态已变更')
+  for (const p of s.all(
+    `SELECT p.* FROM kb_items p JOIN kb_lifecycle a USING(libraryId,id)
+    WHERE p.libraryId=? AND p.sourceId=? AND p.status='deleted' AND a.removed=?`,
+    l,
+    id,
+    old.removed,
+  )) {
+    s.run('UPDATE kb_lifecycle SET removed=0 WHERE libraryId=? AND id=?', l, p.id)
+    publish(c, p, visibility(lifecycle(s, l, p.id)))
+  }
+  s.run('DELETE FROM kb_removed_sources WHERE id=?', id)
+  return { id }
+}

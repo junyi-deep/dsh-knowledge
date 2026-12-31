@@ -1182,6 +1182,7 @@ function Manager({
   const [pages, turn] = useState<string[]>([])
   const [version, refresh] = useState(0)
   const [result, show] = useState<Row>({ items: [] })
+  const removed = useData(call, 'source.removed', {}, result.revision)
   const [busy, wait] = useState(false)
   const [error, report] = useState('')
   const [pending, updates] = useState(0)
@@ -1430,7 +1431,7 @@ function Manager({
             r.plans +
             ' 条计划，' +
             r.documents +
-            ' 份资料退出当前检索。原始文件将保留。'
+            ' 份资料退出检索。托管资料进入回收站，原始文件保留。5 分钟内可撤销。'
           : '删除「' + r.name + '」后不再触发。进行中的运行和历史仍然保留。',
       ok: view === 'source' ? '确认移除' : '确认删除',
       run: async () => {
@@ -1605,7 +1606,7 @@ function Manager({
               </Btn>
               <Btn
                 className="icon"
-                tip={item === 'source' ? '移除来源，保留知识与历史' : '删除定时任务'}
+                tip={item === 'source' ? '移除来源并停止跟踪' : '删除定时任务'}
                 onClick={() => remove(item, context)}
               >
                 <Trash2 />
@@ -1904,6 +1905,19 @@ function Manager({
             </Btn>
           )}
         </div>
+        {!run &&
+          !schedule &&
+          removed.value?.items?.map((r: Row) => (
+            <div className="sync-line" key={r.id}>
+              已停止跟踪「{r.name}」
+              <Btn
+                tip={'撤销移除「' + r.name + '」'}
+                onClick={() => action('source.change', { id: r.id, action: 'undo' }, '已恢复知识源')}
+              >
+                撤销移除
+              </Btn>
+            </div>
+          ))}
         {filters.focus && (
           <div className="sync-back">
             <Btn tip="返回上一列表" onClick={restore}>

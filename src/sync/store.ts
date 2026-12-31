@@ -7,6 +7,7 @@ export type Row = Record<string, any>
 const schema = `
 CREATE TABLE IF NOT EXISTS sync_version(version INTEGER NOT NULL);
 INSERT INTO sync_version(version) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sync_version);
+CREATE TABLE IF NOT EXISTS sync_devices(sourceId TEXT PRIMARY KEY,device TEXT);
 CREATE TABLE IF NOT EXISTS sync_meta(libraryId TEXT PRIMARY KEY,revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sync_sources(
   id TEXT PRIMARY KEY,libraryId TEXT NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL,config TEXT NOT NULL,
@@ -65,7 +66,7 @@ const policies = {
     order: ["CASE WHEN r.status='failed' THEN 0 WHEN r.status='running' THEN 1 ELSE 2 END", 's.name', 's.id'],
   },
   schedule: {
-    from: 'sync_schedules p JOIN sync_sources s ON s.id=p.sourceId LEFT JOIN sync_runs r ON r.id=p.latestId',
+    from: 'sync_schedules p JOIN sync_sources s ON s.id=p.sourceId AND s.deleted=0 LEFT JOIN sync_runs r ON r.id=p.latestId',
     select: `p.*, s.name AS sourceName,s.kind,s.enabled AS sourceEnabled,r.status,r.message,r.ended,r.id AS runId`,
     order: ['-p.enabled', 'coalesce(p.nextAt,0)', 'p.id'],
   },

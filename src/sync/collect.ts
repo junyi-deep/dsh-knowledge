@@ -99,6 +99,18 @@ export function compare(
     if (displaced?.moved.has(file)) continue
     const { key, removed } = file
     let old = byKey.get(key)
+    // A confirmed disappearance ends the document identity. The same
+    // filename returning later never inherits a previous reader's grant.
+    if (old?.status === 'deleted' && !removed) {
+      changes.push({
+        old,
+        file: { ...file, key: '.retired/' + old.id },
+        kind: '换件',
+        status: 'deleted',
+        newRevision: false,
+      })
+      old = undefined
+    }
     if (displaced && file.continues && old && seen.has(old.id)) {
       matches.push({ file })
       continue
@@ -144,7 +156,7 @@ export function compare(
   }
   const before = previous.filter((p) => p.status === 'available').length
   const massLoss = (lost: number) => full && lost > 0 && (!present.size || (lost >= 3 && lost * 2 >= before))
-  const missing = source.config.kind === 'local' ? 'missing' : 'deleted'
+  const missing: Mapping['status'] = 'deleted'
   const losses = full
     ? absent.filter((p) => !seen.has(p.id) && p.status !== missing && !p.key.startsWith('.retired/'))
     : []
@@ -268,7 +280,7 @@ export function compare(
     changes.push({
       file,
       old,
-      newRevision: changed || old?.status === 'error',
+      newRevision: changed || old?.status !== 'available',
       status: 'available',
       kind: !old
         ? '新增'
@@ -292,7 +304,7 @@ export function compare(
       )
         changes.push({
           old,
-          kind: status === 'missing' ? '失联' : '移除',
+          kind: '移除',
           status,
           newRevision: false,
           file: { ...old, format: '' },
@@ -425,6 +437,7 @@ export async function prepare(
         await publishOriginal(entry, dest, bytes.length, file.hash, signal)
         item.path = mapping.path = dest
       }
+      item.originalBytes = bytes.length
       let result
       try {
         result = await extract(file, bytes, stage, signal)

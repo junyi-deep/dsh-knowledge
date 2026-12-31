@@ -92,6 +92,7 @@ async function collect(
     status: 'available',
   }
   const prior = duplicate(s, l, hash)
+  if (!previous && prior?.status === 'deleted') fail('同一托管原件已移除，请先在回收站恢复')
   if (!previous && prior && existsSync(path) && hashData(path) === hash) {
     // Older Windows builds stored the original, but a duplicate upload used to
     // return the same extraction error indefinitely. Reuse its identity and tags.
@@ -173,6 +174,7 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
   s.paths.require('library', l)
   if (op === 'import.retry' || op === 'import.open') {
     const row = s.row(l, required(i.id))
+    check(!['deleted', 'excluded'].includes(row.status), '原文已移除')
     const meta =
       s.one('SELECT hash,format FROM kb_imports WHERE libraryId=? AND id=?', l, row.id) ||
       fail('该资料没有托管原件，请在知识源中重试')

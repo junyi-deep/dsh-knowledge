@@ -1,3 +1,13 @@
+import {
+  exclusions,
+  reinclude,
+  removeSource,
+  undoSource,
+  trash,
+  initLifecycle,
+  manage,
+  expireDue,
+} from './lifecycle.ts'
 import { CodeGraphIndex } from './code-graph.ts'
 import { semanticSegments } from './code-search.ts'
 import { CodeGraphTool } from '../search/codegraph-tool.ts'
@@ -51,6 +61,8 @@ function continuityGuards(s: Store, l: string, ids: string[]) {
        protected(id,kind,owner,value) AS (
         SELECT m.item,'tag',m.origin,m.tag FROM kb_marks m
           WHERE m.libraryId=? AND m.item IN candidates
+        UNION ALL SELECT a.id,'lifecycle','',json_array(a.archived,a.expires,a.replacement)
+          FROM kb_lifecycle a WHERE a.libraryId=? AND a.id IN candidates AND (a.archived OR a.expires OR a.replacement<>'')
         UNION ALL SELECT d.id,'description','',d.summary FROM kb_descriptions d
           WHERE d.libraryId=? AND d.id IN candidates
         UNION ALL SELECT j.value,'session',sc.session,sc.scope FROM kb_session_scope sc,json_each(sc.scope,'$.docIds') j
@@ -61,6 +73,7 @@ function continuityGuards(s: Store, l: string, ids: string[]) {
        )
        SELECT * FROM protected ORDER BY id,kind,owner,value`,
     JSON.stringify(ids),
+    l,
     l,
     l,
     l,
@@ -127,6 +140,9 @@ function open() {
     hasLibrary: (id) => !!s.one('SELECT 1 FROM kb_libraries WHERE id=? AND deleted=0', id),
     ingest: (item) => catalog.ingest(item),
     retryMedia: (l, source) => processing.retrySource(l, source),
+    exclusions: (l, id) => exclusions(s, l, id),
+    removeSource: (l, id) => removeSource(catalog, l, id),
+    undoSource: (i) => undoSource(catalog, i),
     sourceCommitted: (source, cursor) => catalog.sourceSettings(source, cursor),
     sourceEdited: (source, previous) => catalog.sourceSettings(source, undefined, previous),
     prepareVersion: s.prepareVersion.bind(s),
@@ -145,6 +161,8 @@ function open() {
   const graph: CodeGraphIndex = new CodeGraphIndex(s, tool, (l, id, rev) => catalog.enqueueCode(l, id, rev))
   tool.afterInstall = () => graph.wake()
   catalog.graph = graph
+  initLifecycle(s)
+  expireDue(catalog)
   initGrants(s)
   function modelRequest(kind: 'vision' | 'rerank', value: unknown, signal: AbortSignal): Promise<string> {
     const id = uid()
@@ -217,6 +235,15 @@ async function migrate(i: Row, signal: AbortSignal) {
   return { ok: true, warning: storage.warning || undefined }
 }
 let closed = false
+setInterval(() => {
+  if (!closed && !moving) {
+    try {
+      expireDue(catalog)
+    } catch {
+      /* root temporarily inaccessible, retry on next operation */
+    }
+  }
+}, 30000).unref()
 
 async function ask(i: Row, parent: string, signal: AbortSignal) {
   const l = i.libraryId,
@@ -329,6 +356,7 @@ async function ask(i: Row, parent: string, signal: AbortSignal) {
 }
 function change(op: string, i: Row) {
   const l = i.libraryId
+  if (op === 'item.manage') return manage(catalog, i)
   if (op === 'doc.add') {
     const text = required(i.text, 2000000)
     const id = uid()
@@ -360,6 +388,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     else fail('存储目录正在迁移，请稍后再试', 'BUSY')
   }
   if (op !== 'system.close' || actor) storage.paths.require('root')
+  expireDue(catalog)
   if (op === 'knowledge_preflight' && actor && 'sessionId' in actor)
     return sessionPreflight(catalog, actor, i, signal)
   if (actor) return catalog.agent(op, i, actor, signal)
@@ -385,6 +414,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   }
   if (op.startsWith('backup.')) return backups(s, op, i)
   const l = i.libraryId
+  if (op.startsWith('trash.')) return trash(catalog, op, i)
   if (op === 'library.sequence') return { seq: s.lib(required(l)).seq }
   if (!['library.create', 'library.list', 'grant.check'].includes(op)) s.lib(required(l))
   if (op.startsWith('media.')) return processing.call(op, i, signal)
@@ -450,6 +480,12 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     check(!(await tool.status()).phase, 'CodeGraph 正在下载，请等待完成或取消后再修改网络设置')
   if (op.startsWith('index.') || op.startsWith('network.')) return engine.call(op, i, signal)
   if (op.startsWith('import.')) return importCall(catalog, op, i, signal)
+  if (op === 'item.reinclude') {
+    const result = s.tx(() => reinclude(catalog, i))
+    if (result.enabled)
+      await sync.call('run.start', { libraryId: l, sourceId: result.sourceId, requestId: uid() }, signal)
+    return result
+  }
   if (op === 'item.get') return catalog.detail(l, i.id, i.revision)
   if (op === 'tag.analyze') return catalog.tax(op, i)
   if (op === 'browse.list') return catalog.browse(i)

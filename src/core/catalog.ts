@@ -1,3 +1,13 @@
+import { extname } from 'node:path'
+import { hash } from './store.ts'
+import {
+  removeDocument,
+  removeLibrary,
+  lifecycle,
+  recordStatus,
+  filterLifecycle,
+  expireDue,
+} from './lifecycle.ts'
 import { relevance, retrievalSettings, saveRetrieval, rerank, type Ranker } from './relevance.ts'
 import type { SearchArgs } from '../search/index.ts'
 import { recordCode, codeMeta, candidates, codePassage, blend } from './code-search.ts'
@@ -24,6 +34,18 @@ import { explainOldWordError } from '../sync/word.ts'
 import { z } from 'zod'
 
 const filterSchema = z.object({
+  validity: z.enum(['current', 'expired', 'soon', 'replaced']).optional(),
+  archive: z.boolean().optional(),
+  format: z.string().max(32).optional(),
+  ownership: z.enum(['managed', 'synced']).optional(),
+  minMB: z.number().nonnegative().optional(),
+  updatedSince: z.number().nonnegative().optional(),
+  usedBefore: z.number().nonnegative().optional(),
+  expiresBefore: z.number().nonnegative().optional(),
+  duplicate: z.boolean().optional(),
+  conflict: z.boolean().optional(),
+  offline: z.boolean().optional(),
+  content: z.enum(['code', 'docs']).optional(),
   tags: z.array(z.string()).max(32).default([]),
   all: z.boolean().default(false),
   query: z.string().max(256).default(''),
@@ -150,8 +172,39 @@ export class Catalog {
       s.lib(l)
       const existing = s.one('SELECT * FROM kb_items WHERE libraryId=? AND id=?', l, id)
       if (existing && (existing.kind !== 'doc' || existing.sourceId !== sourceId)) fail('资料标识冲突')
-      const status = item.status || 'available'
+      if (existing && item.status === 'deleted') {
+        const managed = lifecycle(s, l, id).ownership === 'managed'
+        removeDocument(this, existing, managed ? Date.now() : 1)
+        return
+      }
+      if (existing?.status === 'excluded') fail('已排除此资料，旧任务已停止')
+      if (existing && item.status === 'error' && lifecycle(s, l, id).base === 'available') {
+        s.run(
+          'UPDATE kb_items SET error=?,version=version+1 WHERE libraryId=? AND id=?',
+          '新版提取失败，暂用上次有效版本。' + (item.error || ''),
+          l,
+          id,
+        )
+        s.touch(l, 'source.failedUpdate', id)
+        return
+      }
+      const status = recordStatus(s, l, id, sourceId, item.status || 'available')
       const same = existing?.revision === revision
+      if (!same) {
+        const meta = s.one('SELECT size,format FROM kb_imports WHERE libraryId=? AND id=?', l, id)
+        s.run(
+          'UPDATE kb_lifecycle SET digest=?,size=?,format=? WHERE libraryId=? AND id=?',
+          item.text ? hash(item.text) : '',
+          meta?.size ?? item.originalBytes ?? Buffer.byteLength(item.text),
+          meta?.format ||
+            extname(item.path || title)
+              .slice(1)
+              .toLowerCase() ||
+            'md',
+          l,
+          id,
+        )
+      }
       const saved = s.one('SELECT summary FROM kb_descriptions WHERE libraryId=? AND id=?', l, id)
       const summary =
         saved?.summary ?? (item.description || (same ? existing.summary : '') || item.text.slice(0, 280))
@@ -233,8 +286,10 @@ export class Catalog {
         offline = e.message
       }
       const counts = s.one(
-        `SELECT (SELECT count(*) FROM kb_items WHERE libraryId=? AND kind='doc' AND status<>'deleted') docs,
+        `SELECT (SELECT count(*) FROM kb_items WHERE libraryId=? AND kind='doc' AND status NOT IN ('deleted','excluded')) docs,
+        (SELECT count(*) FROM kb_items WHERE libraryId=? AND kind='doc' AND status='available') available,
         (SELECT count(*) FROM kb_tags WHERE libraryId=?) tags`,
+        l,
         l,
         l,
       )
@@ -243,7 +298,7 @@ export class Catalog {
         ...counts,
         retrieval: retrievalSettings(s, l).settings,
         codeCount: s.one(
-          "SELECT count(*) n FROM kb_code_files c JOIN kb_items p ON p.libraryId=c.libraryId AND p.id=c.id WHERE p.libraryId=? AND p.status<>'deleted'",
+          "SELECT count(*) n FROM kb_code_files c JOIN kb_items p ON p.libraryId=c.libraryId AND p.id=c.id WHERE p.libraryId=? AND p.status NOT IN ('deleted','excluded')",
           l,
         )!.n,
         offline,
@@ -272,6 +327,7 @@ export class Catalog {
     if (op === 'library.delete') {
       guard(lib, i)
       if (i.name !== lib.name) fail('请核对库名')
+      removeLibrary(this, lib)
       s.run('UPDATE kb_libraries SET deleted=1,name=? WHERE id=?', l + '-archived', l)
       s.run('DELETE FROM kb_grants WHERE libraryId=?', l)
       s.run('DELETE FROM kb_clients WHERE libraryId=?', l)
@@ -301,7 +357,7 @@ export class Catalog {
         rows = s.all(
           `SELECT t.id,t.label,t.pin,t.label name,
               (SELECT COUNT(DISTINCT m.item) FROM kb_marks m JOIN kb_items p ON p.id=m.item AND p.libraryId=m.libraryId
-                WHERE m.libraryId=t.libraryId AND m.tag=t.id AND p.kind='doc' AND p.status<>'deleted') count
+                WHERE m.libraryId=t.libraryId AND m.tag=t.id AND p.kind='doc' AND p.status NOT IN ('deleted','excluded')) count
             FROM kb_tags t WHERE t.libraryId=? AND (-t.pin,t.label,t.id)>(?,?,?)
             ORDER BY -t.pin,t.label,t.id LIMIT ?`,
           l,
@@ -312,7 +368,7 @@ export class Catalog {
         )
       } else if (op === 'tag.list') {
         rows = s.all(
-          `SELECT t.*,t.label name,(SELECT COUNT(DISTINCT m.item) FROM kb_marks m JOIN kb_items p ON p.id=m.item AND p.libraryId=m.libraryId WHERE m.libraryId=t.libraryId AND m.tag=t.id AND p.kind='doc' AND p.status<>'deleted') count,
+          `SELECT t.*,t.label name,(SELECT COUNT(DISTINCT m.item) FROM kb_marks m JOIN kb_items p ON p.id=m.item AND p.libraryId=m.libraryId WHERE m.libraryId=t.libraryId AND m.tag=t.id AND p.kind='doc' AND p.status NOT IN ('deleted','excluded')) count,
     (SELECT group_concat(label,'、') FROM kb_alias WHERE libraryId=t.libraryId AND tag=t.id) aliases
     FROM kb_tags t WHERE libraryId=? AND (instr(lower(label),?) OR EXISTS (SELECT 1 FROM kb_alias a WHERE a.libraryId=t.libraryId AND a.tag=t.id AND instr(lower(a.label),?))) AND (label,id)>(?,?) ORDER BY label,id LIMIT ?`,
           l,
@@ -410,7 +466,7 @@ export class Catalog {
     } else if (op === 'item.change') {
       const p = s.row(l, id)
       guard(p, i)
-      if (p.kind !== 'doc' || p.status === 'deleted') fail('资料不存在', 'NOT_FOUND')
+      if (p.kind !== 'doc' || ['deleted', 'excluded'].includes(p.status)) fail('原文已移除', 'NOT_FOUND')
       if (i.tags == null && i.summary == null) fail('请提供标签或摘要')
       if (i.tags) {
         if (p.sourceId === 'manual')
@@ -460,7 +516,8 @@ export class Catalog {
           'EXISTS (SELECT 1 FROM kb_code_files cf WHERE cf.libraryId=p.libraryId AND cf.id=p.id)',
       )
     if (i.onlyAvailable) where.push("p.status='available'")
-    else where.push("p.status<>'deleted'")
+    else where.push(i.excluded ? "p.status='excluded'" : "p.status NOT IN ('deleted','excluded')")
+    filterLifecycle(filter, where, args)
     if (i.verified) where.push('p.review=0')
     if (i.issue) where.push("p.status IN ('missing','error')")
     if (i.scope) {
@@ -502,11 +559,11 @@ export class Catalog {
       args.push(pg.after.ts, pg.after.id)
     }
     const rows = s.all(
-      `SELECT p.id,p.title,p.kind,p.status,p.revision,p.version,p.updated,p.review,p.error,p.sourceId,
+      `SELECT p.id,p.title,p.kind,p.status,p.revision,p.version,p.updated,p.review,p.error,p.sourceId,a.size,a.digest,a.expires,a.archived,a.ownership,
     (SELECT name FROM sync_sources a WHERE a.id=p.sourceId AND a.libraryId=p.libraryId) source,
     EXISTS(SELECT 1 FROM kb_dirty d WHERE d.libraryId=p.libraryId AND d.id=p.id) indexing,
     (SELECT json_extract(meta,'$.level') FROM kb_extract e WHERE e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision) quality,
-    substr(p.summary,1,160) summary FROM kb_items p WHERE ${where.join(' AND ')} ORDER BY p.updated DESC,p.id DESC LIMIT ?`,
+    substr(p.summary,1,160) summary FROM kb_items p JOIN kb_lifecycle a USING(libraryId,id) WHERE ${where.join(' AND ')} ORDER BY p.updated DESC,p.id DESC LIMIT ?`,
       ...args,
       n + 1,
     )
@@ -588,11 +645,19 @@ export class Catalog {
   detail(l: string, id: string, revision?: string): Row {
     const s = this.s,
       p = s.row(l, id)
-    if (p.kind !== 'doc' || p.status === 'deleted') fail('资料不存在', 'NOT_FOUND')
+    if (p.kind !== 'doc' || ['deleted', 'excluded'].includes(p.status)) fail('原文已移除', 'NOT_FOUND')
+    if (
+      revision &&
+      revision !== p.revision &&
+      !s.one('SELECT 1 FROM kb_versions WHERE libraryId=? AND id=? AND revision=?', l, id, revision)
+    )
+      fail('版本已更新，无法核对原文')
     const v = s.version(l, id, revision || p.revision)
+    s.run('UPDATE kb_lifecycle SET used=? WHERE libraryId=? AND id=?', Date.now(), l, id)
     const { folderId, star, ...doc } = p
     return {
       ...doc,
+      lifecycle: lifecycle(s, l, id),
       ...this.mediaInfo(l, p),
       code: codeMeta(s, l, id, v.revision),
       error: explainOldWordError(p.error),
@@ -713,6 +778,7 @@ export class Catalog {
       }
     }
     signal?.throwIfAborted()
+    expireDue(this)
     verifyScope?.()
     const filter = {
       libraryId: l,
@@ -869,6 +935,7 @@ export class Catalog {
     return docs
   }
   async agent(op: string, i: Row, actor: Actor, signal?: AbortSignal) {
+    expireDue(this)
     const scopes = () => this.grants(actor).filter((g) => !i.libraryId || g.libraryId === i.libraryId)
     const allowed = scopes()
     if (!allowed.length) fail('该调用没有可读知识库', 'FORBIDDEN')

@@ -1,0 +1,366 @@
+import { useState } from 'react'
+import { Ellipsis } from 'lucide-react'
+import { Btn, Input, Menu, Modal } from '../ui'
+import { useData, Choose, Filter, Save, usePages, type Row, type Shared } from './common'
+
+export const lifecycleLabels: Row = {
+  archived: '已归档',
+  expired: '已过期',
+  replaced: '已被替代',
+  excluded: '已排除',
+}
+function localDate(value: number) {
+  if (!value) return ''
+  const d = new Date(value)
+  return new Date(value - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+}
+function endDate(value: string) {
+  if (!value) return 0
+  const d = new Date(value + 'T00:00:00')
+  return d.setDate(d.getDate() + 1)
+}
+type Actions = Pick<Shared, 'call' | 'refresh' | 'notify'> & { data: Row; close: () => void }
+export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
+  const a = d.lifecycle
+  const [modal, show] = useState('')
+  const [date, set] = useState(a.expires ? localDate(a.expires - 1) : '')
+  const [query, search] = useState('')
+  const { items, pager } = usePages(call, modal === 'replacement' ? 'browse.list' : '', {
+    onlyAvailable: true,
+    verified: true,
+    query,
+    limit: 20,
+  })
+  const cancel = () => show('')
+  async function manage(options: Row) {
+    await call('item.manage', { id: d.id, expectedRevision: d.version, ...options })
+    cancel()
+    if (options.remove) {
+      close()
+      notify(
+        a.ownership === 'managed' ? '已移至回收站，30 天内可恢复' : '已排除，原件保留。可在筛选中重新收录。',
+      )
+    }
+    refresh()
+  }
+  const action = (label: string, options: Row) => ({
+    label,
+    action: () => void manage(options).catch((e) => notify(e.message)),
+  })
+  return (
+    <div className="k-inline">
+      <Menu
+        tip="管理资料有效性与收录"
+        items={[
+          action(a.archived ? '取消归档' : '归档', { archived: !a.archived }),
+          ...(a.expires ? [action('清除有效期', { expires: 0 })] : []),
+          ...(!a.expires || a.expires > Date.now() ? [action('标记过期', { expires: Date.now() })] : []),
+          { label: '设置有效期', action: () => show('date') },
+          ...(a.replacement ? [action('取消替代', { replacement: '' })] : []),
+          { label: '指定新版', action: () => show('replacement') },
+          action(a.ownership === 'managed' ? '移至回收站' : '排除此资料', { remove: true }),
+        ]}
+      >
+        <Ellipsis />
+        管理资料
+      </Menu>
+      <span className="k-hint">{a.ownership === 'managed' ? '托管资料' : '同步资料'}</span>
+      {!!lifecycleLabels[d.status] && <span className="k-hint">{lifecycleLabels[d.status]}</span>}
+      {a.expires > Date.now() && <span className="k-hint">有效至 {localDate(a.expires - 1)}</span>}
+      {modal === 'date' && (
+        <Modal
+          title="设置有效期"
+          description="截止日当天仍有效。到期后退出默认问答，仍可从资料列表查阅。"
+          close={cancel}
+        >
+          <Input type="date" aria-label="有效期截止日" value={date} onChange={(e) => set(e.target.value)} />
+          <Save disabled={!date} tip="保存有效期" run={() => manage({ expires: endDate(date) })}>
+            保存
+          </Save>
+        </Modal>
+      )}
+      {modal === 'replacement' && (
+        <Modal
+          title="指定新版"
+          description="当前资料退出默认问答。新版沿用其自身的标签和访问权限。"
+          close={cancel}
+        >
+          <Filter query={query} set={search} hint="搜索可用资料" />
+          <div className="k-choices scroll">
+            {items
+              .filter((r) => r.id !== d.id)
+              .map((r) => (
+                <Btn
+                  key={r.id}
+                  className="nav"
+                  tip={'由「' + r.title + '」替代'}
+                  onClick={() =>
+                    void manage({ replacement: r.id, revision: r.version }).catch((e) => notify(e.message))
+                  }
+                >
+                  <span className="k-truncate">
+                    {r.title} · {r.source || '手动添加'}
+                  </span>
+                </Btn>
+              ))}
+            {!items.some((r) => r.id !== d.id) && <p className="k-hint">没有可用新版。可先添加新资料。</p>}
+          </div>
+          {pager}
+        </Modal>
+      )}
+    </div>
+  )
+}
+export function LifecycleFilters({
+  call,
+  rule,
+  apply,
+  close,
+}: {
+  call: Shared['call']
+  rule: Row
+  apply: (r: Row) => void
+  close: () => void
+}) {
+  const [r, set] = useState(rule)
+  const [source, choose] = useState(false)
+  const patch = (key: string, value: unknown) => set({ ...r, [key]: value || undefined })
+  const [excluded, show] = useState(false)
+  const { items, pager } = usePages(call, excluded ? 'browse.list' : '', { excluded: true })
+  return (
+    <Modal title="筛选资料" close={close}>
+      <div
+        className="scroll"
+        style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fit,minmax(158px,1fr))' }}
+      >
+        <label>
+          有效性
+          <select
+            aria-label="有效性"
+            value={r.validity || ''}
+            onChange={(e) => patch('validity', e.target.value)}
+          >
+            <option value="">全部</option>
+            <option value="current">当前可用</option>
+            <option value="soon">30 天内到期</option>
+            <option value="expired">已过期</option>
+            <option value="replaced">已被替代</option>
+          </select>
+        </label>
+        <label>
+          保管方式
+          <select
+            aria-label="保管方式"
+            value={r.ownership || ''}
+            onChange={(e) => patch('ownership', e.target.value)}
+          >
+            <option value="">全部</option>
+            <option value="managed">托管资料</option>
+            <option value="synced">同步资料</option>
+          </select>
+        </label>
+        <Btn tip="选择筛选知识源" onClick={() => choose(true)}>
+          {r.sourceName || (r.sourceId ? '已选来源' : '选择知识源')}
+        </Btn>
+        {r.sourceId && (
+          <Btn tip="清除来源条件" onClick={() => set({ ...r, sourceId: undefined, sourceName: undefined })}>
+            全部来源
+          </Btn>
+        )}
+        <label>
+          文件格式
+          <Input
+            maxLength={32}
+            placeholder="如 PDF"
+            value={r.format || ''}
+            onChange={(e) => patch('format', e.target.value)}
+          />
+        </label>
+        <label>
+          最小大小（MiB）
+          <Input
+            type="number"
+            min={0}
+            step="any"
+            value={r.minMB || ''}
+            onChange={(e) => patch('minMB', Math.max(0, Number(e.target.value)))}
+          />
+        </label>
+        {[
+          ['updatedSince', '更新起始日'],
+          ['usedBefore', '最后使用不晚于'],
+          ['expiresBefore', '有效期不晚于'],
+        ].map(([key, label]) => (
+          <label key={key}>
+            {label}
+            <Input
+              type="date"
+              value={r[key] ? localDate(r[key] - (key === 'updatedSince' ? 0 : 1)) : ''}
+              onChange={(e) =>
+                patch(
+                  key,
+                  key === 'updatedSince' ? Date.parse(e.target.value + 'T00:00:00') : endDate(e.target.value),
+                )
+              }
+            />
+          </label>
+        ))}
+        {[
+          ['archive', '已归档'],
+          ['duplicate', '重复正文'],
+          ['conflict', '同名内容冲突'],
+          ['offline', '来源异常'],
+        ].map(([key, label]) => (
+          <label className="k-inline" key={key}>
+            <input type="checkbox" checked={!!r[key]} onChange={(e) => patch(key, e.target.checked)} />
+            {label}
+          </label>
+        ))}
+      </div>
+      <footer className="k-inline">
+        <Btn tip="管理排除项" onClick={() => show(true)}>
+          已排除
+        </Btn>
+        <Btn tip="清除全部筛选" onClick={() => set({ kind: 'doc' })}>
+          清除条件
+        </Btn>
+        <Btn className="primary ml-auto" tip="应用资料筛选" onClick={() => apply(r)}>
+          应用
+        </Btn>
+      </footer>
+      {excluded && (
+        <Modal
+          title="已排除"
+          close={() => show(false)}
+          description="重新收录会核对来源当前范围与内容。已停用来源将在启用后更新。"
+        >
+          <div className="scroll k-choices">
+            {items.map((p) => (
+              <div className="k-inline" key={p.id}>
+                <span className="k-truncate">
+                  {p.title} · {p.source}
+                </span>
+                <Save
+                  tip={'重新收录「' + p.title + '」'}
+                  run={async () => {
+                    await call('item.reinclude', { id: p.id, expectedRevision: p.version })
+                    apply({ kind: 'doc' })
+                  }}
+                >
+                  重新收录
+                </Save>
+              </div>
+            ))}
+            {!items.length && <p>本库没有排除项。</p>}
+          </div>
+          {pager}
+        </Modal>
+      )}
+      {source && (
+        <Choose
+          title="选择知识源"
+          op="source.list"
+          call={call}
+          close={() => choose(false)}
+          select={(v) => {
+            set({ ...r, sourceId: v.id, sourceName: v.name })
+            choose(false)
+          }}
+        />
+      )}
+    </Modal>
+  )
+}
+
+export function Trash({
+  call,
+  close,
+  done,
+}: {
+  call: Shared['call']
+  close: () => void
+  done: (id: string) => void
+}) {
+  const [query, set] = useState(''),
+    [offset, page] = useState(0),
+    [epoch, tick] = useState(0),
+    [purge, ask] = useState<Row>()
+  const { value, error } = useData(call, 'trash.list', { query, offset }, epoch)
+  function input(p: Row) {
+    return { id: p.id, expectedRevision: p.version, libraryId: p.libraryId }
+  }
+  return (
+    <Modal
+      title="回收站"
+      close={close}
+      description="仅保留托管资料，移除 30 天后清理。恢复不会重新授予已撤销的权限。"
+    >
+      <Filter
+        hint="搜索已移除的资料"
+        query={query}
+        set={(v) => {
+          set(v)
+          page(0)
+        }}
+      />
+      <div className="scroll k-choices">
+        {value?.items.map((p: Row) => (
+          <div className="k-inline" key={p.libraryId + p.id}>
+            <div className="k-truncate" style={{ flex: 1 }}>
+              {p.title}
+              <div className="k-hint k-truncate">
+                {p.libraryName}
+                {!!p.deleted && '（库已移除）'} ·{' '}
+                {p.removed ? localDate(p.removed + 30 * 86400000) + ' 到期' : '旧版移除记录，长期保护'}
+              </div>
+            </div>
+            <Save
+              tip={'恢复「' + p.title + '」'}
+              run={async () => {
+                await call('trash.restore', input(p))
+                done(p.libraryId)
+              }}
+            >
+              恢复
+            </Save>
+            <Btn className="k-danger" tip={'永久删除「' + p.title + '」'} onClick={() => ask(p)}>
+              永久删除
+            </Btn>
+          </div>
+        ))}
+        {error || (!value ? '读取中…' : !value.items.length ? '没有待恢复的资料' : '')}
+      </div>
+      <footer>
+        {offset > 0 && (
+          <Btn tip="上一页" onClick={() => page(offset - 50)}>
+            上一页
+          </Btn>
+        )}
+        {value?.more && (
+          <Btn tip="下一页" onClick={() => page(offset + 50)}>
+            下一页
+          </Btn>
+        )}
+      </footer>
+      {purge && (
+        <Modal
+          title="永久删除资料？"
+          description={'「' + purge.title + '」将无法恢复。'}
+          close={() => ask(undefined)}
+        >
+          <Save
+            className="k-danger"
+            tip="确认永久删除"
+            run={async () => {
+              await call('trash.purge', { ...input(purge), confirmed: true })
+              ask(undefined)
+              tick(epoch + 1)
+            }}
+          >
+            永久删除
+          </Save>
+        </Modal>
+      )}
+    </Modal>
+  )
+}

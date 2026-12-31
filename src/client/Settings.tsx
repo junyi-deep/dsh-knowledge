@@ -892,7 +892,7 @@ export function Settings(
             <NameDialog
               title="输入库名以确认移除"
               label="移除"
-              description="停止同步并撤销授权。库数据保留在本机，原件和已导出副本不受影响。"
+              description="停止同步并撤销授权。托管资料移入回收站，保留 30 天。同步资料将清退，外部原件和导出文件不受影响。"
               close={() => show(false)}
               save={async (name) => {
                 await call('library.delete', { name, expectedRevision: lib.version })

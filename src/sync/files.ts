@@ -213,7 +213,7 @@ export async function scan(
   )
   if (isFile && !rows.length)
     throw new SyncFailure('无法收录所选文件，' + (skippedItems[0]?.reason || '请检查读取权限'))
-  return { rows, skipped: skippedItems.length, skippedItems, full: true }
+  return { rows, skipped: skippedItems.length, skippedItems, full: true, device: String(root.dev) }
 }
 
 function plainText(html: string) {
