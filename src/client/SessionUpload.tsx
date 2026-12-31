@@ -42,13 +42,13 @@ export function SessionUpload({call,sessionId,snapshot,disabled}:{
     let expectedRevision=snapshot.version
     try {
       const library=await call('grant.target',{sessionId,expectedRevision,libraryId,explicit:!!target},signal)
-      for(const [index,file] of files.entries()){
+      let reset=true;for(const [index,file] of files.entries()){
         if(signal.aborted)break
         try {
           const result=await importFile(call,library.id,file,{signal,onProgress:n=>publish(`${index+1}/${files.length} · ${n}%`)})
           signal.throwIfAborted()
-          const grant=await call('grant.pick',{sessionId,libraryId:library.id,expectedRevision,item:{kind:'doc',id:result.id,sourceId:'manual',revision:result.revision}},signal)
-          expectedRevision=grant.version
+          const grant=await call('grant.pick',{sessionId,libraryId:library.id,expectedRevision,reset,item:{kind:'doc',id:result.id,sourceId:'manual',revision:result.revision}},signal)
+          reset=false;expectedRevision=grant.version
           tick++
           publish('正在添加…')
           if(result.error) errors.push(file.name+' · '+result.error)

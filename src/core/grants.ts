@@ -37,7 +37,7 @@ const scope = z.strictObject({
   tagIds: ids,
 })
 const stored = scope.extend({ deep: z.boolean().optional(), schema: z.literal(2).optional() })
-export type DocumentScope = Partial<z.infer<typeof scope>> & {picks?:Picked[]}
+export type DocumentScope = Partial<z.infer<typeof scope>> & {picks?:Picked[]; strict?:boolean}
 
 // Explicit full-library access is independent of the old page permission.
 // Only opaque identifiers belonging to this library may be selected.
@@ -71,6 +71,11 @@ export function rawScope(s: Store, l: string, input: unknown, previous?: string)
 // Include sources or tags dynamically, even after a sync. Recheck the scope for
 // every read, not only on search, including when a tag is removed from a document.
 export function scopeFilter(alias: string, raw: DocumentScope):{sql:string,args:string[]} {
+  if(raw.strict){
+    const full=scopeFilter(alias,{...raw,strict:false})
+    const chosen=picksFilter(alias,(raw.picks||[]).filter(p=>p.focus))
+    return {sql:'(('+full.sql+') AND '+chosen.sql+')',args:[...full.args,...chosen.args]}
+  }
   if (raw.picks?.length) {
     const {picks,...rest}=raw
     const base=scopeFilter(alias,rest)
@@ -179,7 +184,15 @@ export function actorGrants(s: Store, actor: Actor): Row[] {
     WHERE g.session=? AND l.deleted=0 AND (a.scope IS NOT NULL OR k.picks IS NOT NULL) ORDER BY g.libraryId`,
           actor.sessionId,
         )
-  return rows.map((r) => expand(s, r))
+  if('clientId' in actor)return rows.map(r=>expand(s,r))
+  const options=sessionOptions(s,actor.sessionId)
+  return rows.map(r=>sessionScope(s,r,options)).filter(r=>!r.raw.strict||r.focus)
+}
+function sessionScope(s: Store,r:Row,options:Row,describe=false):Row{
+  const grant=expand(s,r,describe)
+  const raw={...grant.raw,strict:!!options.strict}
+  const focus=raw.picks?.some((p:Picked)=>p.focus)?{...raw,strict:true}:undefined
+  return {...grant,raw,focus,generation:options.version}
 }
 export function eligible(s: Store, g: Row, id: string, revision?: string) {
   if (!g.raw) return
@@ -460,6 +473,12 @@ function retrievalMode(s: Store, session: string) {
 
 // The owner can open local matches. Tool callers only get ordinary tool
 // results after approval. A preflight ticket cannot be used by knowledge_read.
+export function searchPasses(grants:Row[]){
+  return [
+    ...grants.filter(g=>g.focus&&!g.raw.strict).map(g=>({g,scope:g.focus,priority:true})),
+    ...grants.map(g=>({g,scope:g.raw,priority:false}))
+  ]
+}
 export async function sessionPreflight(
   catalog: Catalog,
   actor: { sessionId: string },
@@ -496,14 +515,14 @@ export async function sessionPreflight(
   const deadline = Date.now() + 950
   let failed = false
   outer: for (const term of terms) {
-    for (const g of grants) {
+    for (const {g,scope} of searchPasses(grants)) {
       if (!g.raw) continue
       if (Date.now() > deadline) {
         failed = true
         break outer
       }
       try {
-        const result = await catalog.search(g.libraryId, term, 2, signal, true, g.raw, true)
+        const result = await catalog.search(g.libraryId, term, 2, signal, true, scope, true)
         let matches = checks.get(g.libraryId)
         if (!matches) {
           const { settings } = retrievalSettings(s, g.libraryId)
@@ -563,7 +582,9 @@ function updateGrant(s: Store, session: string, input: Row) {
   const version = (current?.version ?? 0) + 1
   // Keep the legacy column off. It never conveys document rights, even if an
   // older plugin version subsequently opens this database.
-  s.run("INSERT OR REPLACE INTO kb_grants VALUES(?,?, 'off',?)", session, l, version)
+  s.run("INSERT INTO kb_grants VALUES(?,?, 'off',?) ON CONFLICT(session,libraryId) DO UPDATE SET access='off', version=excluded.version", session,l,version)
+  s.run('DELETE FROM kb_session_scope WHERE session=? AND libraryId=?',session,l)
+  if (!serialized) s.run('DELETE FROM kb_session_picks WHERE session=? AND libraryId=?',session,l)
   if (serialized) s.run('INSERT INTO kb_session_scope VALUES(?,?,?)', session, l, serialized)
   bumpSession(s,session)
   s.touch(l, serialized ? 'grant.read' : 'grant.off', session)
@@ -573,7 +594,7 @@ function updateGrant(s: Store, session: string, input: Row) {
 // The ordinary page and the bulk action share one filter. Bulk selection
 // snapshots explicit IDs at click time, never a wildcard over future sources.
 function choices(s: Store, i: Row) {
-  if(i.kind==='doc')return documentChoices(s,i)
+  if(i.kind==='doc'||i.kind==='project')return documentChoices(s,i)
   const kind = z.enum(['source', 'library']).parse(i.kind)
   const query = String(i.query ?? '')
     .trim()
@@ -590,13 +611,12 @@ function choices(s: Store, i: Row) {
        WHERE l.deleted=0 AND src.deleted=0 AND (instr(lower(src.name),?)${scoped ? '' : ' OR instr(lower(l.name),?)'})`
   const where = from + (scoped ? ' AND l.id=?' : '')
   const args = [query, ...(!library && !scoped ? [query] : []), ...(scoped ? [i.libraryId] : [])]
+  const fields=library?"l.id,l.name,l.id libraryId,l.version revision,'library' kind,1 code":"src.id,src.name,src.libraryId,l.name libraryName,src.revision,'source' kind,1 code"
   if (i.all === true) {
-    const fields = library ? 'l.id' : 'src.id,src.libraryId,src.name'
     const items = s.all('SELECT ' + fields + ' ' + where, ...args)
     return { items, total: items.length }
   }
   const total = s.one('SELECT count(*) n ' + where, ...args)!.n
-  const fields = library ? 'l.id,l.name' : 'src.id,src.name,src.libraryId,l.name libraryName'
   const order = library ? 'l.name,l.id' : 'l.name,src.name,src.id'
   const items = s.all(`SELECT ${fields} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`, ...args, n, cursor)
   return { items, total, ...(cursor + n < total ? { nextCursor: String(cursor + n) } : {}) }
@@ -617,10 +637,13 @@ export function grantCall(s: Store, op: string, i: Row): Row {
   const session = required(i.sessionId, 256),
     actor = { sessionId: session }
   if (op === 'grant.pick') {
-    const grants = actorGrants(s,actor)
-    guard(sessionOptions(s,session),i)
-    for(const change of i.groups||[i])
-      recordSelection(s,session,{...change,expectedRevision:sessionOptions(s,session).version},(l,id)=>grants.some(g=>g.libraryId===l && eligible(s,{...g,raw:{...g.raw,picks:undefined}},id)))
+    recordSelection(s,session,i,(libraryId,p)=>{
+      const scope=s.one('SELECT scope FROM kb_session_scope WHERE session=? AND libraryId=?',session,libraryId)?.scope
+      if(!scope)return false
+      const base=expand(s,{libraryId,scope})
+      if(p.kind==='doc')return !!eligible(s,base,p.id)
+      return (!p.code||base.raw.includeCode) && (base.raw.all||base.raw.sourceIds.includes(p.sourceId||p.id))
+    })
     turns.get(s)?.delete(session)
     return {version:sessionOptions(s,session).version}
   }
@@ -666,10 +689,11 @@ export function grantCall(s: Store, op: string, i: Row): Row {
       session,
     )
     const versions = Object.fromEntries(rows.map((row) => [row.libraryId, row.version]))
+    const options=sessionOptions(s,session)
     const grants: Row[] = rows
       .filter((row) => row.scope || row.picks)
       .map((row) => {
-        const grant = expand(s, row, true)
+        const grant = sessionScope(s,row,options,true)
         return { ...grant, visibility: visibility(s, grant) }
       })
     const hits: Row[] = []
@@ -707,7 +731,7 @@ export function grantCall(s: Store, op: string, i: Row): Row {
       const {sql,args}=scopeFilter('p',g.raw)
       count+=s.one(`SELECT count(*) n FROM kb_items p WHERE p.libraryId=? AND p.kind='doc' AND p.status='available' AND p.review=0 AND ${sql}`,g.libraryId,...args)!.n
     }
-    return { ...targets(s,session),count,version:sessionOptions(s,session).version,versions, grants, hits, localHits, mode: retrievalMode(s, session) }
+    return { ...targets(s,session),count,strict:!!options.strict,version:options.version,versions, grants, hits, localHits, mode: retrievalMode(s, session) }
   }
   const l = required(i.libraryId)
   if (op === 'grant.citation') {
@@ -743,7 +767,8 @@ export function grantCall(s: Store, op: string, i: Row): Row {
     }
   }
   const row = s.one(
-    `SELECT g.libraryId,g.access,g.version,a.scope FROM kb_grants g
+    `SELECT g.libraryId,g.access,g.version,a.scope,k.picks FROM kb_grants g
+    LEFT JOIN kb_session_picks k ON k.libraryId=g.libraryId AND k.session=g.session
     LEFT JOIN kb_session_scope a ON a.libraryId=g.libraryId AND a.session=g.session WHERE g.libraryId=? AND g.session=?`,
     l,
     session,

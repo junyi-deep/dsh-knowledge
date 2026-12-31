@@ -53,59 +53,127 @@ export function uploadTarget(c: Catalog, i: Row) {
   return c.tax('library.create',{name})
 }
 
+const idSchema = z.string().min(1).max(512)
 const choice=z.strictObject({
-  id:z.string().min(1).max(512),kind:z.literal('doc'),
-  sourceId:z.string().min(1).max(512),revision:z.string().min(1).max(512),
+  id:idSchema, kind:z.enum(['doc','project','source','library']),
+  sourceId:idSchema.optional(),revision:idSchema, code:z.boolean().default(false)
 })
-export type Picked = z.infer<typeof choice> & {added:boolean}
+export type Picked = z.infer<typeof choice> & {added:boolean; focus:boolean}
+type Item=z.infer<typeof choice>
 export function picksFilter(alias:string,picks:Picked[]) {
-  return {
-    sql:`EXISTS (SELECT 1 FROM json_each(?) pick WHERE json_extract(pick.value,'$.id')=${alias}.id AND json_extract(pick.value,'$.sourceId')=${alias}.sourceId)`,
-    args:[JSON.stringify(picks)],
+  const terms:string[]=[], args:string[]=[]
+  for (const code of [false,true]) {
+    const group=picks.filter(p=>p.code===code)
+    if (!group.length)continue
+    const conditions:string[]=[]
+    if (group.some(p=>p.kind==='library')) conditions.push('1')
+    else {
+      for(const kind of ['doc','source','project'] as const){
+        const selected=group.filter(p=>p.kind===kind)
+        if (!selected.length)continue
+        if(kind==='doc'){
+          conditions.push(`(${alias}.id,${alias}.sourceId) IN (SELECT json_extract(value,'$.id'),json_extract(value,'$.sourceId') FROM json_each(?))`)
+          args.push(JSON.stringify(selected))
+        }else if(kind==='source'){
+          conditions.push(`${alias}.sourceId IN (SELECT value FROM json_each(?))`)
+          args.push(JSON.stringify(selected.map(p=>p.id)))
+        }else{
+          conditions.push(`EXISTS(SELECT 1 FROM kb_projects pr WHERE pr.libraryId=${alias}.libraryId AND pr.id=${alias}.id AND pr.sourceId=${alias}.sourceId AND pr.projectId IN (SELECT value FROM json_each(?)))`)
+          args.push(JSON.stringify(selected.map(p=>p.id)))
+        }
+      }
+    }
+    const allowed=code?'1':`NOT EXISTS(SELECT 1 FROM kb_code_files cf WHERE cf.libraryId=${alias}.libraryId AND cf.id=${alias}.id)`
+    terms.push('('+allowed+' AND ('+conditions.join(' OR ')+'))')
   }
+  const live=`(${alias}.sourceId='manual' OR EXISTS(SELECT 1 FROM sync_sources src WHERE src.libraryId=${alias}.libraryId AND src.id=${alias}.sourceId AND src.deleted=0))`
+  return {sql:terms.length?'('+live+' AND ('+terms.join(' OR ')+'))':'0',args}
 }
-export function pickedDetails(s:Store, libraryId:string, picks:Picked[]) {
-  return picks.map(p=> {
-    const row=s.one('SELECT title name,status,revision FROM kb_items WHERE libraryId=? AND id=? AND sourceId=?',libraryId,p.id,p.sourceId)
-    return {...p,...(row || {name:'资料已移除',status:'deleted'}),libraryId}
+const title="CASE WHEN a.kind IN ('local','git') THEN coalesce(d.key,p.title) ELSE p.title END"
+const joinSource=` LEFT JOIN sync_sources a ON a.libraryId=p.libraryId AND a.id=p.sourceId AND a.deleted=0
+  LEFT JOIN sync_docs d ON d.id=p.id AND d.sourceId=p.sourceId `
+const projectTitle="CASE WHEN pr.root='.' THEN a.name ELSE a.name||' · '||pr.root END"
+function detail(s:Store,l:string,p:Item){
+  if(p.kind==='library')return s.one('SELECT name,version revision FROM kb_libraries WHERE id=? AND deleted=0 AND id=?',l,p.id)
+  if(p.kind==='source')return s.one('SELECT name,revision FROM sync_sources WHERE libraryId=? AND deleted=0 AND id=?',l,p.id)
+  if(p.kind==='project')return s.one(`SELECT ${projectTitle} name,a.revision FROM kb_projects pr JOIN sync_sources a ON a.id=pr.sourceId AND a.libraryId=pr.libraryId AND a.deleted=0 WHERE pr.libraryId=? AND pr.projectId=? AND pr.sourceId=? LIMIT 1`,l,p.id,p.sourceId||'')
+  return s.one(`SELECT ${title} name,p.status,p.revision,p.review,p.kind,
+    EXISTS(SELECT 1 FROM kb_code_files c WHERE c.libraryId=p.libraryId AND c.id=p.id) code
+    FROM kb_items p ${joinSource} WHERE p.libraryId=? AND p.id=? AND p.sourceId=? AND (p.sourceId='manual' OR a.id IS NOT NULL)`,l,p.id,p.sourceId||'')
+}
+export function pickedDetails(s:Store,libraryId:string,picks:Picked[]){
+  return picks.map(p=>{
+    const row=detail(s,libraryId,p)
+    return {...p,libraryId,name:row?.name||'已移除',status:row?.status||(row?'available':'deleted')}
   })
 }
-export function recordSelection(s:Store, session:string, i:Row, covered:(l:string,id:string)=>boolean) {
+
+const edit=z.object({libraryId:idSchema,changes:z.array(z.object({
+  item:choice,add:z.boolean(),focus:z.boolean().default(true)
+}))})
+// Only owners reach this operation. Never feed session choices into the MCP
+// scope parser. Both grant and focus edits commit against a single session version.
+export function recordSelection(s:Store,session:string,i:Row,covered:(l:string,p:Item)=>boolean) {
   guard(sessionOptions(s,session),i)
-  const l = required(i.libraryId)
-  s.lib(l)
-  const previous=s.one('SELECT picks FROM kb_session_picks WHERE session=? AND libraryId=?',session,l)
-  const picks:Picked[]=JSON.parse(previous?.picks||'[]')
-  for(const input of i.changes||[{item:i.item,add:true}]){
-  const p=choice.parse(input.item)
-  const index=picks.findIndex(x=>x.kind===p.kind && x.id===p.id)
-  if(input.add===false) {
-    if(index>=0)picks.splice(index,1)
-    continue
+  const changes=z.array(edit).parse(i.groups||[{libraryId:i.libraryId,changes:[{item:i.item,add:true}]}])
+  const all=new Map<string,Picked[]>(s.all('SELECT libraryId,picks FROM kb_session_picks WHERE session=?',session).map(r=>[r.libraryId,JSON.parse(r.picks)]))
+  const before=new Map([...all].map(([l,items])=>[l,JSON.stringify(items)]))
+  if (i.reset===true) for(const items of all.values())for(const p of items)p.focus=false
+  for(const {libraryId:l,changes:items} of changes){
+    s.lib(l)
+    const picks=all.get(l)||[]
+    for(const {item:p,add,focus} of items){
+      const index=picks.findIndex(x=>x.kind===p.kind&&x.id===p.id)
+      if(!add){
+        if(index>=0)picks.splice(index,1)
+        continue
+      }
+      if(index>=0&&picks[index].code===p.code){
+        picks[index].focus=focus
+        continue
+      }
+      const row=detail(s,l,p)
+      if(!row||String(row.revision)!==p.revision||
+         (p.kind==='doc'&&(row.kind!=='doc'||row.review||!!row.code!==p.code||!['available','error'].includes(row.status))))
+        fail('资料已变化，请重新选择')
+      if(index>=0)picks.splice(index,1)
+      picks.push({...p,added:!covered(l,p),focus})
+    }
+    all.set(l,picks)
   }
-  const row=s.row(l,p.id)
-  if (row.kind!=='doc'||row.revision!==p.revision||row.sourceId!==p.sourceId||!['available','error'].includes(row.status))
-    fail('资料已变化，请重新选择')
-  if(index>=0)continue
-  picks.push({...p,added:!covered(l,p.id)})
+  if(i.clear===true) {
+    for(const {libraryId} of s.all('SELECT libraryId FROM kb_grants WHERE session=?',session)) all.set(libraryId,[])
+    s.run('DELETE FROM kb_session_scope WHERE session=?',session)
+    s.run('DELETE FROM kb_session_retrieval WHERE session=?',session)
   }
-  s.run(`INSERT INTO kb_grants VALUES(?,?,'off',1) ON CONFLICT(session,libraryId) DO UPDATE SET version=version+1`,session,l)
-  if(!picks.length) s.run('DELETE FROM kb_session_picks WHERE session=? AND libraryId=?',session,l)
-  else s.run('INSERT OR REPLACE INTO kb_session_picks VALUES(?,?,?)',session,l,JSON.stringify(picks))
+  for(const [l,picks] of all) {
+    if(JSON.stringify(picks)===before.get(l)&&!i.clear)continue
+    s.run(`INSERT INTO kb_grants VALUES(?,?,'off',1) ON CONFLICT(session,libraryId) DO UPDATE SET version=version+1`,session,l)
+    if(!picks.length)s.run('DELETE FROM kb_session_picks WHERE session=? AND libraryId=?',session,l)
+    else s.run('INSERT OR REPLACE INTO kb_session_picks VALUES(?,?,?)',session,l,JSON.stringify(picks))
+    s.touch(l,'grant.selection',session)
+  }
   bumpSession(s,session)
-  s.touch(l,'grant.read',session)
+  if(typeof i.strict==='boolean'||i.clear===true)
+    s.run('UPDATE kb_session_options SET strict=? WHERE session=?',Number(i.strict===true&&!i.clear),session)
 }
 export function documentChoices(s:Store,i:Row){
   const offset=Math.max(0,Math.trunc(Number(i.cursor)||0))
   const term=String(i.query||'').trim().toLowerCase().slice(0,256)
-  const where=`FROM kb_items p JOIN kb_libraries l ON l.id=p.libraryId AND l.deleted=0
-    LEFT JOIN sync_sources a ON a.libraryId=l.id AND a.id=p.sourceId AND a.deleted=0
+  const project=i.kind==='project'
+  const where=project?`FROM kb_projects pr JOIN kb_items p USING(libraryId,id,sourceId)
+    JOIN kb_libraries l ON l.id=p.libraryId AND l.deleted=0
+    JOIN sync_sources a ON a.libraryId=l.id AND a.id=p.sourceId AND a.deleted=0
+    WHERE p.status='available' AND p.review=0 AND (instr(lower(pr.root),?) OR instr(lower(l.name),?) OR instr(lower(a.name),?))`
+    :`FROM kb_items p JOIN kb_libraries l ON l.id=p.libraryId AND l.deleted=0 ${joinSource}
     WHERE p.kind='doc' AND p.review=0 AND p.status IN ('available','error')
       AND (p.sourceId='manual' OR a.id IS NOT NULL)
-      AND (instr(lower(p.title),?) OR instr(lower(l.name),?) OR instr(lower(a.name),?))`
+      AND (instr(lower(${title}),?) OR instr(lower(l.name),?) OR instr(lower(a.name),?))`
   const args=[term,term,term]
-  const total=s.one('SELECT count(*) n '+where,...args)!.n
-  const items=s.all(`SELECT p.id,'doc' kind,p.libraryId,p.title name,p.sourceId,p.revision,p.status,
+  const total=s.one('SELECT '+(project?'count(DISTINCT pr.projectId)':'count(*)')+' n '+where,...args)!.n
+  const items=project?s.all(`SELECT pr.projectId id,'project' kind,p.libraryId,${projectTitle} name,p.sourceId,a.revision,
+    l.name libraryName,count(*) count,1 code ${where} GROUP BY pr.projectId ORDER BY l.name,name,pr.projectId LIMIT 25 OFFSET ?`,...args,offset)
+   :s.all(`SELECT p.id,'doc' kind,p.libraryId,${title} name,p.sourceId,p.revision,p.status,
     l.name libraryName,a.name source,EXISTS(SELECT 1 FROM kb_code_files c WHERE c.libraryId=l.id AND c.id=p.id) code
     ${where} ORDER BY p.updated DESC,p.libraryId,p.id LIMIT 25 OFFSET ?`,...args,offset)
   return {items,total,nextCursor:offset+25<total?String(offset+25):undefined}
