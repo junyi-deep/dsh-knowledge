@@ -1,3 +1,4 @@
+import { installPreferences } from './preferences.ts'
 import type { Detail } from './collect.ts'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { digest, type Source } from './types.ts'
@@ -102,6 +103,7 @@ export class SyncStore {
     this.db = db
     this.tx(() => {
       this.db.exec(schema)
+      installPreferences(this)
       if (!this.one("SELECT 1 FROM pragma_table_info('sync_docs') WHERE name='error'")) {
         this.db.exec("ALTER TABLE sync_docs ADD COLUMN error TEXT NOT NULL DEFAULT ''")
         if (this.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_items'"))

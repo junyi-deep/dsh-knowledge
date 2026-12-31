@@ -1,3 +1,4 @@
+import { Preferences } from './Preferences'
 import { useState, useEffect, useId } from 'react'
 import { Copy, Download, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Btn, Input, Modal, Textarea } from '../ui'
@@ -853,6 +854,7 @@ export function Settings(
               移除知识库
             </Btn>
           </div>
+          <Preferences call={call} />
           {del && (
             <NameDialog
               title="输入库名以确认移除"

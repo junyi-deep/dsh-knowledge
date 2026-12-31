@@ -1,3 +1,4 @@
+import { onSourceSave, editPreference, readPreferences } from './preferences.ts'
 import { contentCounts } from './code.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
@@ -30,6 +31,7 @@ const guard = (row: Row, input: Row) =>
 const checkView = (view: string) => ensure(['source', 'schedule', 'run'].includes(view), '列表类型无效')
 const writes = new Set([
   'source.save',
+  'source.preference',
   'source.change',
   'schedule.save',
   'schedule.change',
@@ -204,6 +206,7 @@ export function createSync(env: Environment) {
         now,
       )
     }
+    if (x.preferences) onSourceSave(db, source, x.preferences)
     tickets.delete(x.token)
     db.bump(l)
     runner.wake()
@@ -400,6 +403,11 @@ export function createSync(env: Environment) {
   }
   function write(op: string, l: string, x: Row) {
     switch (op) {
+      case 'source.preference': {
+        const result = editPreference(db, l, x)
+        runner.wake()
+        return result
+      }
       case 'source.save':
         return save(l, x)
       case 'source.change':
@@ -477,6 +485,8 @@ export function createSync(env: Environment) {
         })
       }
       switch (op) {
+        case 'source.preferences':
+          return readPreferences(db, l, x)
         case 'source.removed':
           return {
             items: env.undoSource
