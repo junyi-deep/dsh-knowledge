@@ -68,6 +68,7 @@ function installProvider(fixture, index) {
   )
   const archive = execFileSync('npm', ['pack', '--silent', '--ignore-scripts'], {
     cwd: dir,
+    shell: process.platform === 'win32',
     encoding: 'utf8',
   }).trim()
   fixture.run(['plugin', '--profile', 'web', 'add', join(dir, archive)], { timeout: 240000 })
