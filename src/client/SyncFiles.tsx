@@ -30,6 +30,12 @@ import { WordHelp } from './Word'
 
 const states: Record<string, [typeof CheckCircle2, string]> = {
   成功: [CheckCircle2, 'ok'],
+  自动等待: [Clock3, 'info'],
+  已添加: [CirclePlus, 'muted'],
+  可用: [CheckCircle2, 'ok'],
+  部分可用: [CircleAlert, 'warn'],
+  需要处理: [CircleAlert, 'error'],
+  正在更新: [LoaderCircle, 'info'],
   已启用: [CheckCircle2, 'ok'],
   已同步: [CheckCircle2, 'ok'],
   运行中: [LoaderCircle, 'info'],

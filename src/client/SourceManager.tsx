@@ -78,12 +78,15 @@ const hasErrors = (r: Row) =>
   (r.status === 'failed' && !awaitingReview(r)) ||
   /提取失败|上次失败未重试/.test(r.message) ||
   !!(r.diff?.counts?.['提取失败'] || r.diff?.unchangedErrors)
+const waiting = (r: Row) => r.status === 'queued' && r.message?.startsWith('自动等待')
 const outcome = (r: Row) =>
-  awaitingReview(r)
-    ? '待确认'
-    : r.status === 'success' && hasErrors(r)
-      ? '完成，有异常'
-      : statuses[r.status] || '未执行'
+  waiting(r)
+    ? '自动等待'
+    : awaitingReview(r)
+      ? '待确认'
+      : r.status === 'success' && hasErrors(r)
+        ? '完成，有异常'
+        : statuses[r.status] || '未执行'
 const runMessage = (r: Row) =>
   awaitingReview(r) ? '本次变更尚未写入' : r.message || statuses[r.status] || '未执行'
 const datetime = (v: number, zone?: string) => {
@@ -1254,6 +1257,18 @@ function Manager({
   const removed = useData(call, 'source.removed', {}, result.revision)
   const [busy, wait] = useState(false)
   const [error, report] = useState('')
+  const [issue, problem] = useState<{ message: string; retry: () => void }>()
+  const feedback = issue && (
+    <div className="sync-banner" role="alert">
+      <span>{issue.message}</span>
+      <Btn tip="重新执行失败的操作" onClick={issue.retry}>
+        重试
+      </Btn>
+      <Btn tip="关闭操作提醒" className="icon" onClick={() => problem(undefined)}>
+        <X />
+      </Btn>
+    </div>
+  )
   const [pending, updates] = useState(0)
   const [detail, inspect] = useState<Target>()
   const [processing, setProcessing] = useState<string>()
@@ -1432,8 +1447,13 @@ function Manager({
         })
     } catch (e) {
       if (seq === request.current) {
-        inspect(undefined)
-        report(failure(e))
+        problem({
+          message: failure(e),
+          retry: () => {
+            problem(undefined)
+            void open(view, row, editing, updating)
+          },
+        })
       }
     }
   }
@@ -1443,14 +1463,14 @@ function Manager({
   function add(view: Tab, values: Row = {}) {
     edit({ view, row: values })
   }
-  async function action(op: string, x: Row, note: string) {
+  async function action(op: string, x: Row, note: string, requestId = uid()) {
     const key = op + JSON.stringify(x)
     if (buttons.current.has(key)) return
     buttons.current.add(key)
     try {
-      const data = await call(op, { ...x, requestId: uid() })
+      const data = await call(op, { ...x, requestId })
       if (mounted.current) {
-        notify(data?.merged ? '已合并到排队中的同步' : note)
+        problem(undefined)
         if (x.action === 'delete') inspect(undefined)
         reset()
         turn([])
@@ -1458,8 +1478,7 @@ function Manager({
       }
       return data
     } catch (e) {
-      report(failure(e))
-      notify(failure(e))
+      problem({ message: failure(e), retry: () => void action(op, x, note, requestId) })
     } finally {
       buttons.current.delete(key)
     }
@@ -1617,8 +1636,7 @@ function Manager({
     inspect(undefined)
     if (form?.view === 'schedule') navigate('schedule')
     else navigate('source')
-    if (runNow) notify('已添加，正在后台同步')
-    else notify('已保存')
+    problem(undefined)
     load()
   }
 
@@ -1702,7 +1720,7 @@ function Manager({
       }
     >
       <div className="sync-body scroll">
-        {error && <p role="alert">{error}</p>}
+        {feedback || (error && <p role="alert">{error}</p>)}
         {item === 'source' && (
           <>
             <Facts
@@ -1781,7 +1799,6 @@ function Manager({
                 <Plus /> 新建任务
               </Btn>
             </div>
-            <p className="k-hint">在会话输入框旁打开知识库，切换到「知识源」，勾选此来源并确认后即可提问。</p>
             <div className="sync-line">
               {Object.entries({
                 blank: '未检测到文字',
@@ -2105,20 +2122,21 @@ function Manager({
             <RefreshCw />
           </Btn>
         </div>
-        {error ? (
-          <div className="sync-banner" role="alert">
-            <span>{error}</span>
-            <Btn tip="重新加载列表" onClick={update}>
-              重试
-            </Btn>
-          </div>
-        ) : (
-          pending > 0 && (
-            <Btn className="sync-banner" tip="刷新查看最新变更" onClick={update}>
-              有 {pending} 条更新，刷新查看
-            </Btn>
-          )
-        )}
+        {feedback ||
+          (error ? (
+            <div className="sync-banner" role="alert">
+              <span>{error}</span>
+              <Btn tip="重新加载列表" onClick={update}>
+                重新加载
+              </Btn>
+            </div>
+          ) : (
+            pending > 0 && (
+              <Btn className="sync-banner" tip="刷新查看最新变更" onClick={update}>
+                有 {pending} 条更新，刷新查看
+              </Btn>
+            )
+          ))}
         <div className="sync-scroll scroll" ref={scroller}>
           <table className={'sync-table sync-' + tab} aria-label={tabs[tab]} aria-busy={busy}>
             <thead>
@@ -2163,7 +2181,13 @@ function Manager({
                         ? '来源停用'
                         : active(r) || hasErrors(r) || awaitingReview(r)
                           ? outcome(r)
-                          : '已启用'
+                          : schedule
+                            ? '已启用'
+                            : r.status === 'success'
+                              ? '可用'
+                              : '已添加'
+                const retryable =
+                  tab === 'source' && r.enabled && !r.reconnect && (waiting(r) || hasErrors(r))
                 const message = runMessage(r)
                 const when = datetime(schedule ? r.nextAt : run ? r.created : r.ended)
                 return (
@@ -2204,7 +2228,24 @@ function Manager({
                     </td>
                     {tab === 'source' && <td className="sync-num">{r.plans}</td>}
                     <td className="sync-state">
-                      {!run && state === '待确认' && r.runId ? (
+                      {retryable ? (
+                        <Btn
+                          className="sync-review-link"
+                          tip={'重试同步 ' + r.name}
+                          onClick={() => {
+                            if (r.status === 'success')
+                              void action(
+                                'run.start',
+                                { sourceId: r.id, expectedRevision: r.revision, retryErrors: true },
+                                '同步并重试',
+                              )
+                            else void start('source', r)
+                          }}
+                        >
+                          <RotateCcw />
+                          {waiting(r) ? '自动等待' : r.status === 'success' ? '部分可用' : '需要处理'}
+                        </Btn>
+                      ) : !run && state === '待确认' && r.runId ? (
                         <Btn
                           className="sync-review-link"
                           tip={'查看待确认差异 ' + r.name}

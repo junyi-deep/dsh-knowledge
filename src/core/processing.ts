@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { preferences, saveChoice } from '../sync/preferences.ts'
 import { priority } from '../core/demand.ts'
 import { limits, setLimits, reserve, uncertain } from './media-budget.ts'
@@ -35,6 +36,40 @@ const pageOf = (p: Part) => Number(p.location.match(/^(?:第 |图片 )(\d+)/)?.[
 const mediaFile = (path: string) => formatOf(path) === 'pdf' || isImage(formatOf(path))
 const unique = (pages: number[]) => [...new Set(pages)].sort((a, b) => a - b)
 const label = (fmt: string, p: number) => (isImage(fmt) ? '图片 1' : '第 ' + p + ' 页')
+function matches(rows: Row[], input: Row) {
+  const term = String(input.query || '').toLowerCase()
+  return rows.filter(
+    (r) =>
+      (!input.issue || r.level !== 'complete' || r.state === 'failed') &&
+      (!term || r.title.toLowerCase().includes(term)),
+  )
+}
+
+// Bind an explicit all-pages selection to exactly the versions the user saw.
+// Progress alone may change without invalidating a task's identity.
+function fingerprint(rows: Row[]) {
+  const ids = rows.map((r) => JSON.stringify([r.id, r.revision, r.token])).sort()
+  return createHash('sha256').update(JSON.stringify(ids)).digest('hex')
+}
+function selectedMedia(rows: Row[], selection: Row) {
+  const changed = '所选资料或任务已更新，请重新选择。'
+  if (selection.all) {
+    const current = matches(rows, selection)
+    check(current.length === selection.count && fingerprint(current) === selection.all, changed)
+    return current
+  }
+  check(Array.isArray(selection.items) && selection.items.length > 0, '请先勾选资料。')
+  const byId = new Map(rows.map((r) => [r.id, r]))
+  const selected: Row[] = []
+  for (const { id, revision, token } of selection.items) {
+    const row = byId.get(id)
+    if (!row || row.revision !== revision || row.token !== token) fail(changed)
+    selected.push(row)
+    byId.delete(id)
+  }
+  return selected
+}
+
 const currentSQL = "p.kind='doc' AND p.status IN ('available','error') AND p.path<>''"
 // Batch and automatic processing share one deduplicated set. The broader
 // policy also supports explicit single-page requests (e.g. vector diagrams).
@@ -917,11 +952,7 @@ export class Processing {
       )
       const graph = this.catalog.map?.call('concept.progress', { libraryId: l, sourceId: source })
       const index = s.one('SELECT enabled,includeRaw,error FROM kb_xerj WHERE libraryId=?', l)
-      const filtered = rows.filter(
-        (r) =>
-          (!i.issue || r.level !== 'complete' || r.state === 'failed') &&
-          (!i.query || r.title.toLowerCase().includes(String(i.query).toLowerCase())),
-      )
+      const filtered = matches(rows, i)
       const offset = Math.max(0, Math.trunc(Number(i.offset) || 0))
       return {
         ...current,
@@ -962,6 +993,7 @@ export class Processing {
         done: sum('done'),
         items: filtered.slice(offset, offset + 20).map(({ path, ...r }) => r),
         matches: filtered.length,
+        fingerprint: filtered.length > 20 ? fingerprint(filtered) : undefined,
         usage:
           s.one(
             'SELECT n FROM kb_media_usage WHERE l=? AND source=? AND day=?',
@@ -1057,7 +1089,10 @@ export class Processing {
         return { ok: true }
       })
     }
-    const rows = this.list(l, source, id)
+    const available = this.list(l, source, id)
+    const rows = i.selection ? selectedMedia(available, i.selection) : available
+    if (i.selection) check(!id && i.version === current.version, '处理设置已更改，请重新核对。')
+    if (doc && 'token' in i) check(rows[0]?.token === i.token, '任务已更新，请重试。')
     if (doc) check(rows.length && i.revision === doc.revision, '资料已更新，请刷新后重试')
     if (op === 'media.control') {
       check(['pause', 'resume', 'retry', 'cancel'].includes(i.action), '无效操作')
