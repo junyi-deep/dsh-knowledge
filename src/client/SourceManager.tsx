@@ -1,3 +1,4 @@
+import { SourceName } from './SourceName'
 import { fileLimitMiB } from '../shared/file-limits'
 import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
 import {
@@ -560,6 +561,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
   const [prefs, setPrefs] = useState<Choices>({})
   const [args, type] = useState((row.config?.args || []).join('\n'))
   const [authorized, authorize] = useState(false)
+  const [allowScript, permit] = useState(false)
   const [check, review] = useState<Row>()
   const [busy, wait] = useState(false)
   const [error, report] = useState('')
@@ -568,7 +570,11 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
     local = c.kind === 'local'
   const withCode = !script && ['auto', 'code'].includes(c.content) && check?.content?.code > 0
   const emptyCode = c.content === 'code' && check && !withCode
-  const blocked = busy || !!emptyCode || ((script || withCode) && !authorized)
+  const blocked =
+    busy ||
+    (check?.requiresScheduleConsent && !allowScript) ||
+    !!emptyCode ||
+    ((script || withCode) && !authorized)
   const graph = useData(call, withCode && c.codeGraph ? 'codegraph.status' : '', {})
   const controller = useRef<AbortController | null>(null)
   const summary = useRef<HTMLDivElement | null>(null)
@@ -580,6 +586,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
     review(undefined)
     report('')
     authorize(false)
+    permit(false)
     if (key === 'kind') {
       setPrefs({})
       set({ ...baseConfig, kind: value, name: c.name })
@@ -634,6 +641,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
             start: action === 'start',
             preferences: prefs,
             confirmed: script && authorized,
+            allowScript,
             ...(withCode && authorized ? { codeConfirmed: true } : {}),
             enabled: (row.reconnect ?? row.enabled) !== 0,
             requestId: uid(),
@@ -880,6 +888,15 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
               {script && (
                 <>
                   <small>SHA-256 · {check.scriptHash}</small>
+                  {check.requiresScheduleConsent && (
+                    <CheckBox
+                      label="允许现有定时任务执行此脚本"
+                      checked={allowScript}
+                      change={() => permit(!allowScript)}
+                    >
+                      允许现有定时任务使用本机账号执行此脚本。已暂停的计划仍会暂停。
+                    </CheckBox>
+                  )}
                   <CheckBox
                     label="同意使用本机账号权限执行此脚本"
                     checked={authorized}
@@ -947,6 +964,12 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
 function PlanForm({ row, call, close, done }: EditorProps) {
   const [rule, set] = useState<Row>(row.rule || defaultRule)
   const [sourceId, choose] = useState(row.sourceId || '')
+  const { value: source, error: sourceError } = useData(call, !row.id && sourceId ? 'source.get' : '', {
+    id: sourceId,
+  })
+  const [approved, allow] = useState('')
+  const permission = source?.config.kind === 'wiki' && !source.plans
+  const allowScript = permission && approved === sourceId
   const [name, type] = useState(row.name || '')
   const [preview, show] = useState<number[]>([])
   const [busy, wait] = useState(false)
@@ -980,6 +1003,8 @@ function PlanForm({ row, call, close, done }: EditorProps) {
         id: row.id,
         expectedRevision: row.revision,
         enabled: row.enabled !== 0,
+        allowScript,
+        expectedSourceRevision: source?.revision,
         name,
         sourceId,
         rule,
@@ -1013,7 +1038,25 @@ function PlanForm({ row, call, close, done }: EditorProps) {
           {row.id ? (
             <p>来源 · {row.sourceName}</p>
           ) : (
-            <Picker call={call} value={sourceId} name={row.sourceName} change={choose} />
+            <Picker
+              call={call}
+              value={sourceId}
+              name={row.sourceName}
+              change={(id) => {
+                choose(id)
+                allow('')
+              }}
+            />
+          )}
+          {sourceError && <p role="alert">{sourceError}</p>}
+          {permission && (
+            <CheckBox
+              label="允许按计划执行此脚本"
+              checked={allowScript}
+              change={() => allow(allowScript ? '' : sourceId)}
+            >
+              允许使用本机账号定时执行「{source.config.name}」。脚本可能访问文件和网络。
+            </CheckBox>
           )}
           <div className="sync-choices">
             <Btn
@@ -1093,7 +1136,14 @@ function PlanForm({ row, call, close, done }: EditorProps) {
         <Btn
           className="primary"
           tip="保存定时任务"
-          disabled={!preview.length || !name.trim() || !sourceId || busy}
+          disabled={
+            !preview.length ||
+            !name.trim() ||
+            !sourceId ||
+            busy ||
+            (!row.id && !source) ||
+            (permission && !allowScript)
+          }
           onClick={save}
         >
           <Check />
@@ -1664,6 +1714,13 @@ function Manager({
                 分支: context.config.kind === 'git' ? context.config.branch : null,
                 来源地址: context.config.location,
               }}
+            />
+            <SourceName
+              key={context.id}
+              call={call}
+              id={context.id}
+              name={context.config.name}
+              refresh={load}
             />
             <Preferences call={call} kind={context.config.kind} sourceId={context.id} />
             {context.config.kind !== 'wiki' &&

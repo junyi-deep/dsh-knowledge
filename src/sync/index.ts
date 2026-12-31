@@ -32,6 +32,7 @@ const checkView = (view: string) => ensure(['source', 'schedule', 'run'].include
 const writes = new Set([
   'source.save',
   'source.preference',
+  'source.rename',
   'source.change',
   'schedule.save',
   'schedule.change',
@@ -60,6 +61,56 @@ export function createSync(env: Environment) {
     if (!t || t.libraryId !== l || t.action !== action || t.expires <= Date.now())
       throw new SyncFailure('操作确认已失效，请重新检查')
     return t.data
+  }
+  // A saved plan is permission to run a particular script. Neither a
+  // successful manual run nor an imported plan grants background execution.
+  function requiresScheduleConsent(old: Source | undefined, source: Source) {
+    if (
+      !old ||
+      source.config.kind !== 'wiki' ||
+      !db.one('SELECT 1 FROM sync_schedules WHERE sourceId=?', source.id)
+    )
+      return false
+    const execution = ({ location, args, credential, cwd, interpreter, mode }: Source['config']) => ({
+      location,
+      args,
+      credential,
+      cwd,
+      interpreter,
+      mode,
+    })
+    return (
+      old.reconnect != null ||
+      old.proof !== source.proof ||
+      !isDeepStrictEqual(execution(old.config), execution(source.config))
+    )
+  }
+  function rename(l: string, x: Row) {
+    const old = db.source(l, x.id)
+    const name = label.parse(x.name)
+    if (old.config.name === name) return { id: old.id, revision: old.revision }
+    ensure(old.config.name === x.expectedName, '来源名称已更改，请核对最新名称')
+    ensure(
+      !db.one('SELECT 1 FROM sync_sources WHERE libraryId=? AND deleted=0 AND name=?', l, name),
+      '本库已有同名来源',
+    )
+    const config = { ...old.config, name }
+    const proof = old.proof && config.kind === 'git' ? digest(JSON.stringify(config)) : old.proof
+    db.run(
+      'UPDATE sync_sources SET name=?,config=?,proof=?,revision=revision+1,updated=? WHERE id=?',
+      name,
+      JSON.stringify(config),
+      proof,
+      Date.now(),
+      old.id,
+    )
+    db.run(
+      "UPDATE sync_runs SET configRev=? WHERE sourceId=? AND status IN ('queued','running')",
+      old.revision + 1,
+      old.id,
+    )
+    db.bump(l)
+    return { id: old.id, revision: old.revision + 1 }
   }
   async function preview(l: string, x: Row, signal: AbortSignal) {
     const config = configuration.parse(x.config)
@@ -131,6 +182,7 @@ export function createSync(env: Environment) {
       skipReasons: snapshot ? skipReasons(snapshot) : undefined,
       examples: snapshot?.rows.slice(0, 5).map((row) => row.key),
       scriptHash,
+      requiresScheduleConsent: requiresScheduleConsent(old, source),
       plans: old ? db.one('SELECT count(*) AS n FROM sync_schedules WHERE sourceId=?', old.id)?.n : 0,
     }
   }
@@ -155,6 +207,7 @@ export function createSync(env: Environment) {
     if (source.revision) {
       const old = db.source(l, id)
       guard(old, { expectedRevision: source.revision })
+      if (requiresScheduleConsent(old, source)) ensure(x.allowScript === true, '请确认允许现有计划执行此脚本')
       if (old.reconnect != null) {
         ensure(old.config.mode === c.mode, '重新连接时请保留原同步模式')
         if (c.kind === 'git')
@@ -281,6 +334,11 @@ export function createSync(env: Environment) {
   function savePlan(l: string, x: Row) {
     const source = db.source(l, x.sourceId)
     ensure(source.enabled, '请先启用来源')
+    if (source.config.kind === 'wiki' && !x.id) {
+      ensure(x.expectedSourceRevision === source.revision, '脚本来源已更改，请重新核对')
+      if (!db.one('SELECT 1 FROM sync_schedules WHERE sourceId=?', source.id))
+        ensure(x.allowScript === true, '请确认允许按计划执行此脚本')
+    }
     const name = label.parse(x.name)
     const rule = timing.parse(x.rule)
     const enabled = x.enabled === false ? 0 : 1
@@ -418,6 +476,8 @@ export function createSync(env: Environment) {
   }
   function write(op: string, l: string, x: Row) {
     switch (op) {
+      case 'source.rename':
+        return rename(l, x)
       case 'source.preference': {
         const result = editPreference(db, l, x)
         runner.wake()
