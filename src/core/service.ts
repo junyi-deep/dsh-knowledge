@@ -1,3 +1,5 @@
+import { mkdirSync, realpathSync } from 'node:fs'
+import { Components } from '../search/components.ts'
 import { Worker } from 'node:worker_threads'
 import { randomUUID } from 'node:crypto'
 import type { Actor, Row } from './store.ts'
@@ -9,7 +11,71 @@ type Environment = {
   resolveCredential: (name: string) => Promise<string | undefined>
   askModel?: (prompt: string, signal?: AbortSignal) => Promise<string>
 }
+// Keep storage recovery, migrations, IPC and background work behind the same
+// boundary. Preparing a profile never opens the knowledge database.
 export async function createKnowledge(env: Environment) {
+  mkdirSync(env.dir, { recursive: true, mode: 0o700 })
+  const home = realpathSync(env.dir)
+  const components = new Components(home)
+  const control = new AbortController()
+  let service: Awaited<ReturnType<typeof openKnowledge>> | undefined
+  let error = ''
+  let closed = false
+  let onChange: (() => void) | undefined
+  const begin = async () => {
+    if (!(await components.prepare(control.signal))) return
+    if (!closed) {
+      service = await openKnowledge(env)
+      onChange?.()
+    }
+  }
+  let job: Promise<void> | undefined
+  function check() {
+    if (closed || service || job) return
+    job = begin()
+      .catch((e) => {
+        error = e.message
+      })
+      .finally(() => {
+        job = undefined
+        components.phase = ''
+      })
+  }
+  check()
+  const timer = setInterval(check, 12000)
+  timer.unref()
+  function requireReady() {
+    if (!service || closed)
+      throw Object.assign(new Error('知识库组件尚未就绪，请打开 DSH「知识库」查看组件准备进度。'), {
+        code: 'COMPONENTS',
+      })
+    return service
+  }
+  return {
+    requireReady,
+    whenChanged(fn: () => void) {
+      onChange = fn
+    },
+    async call(op: string, input: Row = {}, actor?: Actor, signal?: AbortSignal): Promise<any> {
+      signal?.throwIfAborted()
+      if (!actor && op === 'components.status')
+        return {
+          ready: !!service,
+          error,
+          phase: components.phase || '需要安装本机 XERJ、语义模型和 CodeGraph。',
+        }
+      return requireReady().call(op, input, actor, signal)
+    },
+    async close() {
+      closed = true
+      clearInterval(timer)
+      control.abort()
+      await job
+      await Promise.allSettled([components.close(), service?.close()])
+    },
+  }
+}
+async function openKnowledge(env: Environment) {
   const worker = new Worker(new URL('./worker.mjs', import.meta.url), {
     workerData: { dir: env.dir, profile: env.profile },
     execArgv: [],

@@ -181,7 +181,7 @@ async function loadConnection(filename, mcp) {
   // enforced by the running Host, even for a long-lived MCP session.
   function request(op, input, signal) {
     return new Promise((resolve, reject) => {
-      const refused = new Error('实时请求失败，请检查 DSH 是否在运行、连接授权及资料范围')
+      const refused = new Error('实时请求失败，请启动 DSH 并打开「知识库」检查组件是否就绪、连接授权及资料范围')
       let socket
       try {
         if (process.platform !== 'win32') checkPrivate(endpoint, true)

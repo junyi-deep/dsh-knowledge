@@ -11,6 +11,7 @@ import { createPortal } from 'react-dom'
 import { Library, LibraryBig } from 'lucide-react'
 import { bundleName, contribution, type KnowledgeRemote } from '../shared/remote'
 import Panel from './Panel'
+import { Prepared } from './Preparation'
 import { install } from '../tooltip.js'
 import { ConversationGrant } from './Grant'
 
@@ -34,7 +35,9 @@ function Seat({ usePanelInfo, ...props }: Props) {
   const active = usePanelInfo((state: PanelInfo) => state.activePanelId === panelId)
   return (
     <div hidden={!active} style={{ height: '100%', minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
-      <Panel {...props} active={active} />
+      <Prepared call={props.call} active={active}>
+        <Panel {...props} active={active} />
+      </Prepared>
     </div>
   )
 }
@@ -176,7 +179,9 @@ function Access({ sessionId, call }: { sessionId: string; call: Props['call'] })
         {anchor && <Tip anchor={anchor} id={id} label={label} />}
       </button>
       {!!dialog && dialog === sessionId && (
-        <ConversationGrant sessionId={sessionId} call={call} close={() => show(undefined)} />
+        <Prepared call={call} close={() => show(undefined)}>
+          <ConversationGrant sessionId={sessionId} call={call} close={() => show(undefined)} />
+        </Prepared>
       )}
     </>
   )

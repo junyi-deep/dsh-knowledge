@@ -292,14 +292,6 @@ export function createSearch(env: SearchEnvironment) {
         return env.managed.network.save(input)
       }
       if (op === 'index.local') return env.managed.status()
-      if (op === 'index.install') {
-        if (input.confirmed !== true) throw new IndexError('请确认下载 XERJ 与本机模型')
-        return env.managed.install(input.repair === true)
-      }
-      if (op === 'index.cancel') {
-        env.managed.cancel()
-        return env.managed.status()
-      }
     }
     if (op === 'index.config') {
       if (input.managed === true) {
