@@ -4,7 +4,7 @@
 
 ## 运行
 
-以下命令适用于 macOS，需安装 Git、tar、zip、OpenSSL、Node 24.22.3 以上的 24.x 和 pnpm 10.32.1。请从包含 v0.8.2 提交的仓库运行。为临时 profile、原件和索引预留空间，组件安装要求至少 3 GiB 可用空间，XERJ 写入还需满足磁盘水位限制。
+以下命令适用于 macOS，需安装 Git、tar、zip、OpenSSL、Node 24.22.3 以上的 24.x 和 pnpm 10.32.1。请从包含 v0.8.2 提交的仓库运行。为临时 profile、原件和索引预留空间，全新安装建议预留 3 GiB 可用空间，XERJ 写入还需满足磁盘水位限制。
 
 ```sh
 pnpm install --frozen-lockfile

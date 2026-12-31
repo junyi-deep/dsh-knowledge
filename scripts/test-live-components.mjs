@@ -34,6 +34,8 @@ await runSession(
     async function restart({ fixture, page, click, button }) {
       await click('配置当前会话的知识库')
       await button('保存选择').waitFor({ timeout: 30000 })
+      const query = page.getByRole('dialog').last().getByRole('textbox').first()
+      await query.fill('草稿 ORBIT327')
       const home = join(fixture.state, 'knowledge', 'web')
       const model = readdirSync(home, { recursive: true }).find((path) => path.endsWith('model.safetensors'))
       assert(model)
@@ -43,6 +45,7 @@ await runSession(
       assert.equal(await button('保存选择').count(), 0)
       renameSync(file + '.off', file)
       await button('保存选择').waitFor({ timeout: 30000 })
+      assert.equal(await query.inputValue(), '草稿 ORBIT327')
     },
   ],
   {

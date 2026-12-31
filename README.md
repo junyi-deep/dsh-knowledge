@@ -16,7 +16,7 @@ https://github.com/junyi-deep/dsh-knowledge
 
 实测平台与内核版本见[验证记录](docs/validation.md)。桌面用户请在 Tauri 的运行设置中核对实际内核版本。[Tauri 0.40.0](https://github.com/dsh-tauri/deepseek-harness-desktop/releases/tag/v0.40.0) 起支持 0.4 内核。旧插件 0.7.0 在 0.4 内核中会被跳过，可先在 0.3 内核中更新知识库。
 
-**安装或升级到 0.9.0**　请先确认本机能准备 XERJ、MiniLM 语义模型和 CodeGraph。发行清单涵盖 macOS、Windows 和 Linux GNU 的 x64 和 ARM64，需要系统 `tar` 和至少 3 GiB 可用空间，资料、索引及临时升级保护另占空间。首次缺少组件时，在准备页点「下载并安装」或[准备离线文件](docs/components.md)。插件包不含组件。三项均通过检查后才会开放知识库、会话工具、实时 CLI、MCP 和后台任务。
+**安装或升级到 0.9.0**　请先确认本机能准备 XERJ、MiniLM 语义模型和 CodeGraph。发行清单涵盖 macOS、Windows 和 Linux GNU 的 x64 和 ARM64，需要系统 `tar`，安装空间按待下载与替换的组件估算，资料、索引及临时升级保护另占空间。首次缺少组件时，在准备页点「下载并安装」或[准备离线文件](docs/components.md)。插件包不含组件。三项均通过检查后才会开放知识库、会话工具、实时 CLI、MCP 和后台任务。
 
 数据库升级至第 8 版。[临时升级保护](docs/storage.md)在验证成功或完成回退后清理。如需日后降级，请事先另存完整的旧版数据和配置，切勿用旧版插件打开已升级的数据库。
 
