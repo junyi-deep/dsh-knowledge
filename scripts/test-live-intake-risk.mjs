@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
-import { writeFileSync, mkdirSync } from 'node:fs'
+import { writeFileSync, mkdirSync, truncateSync } from 'node:fs'
 import { join } from 'node:path'
 import { runSession } from './dsh-ui-test.mjs'
 
@@ -39,8 +39,18 @@ await runSession(async function risk({ fixture, page, click, button, field, unti
     .first()
     .waitFor()
   assert(!(await button('撤销添加 新增').isVisible()))
+  // A changed decision cannot turn a documents-only preview into source approval.
+  writeFileSync(join(dir, 'later.ts'), 'export const later = true')
+  const oversized = join(dir, '超限.md')
+  writeFileSync(oversized, '')
+  truncateSync(oversized, 101 * 1024 * 1024)
   await click('确认添加到共享库')
+  await button('仅添加文档').waitFor()
+  assert(!(await button('撤销添加 新增').isVisible()))
+  await click('仅添加文档')
   await button('撤销添加 新增').waitFor()
+  await page.getByText(/超出单份上限 1 份/).waitFor()
+  await button('查看同步进度 新增').waitFor()
   let attempts = 0
   const server = createServer((socket) => {
     attempts++

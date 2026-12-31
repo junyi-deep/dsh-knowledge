@@ -209,19 +209,23 @@ export function createSync(env: Environment) {
         JSON.stringify([l, config, source.proof, overlaps, !!content.code, exposure, scale]),
       )
       const branch = config.kind === 'git' ? config.branch : undefined
-      if ((content.code || overlaps.length || exposure || large) && x.review !== review)
+      if ((x.review || content.code || overlaps.length || exposure || large) && x.review !== review)
         return { review, branch, content, overlaps, notice: exposure?.notice, scale }
+      const oversized = skipReasons(snapshot)['超过 ' + config.maxMB + ' MiB'] || 0
       // No transferable approval, stale ticket or partially saved source.
       // The final coverage check and enqueue share this synchronous transaction.
       return db.tx(() => {
         const token = issue(l, 'config', { source, content, intake })
         try {
-          return save(l, {
-            token,
-            start: true,
-            codeConfirmed: x.codeConfirmed,
-            documentsOnly: x.documentsOnly,
-          })
+          return {
+            oversized,
+            ...save(l, {
+              token,
+              start: true,
+              codeConfirmed: x.codeConfirmed,
+              documentsOnly: x.documentsOnly,
+            }),
+          }
         } finally {
           tickets.delete(token)
         }

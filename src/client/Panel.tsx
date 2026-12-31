@@ -1225,7 +1225,6 @@ export default function Panel(props: PanelProps) {
       {dialog === 'upload' && (
         <Intake
           call={call}
-          changed={() => tick((x) => x + 1)}
           pickDirectory={props.pickDirectory}
           files={dropped}
           source={(l, initialSource) => {

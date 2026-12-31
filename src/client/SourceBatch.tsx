@@ -8,13 +8,14 @@ type Props = Pick<PanelProps, 'call' | 'pickDirectory'> & {
   uploading: boolean
   transfer: (mixed: boolean) => Promise<void>
   ensure: () => Promise<string>
-  changed: () => void
+  changed?: () => void
   open: (id: string) => Promise<void>
 }
 type Entry = {
   key: string
   input: { location: string; commits: boolean; branch: string; subdir: string }
   state: 'checking' | 'decision' | 'failed' | 'saved' | 'undone' | 'existing'
+  docsOnly?: boolean
   check?: Row
   result?: Row
   error?: string
@@ -42,14 +43,15 @@ export function SourceBatch({
   async function process(list: Entry[], docsOnly?: boolean) {
     const libraryId = await ensure()
     for (const entry of list) {
+      const choice = docsOnly ?? entry.docsOnly
       set({ ...entry, state: 'checking' })
       try {
         const result = await call('source.intake', {
           libraryId,
           intake: entry.input,
-          review: entry.state === 'decision' ? entry.check!.review : undefined,
-          codeConfirmed: docsOnly === false,
-          documentsOnly: docsOnly === true,
+          review: choice === undefined ? undefined : entry.check?.review,
+          codeConfirmed: choice === false,
+          documentsOnly: choice === true,
         })
         if (result.existing) {
           set({ ...entry, state: 'existing', result: result.existing })
@@ -60,9 +62,9 @@ export function SourceBatch({
           continue
         }
         set({ ...entry, state: 'saved', result })
-        changed()
+        changed?.()
       } catch (e: any) {
-        set({ ...entry, state: 'failed', error: e.message })
+        set({ ...entry, state: 'failed', docsOnly: choice, error: e.message })
       }
     }
   }
@@ -112,7 +114,7 @@ export function SourceBatch({
       requestId: crypto.randomUUID(),
     })
     set({ ...item, state: 'undone' })
-    changed()
+    changed?.()
   }
   const failed = items.filter((x) => x.state === 'failed')
   const groups = new Map<string, Entry[]>()
@@ -225,6 +227,16 @@ export function SourceBatch({
               ) : item.state === 'saved' ? (
                 <>
                   <span>已添加 · {item.result!.name} · 后台同步</span>
+                  {!!item.result!.oversized && (
+                    <span className="k-danger">超出单份上限 {item.result!.oversized} 份，已跳过</span>
+                  )}
+                  <Save
+                    className=""
+                    tip={'查看同步进度 ' + item.result!.name}
+                    run={() => open(item.result!.id)}
+                  >
+                    查看进度
+                  </Save>
                   <Save tip={'撤销添加 ' + item.result!.name} className="" run={() => undo(item)}>
                     <Undo2 />
                     撤销
@@ -236,12 +248,10 @@ export function SourceBatch({
                     {item.input.location} {item.check?.branch && ' · ' + item.check.branch}
                   </span>
                   {item.state === 'decision' ? (
-                    <>
-                      <span>
-                        文档和图片 {item.check!.content.documents + item.check!.content.images} · 源码{' '}
-                        {item.check!.content.code}
-                      </span>
-                    </>
+                    <span>
+                      文档和图片 {item.check!.content.documents + item.check!.content.images} · 源码{' '}
+                      {item.check!.content.code}
+                    </span>
                   ) : item.state === 'failed' ? (
                     <span className="k-danger">{item.error}</span>
                   ) : (
@@ -266,7 +276,13 @@ export function SourceBatch({
       {[...groups.entries()].map(([key, group]) => {
         const { notice, scale, overlaps, content } = group[0].check!
         const docs = group.filter((x) => x.check!.content.documents || x.check!.content.images)
-        const label = overlaps.length ? '仅添加未覆盖范围' : notice ? '确认添加到共享库' : '确认添加此批资料'
+        const label = overlaps.length
+          ? '仅添加未覆盖范围'
+          : notice?.includes('整库授权')
+            ? '确认添加到共享库'
+            : notice
+              ? '确认添加并使用外部索引'
+              : '确认添加此批资料'
         return (
           <section key={key} className="k-intake-review">
             <strong>

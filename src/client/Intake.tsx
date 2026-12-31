@@ -18,7 +18,7 @@ import {
 type UploadProps = {
   call: Call
   pickDirectory: () => Promise<string | undefined>
-  changed: () => void
+  changed?: () => void
   lib?: Row
   files?: File[]
   close: () => void
@@ -120,7 +120,7 @@ export function Intake({
         }
       }
       if (!mounted.current) return
-      if (added.length) changed()
+      if (added.length) changed?.()
       if (!mixed && added.length === 1 && !issues.length && !c.signal.aborted) done(l, added[0])
       else {
         results(added)
