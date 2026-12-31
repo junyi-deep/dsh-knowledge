@@ -597,6 +597,8 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   if (op === 'library.sequence') return { seq: s.lib(required(l)).seq }
   if (!['library.create', 'library.list', 'grant.check'].includes(op)) s.lib(required(l))
   if (op.startsWith('media.')) return processing.call(op, i, signal)
+  if (op === 'import.retry' && i.revision !== undefined)
+    check(i.revision === s.row(l, i.id).revision, '资料已更新，请刷新后重试')
   if (op === 'import.retry' && i.ocr !== true) {
     const doc = s.row(l, i.id)
     if (doc.sourceId === 'manual' && isImage(formatOf(doc.path || '')) && doc.status === 'error') {

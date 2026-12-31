@@ -135,6 +135,7 @@ export function Prepared({
                   className="primary"
                   tip="下载并安装知识库组件"
                   disabled={state.supported === false}
+                  disabledReason="此设备暂不支持安装"
                   onClick={() => void act()}
                 >
                   {failure ? <RefreshCw /> : <Download />}

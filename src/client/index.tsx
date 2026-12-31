@@ -6,8 +6,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId, PanelInfo, UsePanelInfo } from '@deepseek-ai/dsh-client-ui-layout/client'
-import { useState, useId, useEffect, useLayoutEffect, useRef, type ComponentProps } from 'react'
-import { createPortal } from 'react-dom'
+import { useState, useEffect, useRef, type ComponentProps } from 'react'
 import { Library, LibraryBig } from 'lucide-react'
 import { bundleName, contribution, type KnowledgeRemote } from '../shared/remote'
 import Panel from './Panel'
@@ -42,91 +41,26 @@ function Seat({ usePanelInfo, ...props }: Props) {
     </div>
   )
 }
-function Tip({ anchor, id, label }: { anchor: DOMRect; id?: string; label: string }) {
-  const bubble = useRef<HTMLSpanElement>(null)
-  useLayoutEffect(() => {
-    const tip = bubble.current
-    if (!tip) return
-    const { width, height } = tip.getBoundingClientRect()
-    const left = anchor.left + (anchor.width - width) / 2
-    const top = anchor.top - height - 6
-    tip.style.left = Math.max(6, Math.min(left, window.innerWidth - width - 6)) + 'px'
-    tip.style.top =
-      Math.max(6, Math.min(top >= 6 ? top : anchor.bottom + 6, window.innerHeight - height - 6)) + 'px'
-  }, [anchor, label])
-  return createPortal(
-    <span
-      ref={bubble}
-      id={id}
-      role="tooltip"
-      style={{
-        position: 'fixed',
-        zIndex: 2147483646,
-        maxWidth: 'calc(100vw - 12px)',
-        color: 'white',
-        background: '#262626',
-        padding: '6px 10px',
-        borderRadius: 7,
-        fontSize: 12,
-        width: 'max-content',
-        pointerEvents: 'none',
-      }}
-    >
-      {label}
-    </span>,
-    document.body,
-  )
-}
 function Mark({ size }: SidebarPanelIconOwnerProps) {
   const icon = useRef<SVGSVGElement>(null)
-  const [anchor, setAnchor] = useState<DOMRect>()
   useEffect(() => {
-    // DSH supplies its own tooltip for the collapsed rail. On a wide row it
-    // disables that tooltip, so track the button owning this icon slot.
+    // DSH provides its own tooltip on the collapsed rail.
     const row = icon.current?.closest('button')
     if (!row || !row.textContent?.trim()) return
-    const show = () => setAnchor(row.getBoundingClientRect())
-    const focus = () => {
-      if (row.matches(':focus-visible')) show()
-    }
-    const hover = (e: PointerEvent) => {
-      if (e.pointerType === 'mouse') show()
-    }
-    const hide = () => setAnchor(undefined)
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') hide()
-    }
-    row.addEventListener('pointerenter', hover)
-    row.addEventListener('pointerleave', hide)
-    row.addEventListener('focus', focus)
-    row.addEventListener('blur', hide)
-    row.addEventListener('click', hide)
-    row.addEventListener('keydown', key)
+    row.dataset.knowledgeEntry = ''
+    row.dataset.tip = '打开知识库，管理资料与权限'
     return () => {
-      row.removeEventListener('pointerenter', hover)
-      row.removeEventListener('pointerleave', hide)
-      row.removeEventListener('focus', focus)
-      row.removeEventListener('blur', hide)
-      row.removeEventListener('click', hide)
-      row.removeEventListener('keydown', key)
-      hide()
+      delete row.dataset.knowledgeEntry
+      delete row.dataset.tip
     }
   }, [size])
-  return (
-    <>
-      <Library ref={icon} size={size} aria-hidden />
-      {anchor && <Tip anchor={anchor} label="打开知识库，管理资料与权限" />}
-    </>
-  )
+  return <Library ref={icon} size={size} aria-hidden />
 }
 function Access({ sessionId, call }: { sessionId: string; call: Props['call'] }) {
   const [dialog, show] = useState<string>()
   useEffect(() => {
     show(undefined)
-    setAnchor(undefined)
   }, [sessionId])
-  const id = useId()
-  const [anchor, setAnchor] = useState<DOMRect>()
   const { tick, control, issues } = useTransfer(call, sessionId)
   const [badge, update] = useState<{ sessionId: string; value: string; tip: string }>()
   useEffect(() => {
@@ -161,10 +95,10 @@ function Access({ sessionId, call }: { sessionId: string; call: Props['call'] })
       <button
         type="button"
         aria-label={label}
-        data-tip={label}
+        data-tip={tip}
+        data-knowledge-entry=""
         aria-haspopup="dialog"
         aria-expanded={!!dialog && dialog === sessionId}
-        aria-describedby={anchor ? id : undefined}
         style={{
           // This DSH slot lives outside .dsk-root. Native button chrome would
           // shrink the icon inside the 28px control. Keep the focus outline.
@@ -185,26 +119,10 @@ function Access({ sessionId, call }: { sessionId: string; call: Props['call'] })
           flexShrink: 0,
           cursor: 'pointer',
           borderRadius: 'var(--dsw-radius-sm, 7px)',
-          background: anchor
-            ? 'var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent))'
-            : 'transparent',
+          background: 'transparent',
           color: 'var(--dsw-alias-label-secondary, inherit)',
         }}
-        onPointerEnter={(e) => {
-          if (e.pointerType === 'mouse') setAnchor(e.currentTarget.getBoundingClientRect())
-        }}
-        onPointerLeave={() => setAnchor(undefined)}
-        onFocus={(e) => {
-          if (e.currentTarget.matches(':focus-visible')) setAnchor(e.currentTarget.getBoundingClientRect())
-        }}
-        onBlur={() => setAnchor(undefined)}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') setAnchor(undefined)
-        }}
-        onClick={() => {
-          setAnchor(undefined)
-          show(sessionId)
-        }}
+        onClick={() => show(sessionId)}
       >
         <LibraryBig size={17} aria-hidden />
         {count && (
@@ -212,7 +130,6 @@ function Access({ sessionId, call }: { sessionId: string; call: Props['call'] })
             {count}
           </small>
         )}
-        {anchor && <Tip anchor={anchor} id={id} label={tip} />}
       </button>
       {!!dialog && dialog === sessionId && (
         <Prepared call={call} close={() => show(undefined)}>
@@ -227,7 +144,7 @@ export async function apply(ctx: Context) {
   await ctx.remote.$mount(contribution)
   // The composer and its dialogs also need tips while the library panel is hidden.
   ctx.effect(() => {
-    const tips = install('.dsk-root')
+    const tips = install('.dsk-root, [data-knowledge-entry]')
     return () => tips.dispose()
   })
   ctx.inject(['remote.knowledge'], (scope) => {

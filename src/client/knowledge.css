@@ -1145,3 +1145,15 @@ blockquote {
   max-height: calc(100dvh - 32px);
   overflow: auto;
 }
+
+.k-settings-scope {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+}
+.k-settings-scope strong {
+  max-width: 100%;
+}
+.k-settings [role='alert'] {
+  overflow-wrap: anywhere;
+}

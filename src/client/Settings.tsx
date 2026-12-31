@@ -1,9 +1,10 @@
+import { basic, librarySnapshot, useAutosave } from './Autosave'
 import { Preferences } from './Preferences'
 import { useState, useEffect, useId } from 'react'
 import { Copy, Download, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Btn, Input, Modal, Textarea } from '../ui'
 import { RetrievalSettings } from './RetrievalSettings'
-import { Processing } from './Processing'
+import { Processing, ModelCosts } from './Processing'
 import { Storage } from './Storage'
 import { NetworkSettings } from './Network'
 import { CodeGraphSettings } from './CodeGraph'
@@ -154,6 +155,7 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
             tip={'设置「' + i.name + '」的知识库权限'}
             aria-pressed={i.id === id}
             disabled={busy}
+            disabledReason="正在更新权限"
             onClick={() => {
               setEdit(undefined)
               set(i.id)
@@ -232,7 +234,7 @@ function CreateConnection({
       </fieldset>
       <ScopePicker value={raw} onChange={setRaw} call={call} busy={pending} manage={manage} />
       <footer>
-        <Btn tip="放弃并关闭" disabled={pending} onClick={close}>
+        <Btn tip="放弃并关闭" disabled={pending} disabledReason="正在更新权限" onClick={close}>
           取消
         </Btn>
         <Save
@@ -458,7 +460,8 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
     </>
   )
 }
-function Engine({ call, epoch, refresh, notify }: Shared) {
+function Engine({ call, epoch, refresh }: Shared) {
+  const [note, inform] = useState('')
   const { value, error } = useEngineStatus(call, 'index.status', epoch)
   const [cfg, set] = useState<Row>({})
   const { value: local, error: problem } = useEngineStatus(call, 'index.local', epoch)
@@ -473,6 +476,7 @@ function Engine({ call, epoch, refresh, notify }: Shared) {
       credentialRef: value?.managed ? '' : value?.credentialRef,
     })
   const save = async (op: string) => {
+    inform('')
     if (op === 'index.config' && config.enabled && !config.includeRaw)
       throw Error('请先同意将本库原文用于索引')
     const r = await call(
@@ -489,11 +493,12 @@ function Engine({ call, epoch, refresh, notify }: Shared) {
     )
     set({})
     refresh()
-    notify(r.activity ? '索引任务已在后台运行' : r.error || '索引状态已更新')
+    inform(r.error || r.activity ? '' : '索引状态已更新')
   }
   return (
     <>
       <h3>原文语义检索</h3>
+      {note && !error && !value?.error && <span role="status">{note}</span>}
       <p className="k-hint">新建库默认使用已验证的本机组件。这里仅设置当前库的语义索引。</p>
       {error && <span role="alert">{error}</span>}
       {value && (
@@ -635,6 +640,7 @@ function Engine({ call, epoch, refresh, notify }: Shared) {
                     <Save
                       className=""
                       disabled={!!value.activity}
+                      disabledReason="索引任务正在进行"
                       tip="重试未完成的索引任务"
                       run={() => save('index.sync')}
                     >
@@ -644,6 +650,7 @@ function Engine({ call, epoch, refresh, notify }: Shared) {
                     <Save
                       className=""
                       disabled={!!value.activity}
+                      disabledReason="索引任务正在进行"
                       tip="新建索引，成功后切换"
                       run={() => save('index.rebuild')}
                     >
@@ -694,10 +701,20 @@ function Log({ call, epoch }: Shared) {
       </div>
       {(stack.length > 0 || next) && (
         <div className="k-pager">
-          <Btn tip="返回较新的记录" disabled={!stack.length} onClick={() => set(stack.slice(0, -1))}>
+          <Btn
+            tip="返回较新的记录"
+            disabled={!stack.length}
+            disabledReason="已是最新记录"
+            onClick={() => set(stack.slice(0, -1))}
+          >
             上一页
           </Btn>
-          <Btn tip="查询更早的记录" disabled={!next} onClick={() => set([...stack, items.at(-1).id])}>
+          <Btn
+            tip="查询更早的记录"
+            disabled={!next}
+            disabledReason="没有更早的记录"
+            onClick={() => set([...stack, items.at(-1).id])}
+          >
             下一页
           </Btn>
         </div>
@@ -709,30 +726,59 @@ export function Settings(
   props: Shared &
     Pick<PanelProps, 'pickDirectory'> & {
       removed: () => void
+      trash: () => void
       storageCall: Call
       openLibrary?: (id: string) => void
       initialTab?: string
     },
 ) {
   const { lib, call, notify, refresh, removed } = props
-  const [tab, set] = useState(props.initialTab || '常规'),
-    [config, edit] = useState(lib),
+  const form = useAutosave(props, basic, librarySnapshot(lib))
+  const config = form.value
+  const [tab, set] = useState(props.initialTab || '基本信息'),
     [del, show] = useState(false)
+  const pluginTabs = ['通用偏好', '模型与费用', '存储与迁移', '高级']
+  const plugin = pluginTabs.includes(tab)
+  const group = plugin ? tab : ['手动资料与图片', 'XERJ', 'CodeGraph'].includes(tab) ? '检索与处理' : tab
   return (
     <div className="k-settings scroll">
+      <div className="k-inline k-settings-scope">
+        <strong className="k-truncate">{plugin ? '插件 · 全部知识库' : '本库 · ' + lib.name}</strong>
+        <Btn
+          tip={plugin ? '查看本库设置' : '查看插件设置'}
+          onClick={() => set(plugin ? '基本信息' : '通用偏好')}
+        >
+          {plugin ? '本库设置' : '插件设置'}
+        </Btn>
+      </div>
       <Tabs
-        names={['常规', '检索设置', '手动资料与图片', '存储管理', 'XERJ', 'CodeGraph', '网络', '操作记录']}
-        tab={tab}
+        names={plugin ? pluginTabs : ['基本信息', '检索与处理', '数据管理', '操作记录']}
+        tab={group}
         set={set}
       />
-      {tab === '常规' ? (
+      {group === '检索与处理' && (
+        <div className="k-tabs">
+          {Object.entries({
+            检索与处理: '检索方式',
+            手动资料与图片: '手动资料与图片',
+            XERJ: '语义检索',
+            CodeGraph: '代码关系分析',
+          }).map(([key, text]) => (
+            <Btn key={key} tip={'查看' + text} aria-pressed={tab === key} onClick={() => set(key)}>
+              {text}
+            </Btn>
+          ))}
+        </div>
+      )}
+      {tab === '基本信息' ? (
         <>
           <label>
             知识库名称
             <Input
+              {...form.input}
               value={config.name}
               maxLength={64}
-              onChange={(e) => edit({ ...config, name: e.target.value })}
+              onChange={(e) => form.edit({ name: e.target.value })}
             />
           </label>
           <label>
@@ -740,8 +786,10 @@ export function Settings(
             <Textarea
               rows={5}
               placeholder="例如，保留术语原文，注明冲突信息的来源和日期。"
+              {...form.input}
+              maxLength={5000}
               value={config.rules}
-              onChange={(e) => edit({ ...config, rules: e.target.value })}
+              onChange={(e) => form.edit({ rules: e.target.value })}
             />
           </label>
           <label>
@@ -750,45 +798,31 @@ export function Settings(
               type="number"
               min={1000}
               max={20000}
-              value={config.budget}
-              onChange={(e) => edit({ ...config, budget: e.target.value })}
+              {...form.input}
+              value={Number.isNaN(config.budget) ? '' : config.budget}
+              onChange={(e) => form.edit({ budget: e.target.valueAsNumber })}
             />
           </label>
           <label>
             <input
               type="checkbox"
               checked={!!config.model}
-              onChange={(e) => edit({ ...config, model: e.target.checked })}
+              onChange={(e) => form.edit({ model: e.target.checked }, true)}
             />{' '}
-            使用 DSH 默认模型回答库内提问
+            允许使用 DSH 默认模型回答库内提问
           </label>
           <p className="k-hint">
-            开启后，提问时会把问题、问答要求和命中的资料发送至当前 DSH 模型提供商。关闭时仅在本地提取片段。
+            开启后，提问时会把问题、问答要求和命中的资料发送至当前 DSH
+            模型提供商，可能产生费用。关闭时仅在本地提取片段。
           </p>
+          {form.feedback()}
           <div className="k-inline">
-            <Save
-              tip="保存本库设置"
-              run={async () => {
-                const data = await call('library.save', {
-                  name: config.name,
-                  rules: config.rules,
-                  model: !!config.model,
-                  budget: Number(config.budget),
-                  expectedRevision: config.version,
-                })
-                edit(data)
-                refresh()
-                notify('设置已保存')
-              }}
-            >
-              保存设置
-            </Save>
             <Btn tip="移除知识库并撤销授权" className="k-danger" onClick={() => show(true)}>
               <Trash2 />
               移除知识库
             </Btn>
           </div>
-          <Preferences call={call} />
+          <Preferences call={call} scope="library" />
           {del && (
             <NameDialog
               title="输入库名以确认移除"
@@ -796,31 +830,58 @@ export function Settings(
               description="停止同步并撤销授权。托管资料移入回收站，保留 30 天。同步资料将清退，外部原件和导出文件不受影响。"
               close={() => show(false)}
               save={async (name) => {
-                await call('library.delete', { name, expectedRevision: lib.version })
+                await call('library.delete', { name, expectedRevision: form.base.version })
                 removed()
               }}
             />
           )}
         </>
-      ) : tab === '检索设置' ? (
+      ) : tab === '检索与处理' ? (
         <RetrievalSettings {...props} />
       ) : tab === '手动资料与图片' ? (
-        <Processing call={call} sourceId="manual" refresh={refresh} />
-      ) : tab === '存储管理' ? (
-        <Storage
-          openLibrary={props.openLibrary}
-          call={props.storageCall}
-          libraryId={lib.id}
-          pickDirectory={props.pickDirectory}
-          epoch={props.epoch}
-          refresh={refresh}
-          notify={notify}
-        />
+        <Processing call={call} sourceId="manual" refresh={refresh} costs={() => set('模型与费用')} />
+      ) : tab === '通用偏好' ? (
+        <>
+          <p className="k-hint">同类来源共用这些偏好。本库设置、来源例外优先生效。</p>
+          <Preferences call={call} scope="type" />
+        </>
+      ) : tab === '模型与费用' ? (
+        <>
+          <ModelCosts call={call} library={lib.name} />
+          <Btn tip="查看本库手动资料与图片" onClick={() => set('手动资料与图片')}>
+            本库手动资料与图片
+          </Btn>
+        </>
+      ) : tab === '数据管理' || tab === '存储与迁移' ? (
+        <>
+          {!plugin && (
+            <div className="k-inline">
+              <Btn tip="打开托管资料回收站" onClick={props.trash}>
+                <Trash2 />
+                托管资料回收站
+              </Btn>
+              <span className="k-hint">默认保留 30 天</span>
+              <Btn tip="查看所有知识库的空间和存储目录" onClick={() => set('存储与迁移')}>
+                空间明细
+              </Btn>
+            </div>
+          )}
+          <Storage
+            section={plugin ? 'plugin' : 'library'}
+            openLibrary={props.openLibrary}
+            call={props.storageCall}
+            libraryId={lib.id}
+            pickDirectory={props.pickDirectory}
+            epoch={props.epoch}
+            refresh={refresh}
+            notify={notify}
+          />
+        </>
       ) : tab === 'XERJ' ? (
         <Engine {...props} />
       ) : tab === 'CodeGraph' ? (
         <CodeGraphSettings {...props} />
-      ) : tab === '网络' ? (
+      ) : tab === '高级' ? (
         <NetworkSettings {...props} />
       ) : (
         <Log {...props} />

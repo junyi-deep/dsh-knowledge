@@ -66,7 +66,6 @@ await runSession([
     await click('查看提取质量、处理图片和补建图谱')
     await page.getByText(/来源设置 · 自动识别/).waitFor()
     await page.getByRole('checkbox', { name: /在本机自动识别/ }).uncheck()
-    await click('应用此来源的识别与图片设置')
     await page.getByText(/来源设置 · 按需识别/).waitFor()
     await click('返回上一级')
     await ui.until(async () => (await ocr.inputValue()) === 'off', '返回详情时显示的识别例外未更新')

@@ -14,7 +14,11 @@ import { Btn, Input, Modal } from '../ui'
 import { useData, type PanelProps, type Shared } from './common'
 
 type Props = Pick<PanelProps, 'call' | 'pickDirectory'> &
-  Pick<Shared, 'notify' | 'refresh' | 'epoch'> & { libraryId?: string; openLibrary?: (id: string) => void }
+  Pick<Shared, 'notify' | 'refresh' | 'epoch'> & {
+    section?: 'plugin' | 'library'
+    libraryId?: string
+    openLibrary?: (id: string) => void
+  }
 type Scope = 'root' | 'cache' | 'library'
 type Usage = {
   deleted: boolean
@@ -232,7 +236,13 @@ function Migration({
                 }
               }}
             />
-            <Btn className="icon" tip="选择目标目录" disabled={!!stage} onClick={() => void run('pick')}>
+            <Btn
+              className="icon"
+              tip="选择目标目录"
+              disabled={!!stage}
+              disabledReason="正在处理目录"
+              onClick={() => void run('pick')}
+            >
               <FolderOpen />
             </Btn>
           </div>
@@ -247,7 +257,12 @@ function Migration({
         </p>
       )}
       <footer>
-        <Btn tip={plan ? '返回修改' : '取消迁移'} onClick={plan ? back : close} disabled={!!stage}>
+        <Btn
+          tip={plan ? '返回修改' : '取消迁移'}
+          onClick={plan ? back : close}
+          disabled={!!stage}
+          disabledReason="正在处理目录"
+        >
           {plan ? '返回修改' : '取消'}
         </Btn>
         {plan ? (
@@ -256,6 +271,7 @@ function Migration({
             className="primary"
             tip="确认迁移"
             disabled={!!stage}
+            disabledReason="正在处理目录"
             onClick={() => void run('move')}
           >
             {stage === 'move' ? '迁移中…' : '确认迁移'}
@@ -266,6 +282,7 @@ function Migration({
             className="primary"
             tip="预览迁移"
             disabled={!!stage || !revision}
+            disabledReason="正在读取目录信息"
             onClick={() => void run('preview')}
           >
             {stage === 'preview' ? '正在核对…' : '预览迁移'}
@@ -315,6 +332,7 @@ function LibraryUsage({ libraries }: { libraries: Usage[] }) {
                 className="icon"
                 tip="查看上一页空间占用"
                 disabled={!current}
+                disabledReason="已是第一页"
                 onClick={() => setPage(current - 1)}
               >
                 <ChevronLeft />
@@ -326,6 +344,7 @@ function LibraryUsage({ libraries }: { libraries: Usage[] }) {
                 className="icon"
                 tip="查看下一页空间占用"
                 disabled={current + 1 >= total}
+                disabledReason="没有下一页"
                 onClick={() => setPage(current + 1)}
               >
                 <ChevronRight />
@@ -369,7 +388,7 @@ function Details({ status, call, reload }: { status: Status; call: Props['call']
           空间明细
         </Btn>
         <span>可释放 {size(status.releasable)}</span>
-        <Btn tip="清理无引用数据" onClick={clean} disabled={busy}>
+        <Btn tip="清理无引用数据" onClick={clean} disabled={busy} disabledReason="正在处理存储操作">
           {busy ? '正在核对…' : '立即清理'}
         </Btn>
       </div>
@@ -458,11 +477,22 @@ export function Storage(props: Props) {
         </div>
         <div className="k-inline">
           {custom && (
-            <Btn tip={field.reset} className="icon" disabled={offline} onClick={() => open(true)}>
+            <Btn
+              tip={field.reset}
+              className="icon"
+              disabled={offline}
+              disabledReason="请先连接原磁盘"
+              onClick={() => open(true)}
+            >
               <RotateCcw />
             </Btn>
           )}
-          <Btn tip={'更改' + field.label} disabled={offline} onClick={() => open(false)}>
+          <Btn
+            tip={'更改' + field.label}
+            disabled={offline}
+            disabledReason="请先连接原磁盘"
+            onClick={() => open(false)}
+          >
             更改
           </Btn>
         </div>
@@ -474,8 +504,10 @@ export function Storage(props: Props) {
     <div className="k-storage">
       <div className="k-storage-total">
         <div>
-          <span>已用空间</span>
-          <strong>{status ? size(status.total) : '—'}</strong>
+          <span>{props.section === 'library' ? '本库目录占用' : '已用空间'}</span>
+          <strong>
+            {status ? size(props.section === 'library' ? (current?.bytes ?? 0) : status.total) : '—'}
+          </strong>
           {status && <span className="k-hint">全局目录所在磁盘可用 {size(status.freeBytes)}</span>}
         </div>
         <Btn tip="刷新存储统计" className="icon" onClick={reload}>
@@ -504,37 +536,41 @@ export function Storage(props: Props) {
               {status.issue}
             </p>
           )}
-          <Transfer {...props} />
-          <Details status={status} call={call} reload={reload} />
-          <section>
-            <h3>全局存储</h3>
-            {directory('root', status.root, status.sharedBytes, !!status.custom.root)}
-            {directory('cache', status.cache, status.cacheBytes, !!status.custom.cache)}
-            <p className="k-hint">
-              全局数据目录存放共享 SQLite 数据库。新库和缓存默认跟随它迁移。旧版备份留在原位置。
-            </p>
-          </section>
-          {current && (
-            <section>
-              <h3>当前库 · {current.name}</h3>
-              {directory('library', current.path, current.bytes, current.custom, current.offline)}
-              {current.offline ? (
-                <p role="alert" className="k-danger">
-                  请重新连接原磁盘。此库暂时离线，其他在线库仍可使用。
+          {props.section !== 'plugin' && <Transfer {...props} />}
+          {props.section !== 'library' && (
+            <>
+              <Details status={status} call={call} reload={reload} />
+              <section>
+                <h3>全局存储</h3>
+                {directory('root', status.root, status.sharedBytes, !!status.custom.root)}
+                {directory('cache', status.cache, status.cacheBytes, !!status.custom.cache)}
+                <p className="k-hint">
+                  全局数据目录存放共享 SQLite 数据库。新库和缓存默认跟随它迁移。旧版备份留在原位置。
                 </p>
-              ) : (
-                <p className="k-hint">库目录存放 Markdown、提取文本、托管原件及本地全文索引。</p>
+              </section>
+              {current && (
+                <section>
+                  <h3>当前库 · {current.name}</h3>
+                  {directory('library', current.path, current.bytes, current.custom, current.offline)}
+                  {current.offline ? (
+                    <p role="alert" className="k-danger">
+                      请重新连接原磁盘。此库暂时离线，其他在线库仍可使用。
+                    </p>
+                  ) : (
+                    <p className="k-hint">库目录存放 Markdown、提取文本、托管原件及本地全文索引。</p>
+                  )}
+                </section>
               )}
-            </section>
-          )}
-          <LibraryUsage libraries={status.libraries} />
-          <p className="k-hint">
-            请等待运行中的任务结束后再迁移。外部 XERJ 索引由对应服务管理，不计入本地占用。
-          </p>
-          {status.home !== status.root && (
-            <p className="k-hint">
-              配置、连接文件和锁仍保留在默认目录 <code>{status.home}</code>
-            </p>
+              <LibraryUsage libraries={status.libraries} />
+              <p className="k-hint">
+                请等待运行中的任务结束后再迁移。外部 XERJ 索引由对应服务管理，不计入本地占用。
+              </p>
+              {status.home !== status.root && (
+                <p className="k-hint">
+                  配置、连接文件和锁仍保留在默认目录 <code>{status.home}</code>
+                </p>
+              )}
+            </>
           )}
         </>
       )}
@@ -736,7 +772,13 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
                   placeholder="填写 .dshkb 路径或选择所在文件夹"
                   readOnly={busy}
                 />
-                <Btn className="icon" tip="选择迁移文件所在目录" disabled={busy} onClick={() => run('find')}>
+                <Btn
+                  className="icon"
+                  tip="选择迁移文件所在目录"
+                  disabled={busy}
+                  disabledReason="正在处理存储操作"
+                  onClick={() => run('find')}
+                >
                   <FolderOpen />
                 </Btn>
               </div>
@@ -759,7 +801,12 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
           )}
           <footer>
             {checked && (
-              <Btn tip="重新选择迁移文件" disabled={busy} onClick={() => start('import')}>
+              <Btn
+                tip="重新选择迁移文件"
+                disabled={busy}
+                disabledReason="正在处理存储操作"
+                onClick={() => start('import')}
+              >
                 重新选择
               </Btn>
             )}
@@ -767,6 +814,7 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
               tip={checked ? '确认导入' : '检查迁移文件'}
               className="primary"
               disabled={busy || !path || insufficient}
+              disabledReason={busy ? '正在检查或导入资料' : !path ? '请选择迁移文件' : '可用空间不足'}
               onClick={() => run(checked ? 'import' : 'check')}
             >
               {busy ? '正在处理…' : checked ? '确认导入' : '检查迁移文件'}
@@ -809,7 +857,13 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
               placeholder="选择或填写导出目录"
               readOnly={busy}
             />
-            <Btn className="icon" tip="选择导出目录" disabled={busy} onClick={() => run('pick')}>
+            <Btn
+              className="icon"
+              tip="选择导出目录"
+              disabled={busy}
+              disabledReason="正在处理存储操作"
+              onClick={() => run('pick')}
+            >
               <FolderOpen />
             </Btn>
           </div>
@@ -823,6 +877,7 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
               tip="生成迁移文件"
               className="primary"
               disabled={busy || !path || !plan}
+              disabledReason={busy ? '正在生成迁移文件' : !path ? '请选择导出目录' : '请先核对导出范围'}
               onClick={() => run('export')}
             >
               {busy ? '正在处理…' : '生成迁移文件'}

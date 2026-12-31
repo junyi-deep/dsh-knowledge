@@ -112,7 +112,7 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
   await field('新建知识库').fill('其他库')
   await click('创建')
   await click('知识库设置')
-  await click('查看存储管理')
+  await click('查看数据管理')
   await click('导出知识库')
   await page.getByRole('checkbox', { name: '导出全部知识库' }).check()
   await field('导出目录').fill(fixture.cwd)
