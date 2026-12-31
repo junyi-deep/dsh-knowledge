@@ -57,6 +57,7 @@ const statuses: Record<string, string> = {
 }
 const statusFilters = { ...statuses, failed: '失败或待确认' }
 const triggers: Record<string, string> = {
+  initial: '首次同步',
   manual: '手动',
   schedule: '定时',
   catchup: '补跑',
@@ -541,7 +542,7 @@ const defaultRule: Row = {
   cron: '0 9 * * 1-5',
   timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   catchUp: true,
-  retries: 2,
+  retries: 3,
 }
 type EditorProps = {
   row: Row
@@ -626,6 +627,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
           'source.save',
           {
             token,
+            start: action === 'start',
             confirmed: script && authorized,
             ...(withCode && authorized ? { codeConfirmed: true } : {}),
             enabled: row.enabled !== 0,
@@ -1534,7 +1536,7 @@ function Manager({
     inspect(undefined)
     if (form?.view === 'schedule') navigate('schedule')
     else navigate('source')
-    if (runNow) void action('run.start', { sourceId: id }, '来源已保存，正在同步')
+    if (runNow) notify('已添加，正在后台同步')
     else notify('已保存')
     load()
   }

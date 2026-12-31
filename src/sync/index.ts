@@ -179,7 +179,9 @@ export function createSync(env: Environment) {
     tickets.delete(x.token)
     db.bump(l)
     runner.wake()
-    return { id, revision: source.revision + 1 }
+    const run =
+      x.start === true ? runner.enqueue(db.source(l, id), source.revision ? 'manual' : 'initial') : undefined
+    return { id, revision: source.revision + 1, run }
   }
 
   function sourceChange(l: string, x: Row) {

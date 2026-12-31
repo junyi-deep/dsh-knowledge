@@ -155,7 +155,7 @@ export class Runner {
         due ?? null,
         now,
         source.revision,
-        plan?.rule.retries ?? 0,
+        plan?.rule.retries ?? 3,
         decision ? JSON.stringify(decision) : null,
       )
     } else this.db.run('UPDATE sync_runs SET readyAt=? WHERE id=?', now, id)
@@ -495,15 +495,21 @@ export class Runner {
     } catch (err) {
       const job = this.db.one('SELECT status,attempt,retries FROM sync_runs WHERE id=?', row.id)
       if (job?.status !== 'running') return
+      // On shutdown leave the durable lease for recovery. User cancellation
+      // changes the row before aborting so it never enters this branch.
+      if (signal.aborted) return
+      const reason = describeFailure(err)
+      const unavailable = /不可用|设备已变化|空间不足|没有访问权限|凭据未配置|认证失败/.test(reason)
+      const transient =
+        (err instanceof SyncFailure && err.retry) || /准备期间文件已更新|排除范围已变化/.test(reason)
       const retry =
-        err instanceof SyncFailure &&
-        err.retry &&
-        job.attempt <= job.retries &&
+        (unavailable || (transient && job.attempt <= job.retries)) &&
         !this.db.one("SELECT id FROM sync_runs WHERE sourceId=? AND status='queued'", source.id)
       const now = Date.now()
-      const state = signal.aborted ? 'canceled' : retry ? 'queued' : 'failed'
-      const msg = signal.aborted ? '已取消' : describeFailure(err)
-      const next = now + Math.trunc(2000 * 2 ** (job.attempt - 1) * (1 + Math.random() / 3))
+      const state = retry ? 'queued' : 'failed'
+      const msg = retry ? '自动等待 · ' + reason : reason
+      const delay = job.attempt <= job.retries ? 2000 * 2 ** (job.attempt - 1) : 60000
+      const next = now + Math.trunc(delay * (1 + Math.random() / 3))
       this.db.tx(() => {
         if (diff)
           this.db.saveDetails(
