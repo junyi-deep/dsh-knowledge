@@ -71,7 +71,8 @@ export function Lookup({
       raw: true,
       localOnly: !!local,
     },
-    rerank ? submission : epoch + submission,
+    // Refresh project choices on sync without repeating an external submission.
+    rerank || (!local && lib.searchEndpoint && !lib.searchEndpoint.managed) ? submission : epoch + submission,
   )
   useEffect(() => {
     ask('')

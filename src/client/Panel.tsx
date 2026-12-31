@@ -251,7 +251,13 @@ function Workspace(
   const graph = view === 'graph',
     listing = graph || view === 'doc'
   // Synchronization can update the list in the background. Keep open editors stable.
-  const watch = props.active && (listing || view === 'source') && !target && !dialog && !drawer && !full
+  const watch =
+    props.active &&
+    (listing || view === 'source' || view === 'search') &&
+    !target &&
+    !dialog &&
+    !drawer &&
+    !full
   const sequence = info.value?.seq
   useEffect(() => {
     if (!watch || sequence == null) return

@@ -2,7 +2,7 @@
 // Synthetic repositories are external inputs. All assertions use visible UI.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { runSession } from './dsh-ui-test.mjs'
 
@@ -107,6 +107,38 @@ await runSession(async function projects({ fixture, page, click, button, field, 
   const latest = await search('riverGate', '甲/丁/river.ts')
   assert.match(latest, /丁闸门/)
   assert.doesNotMatch(latest, /甲闸门|乙闸门|丙闸门/)
+  // An independently added source with structural and semantic processing
+  // switched off must still have authorized path, body and identifier search.
+  const fallback = join(fixture.cwd, '独立源码')
+  mkdirSync(fallback)
+  const localGit = (...args) => execFileSync('git', args, { cwd: fallback, env: fixture.env })
+  localGit('init', '-q', '-b', 'develop')
+  const head = git('rev-parse', 'HEAD').toString().trim()
+  localGit('update-index', '--add', '--cacheinfo', '160000,' + head + ',module')
+  mkdirSync(join(fallback, 'module'))
+  writeFileSync(join(fallback, 'module', 'hidden.ts'), 'export const blocked = 2\n')
+  writeFileSync(join(fallback, '.git', 'info', 'exclude'), 'local-only.ts\n')
+  writeFileSync(join(fallback, 'local-only.ts'), 'export const localOnly = 3\n')
+  symlinkSync(root, join(fallback, 'redirect'))
+  writeFileSync(join(fallback, 'standalone.ts'), 'export function riverGate(){return "全文可用"}\n')
+  await click('查看知识源')
+  await click('新增知识源')
+  await field('来源名称').fill('独立源码')
+  await field('目录或文件绝对路径').fill(fallback)
+  await page.locator('.sync-code-options summary').click()
+  for (const name of ['使用 CodeGraph 建立代码关系', '使用本机 XERJ 索引源码'])
+    await page.getByLabel(name, { exact: true }).uncheck()
+  await click('检查来源范围与可读资料')
+  await preview.waitFor()
+  assert.match(await preview.innerText(), /代码 1\b/)
+  await page.getByRole('checkbox', { name: '确认将源码加入知识库' }).check()
+  await click('保存来源并立即同步')
+  await button('查看知识源详情 独立源码').waitFor()
+  await click('知识搜索 · ⌘ K / Ctrl K')
+  await filter.selectOption({ label: '独立源码' }, { timeout: 30000 })
+  const text = await search('riverGate', 'standalone.ts')
+  assert.match(text, /全文可用/)
+  assert.doesNotMatch(text, /甲闸门|乙闸门|丙闸门|丁闸门/)
   console.log(
     'DSH nested repositories, worktrees, plain project, independent graphs, search and rediscovery passed',
   )
