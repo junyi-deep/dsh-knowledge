@@ -325,7 +325,7 @@ class KnowledgeHost extends TypertRemoteService {
           : op === 'session.list'
             ? await sessions(this.ctx, input, control)
             : await this.core.call(op, input, undefined, control)
-      if (op === 'grant.set' || op === 'grant.batch' || op === 'library.delete' || op === 'backup.restore')
+      if (op === 'grant.set' || op === 'grant.batch' || op === 'library.delete')
         await this.bindings.refresh(
           (op === 'grant.set' || op === 'grant.batch') && typeof input.sessionId === 'string'
             ? input.sessionId

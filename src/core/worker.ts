@@ -29,7 +29,10 @@ import {
 } from './imports.ts'
 import { unsupported } from './passages.ts'
 import { Reclaimer, track, originalKey } from './reclaim.ts'
+import { beginUpgrade } from './upgrade.ts'
 import { Storage } from './storage.ts'
+import { recoverImports, processImports } from './install-libraries.ts'
+import { exportLibrary, importLibrary } from './transfer.ts'
 import { loadPaths, check } from './paths.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
@@ -41,7 +44,6 @@ import { connections } from './connections.ts'
 import { createSync } from '../sync/index.ts'
 import { ManagedXerj } from '../search/managed.ts'
 import { createSearch } from '../search/index.ts'
-import { backups, recover } from './recovery.ts'
 
 const { dir } = workerData
 const port = parentPort!
@@ -53,7 +55,6 @@ try {
   fail('此配置已有知识库在运行，请关闭重复的 DSH 实例')
 }
 const storage = new Storage(loadPaths(dir))
-recover(storage.paths)
 const pending = new Map<string, { ok: (v: any) => void; fail: (err: Error) => void }>()
 const requests = new Map<string, AbortController>()
 function request(kind: string, value: string, parent?: string): Promise<string | undefined> {
@@ -98,9 +99,20 @@ function continuityGuards(s: Store, l: string, ids: string[]) {
 }
 function open() {
   const paths = storage.paths
-  const s = new Store(paths)
+  const upgrade = beginUpgrade(paths)
+  let store: Store | undefined
+  try {
+    const s = (store = new Store(paths))
+    return initialize(s, upgrade)
+  } catch (error) {
+    store?.close()
+    upgrade?.rollback()
+    throw error
+  }
+}
+function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
+  const paths = s.paths
   const cleanup = new Reclaimer(s)
-  sweepUploads(s)
   const db = s.db
   const managed = new ManagedXerj(paths.home)
   const tool = new CodeGraphTool(paths.home, managed.network)
@@ -223,16 +235,34 @@ function open() {
     refresh.abort()
     await refreshing
   }
-  const init = clients.start().then(() => {
-    storage.finish()
-    cleanup.run()
-    sync.start()
-    engine.start()
-    graph.start()
-    processing.start()
-    map.wake()
-    refreshing = refreshParsers(catalog, refresh.signal).catch(() => {})
-  })
+  const init = clients
+    .start()
+    .then(async () => {
+      if (upgrade || storage.pending()) {
+        check((await request('componentsReady', '')) === 'ready', '组件已变化，无法完成切换')
+      }
+      storage.finish()
+      upgrade?.complete(s)
+    })
+    .catch(async (error) => {
+      await clients.close().catch(() => {})
+      s.close()
+      upgrade?.rollback()
+      throw error
+    })
+    .then(() => {
+      sweepUploads(s)
+      recoverImports(s)
+      cleanup.run()
+      sync.start()
+      engine.start()
+      graph.start()
+      processing.start()
+      map.wake()
+      refreshing = processImports(catalog, refresh.signal)
+        .then(() => refreshParsers(catalog, refresh.signal))
+        .catch(() => {})
+    })
   return { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup }
 }
 let { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup } = open()
@@ -259,13 +289,24 @@ async function migrate(i: Row, signal: AbortSignal) {
   const plan = storage.prepare(s, i)
   signal.throwIfAborted()
   check(s.one('PRAGMA wal_checkpoint(TRUNCATE)')?.busy === 0, '数据库仍在使用，请稍后再试')
+  const reopen = async () => {
+    ;({ s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup } = open())
+    await init
+  }
   await stop()
   try {
     signal.throwIfAborted()
     storage.move(plan)
-  } finally {
-    ;({ s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup } = open())
-    await init
+  } catch (error) {
+    storage.revertUnverified()
+    await reopen()
+    throw error
+  }
+  try {
+    await reopen()
+  } catch (error) {
+    if (storage.revertUnverified()) await reopen()
+    throw error
   }
   return { ok: true, warning: storage.warning || undefined }
 }
@@ -521,6 +562,12 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     const released = cleanup.run(true)
     return { released, warning: cleanup.warning }
   }
+  if (op === 'transfer.estimate' || op === 'transfer.export') return exportLibrary(s, op, i)
+  if (['transfer.list', 'transfer.check', 'transfer.import'].includes(op)) {
+    const value = importLibrary(catalog, op, i)
+    if (op === 'transfer.import') await processImports(catalog, signal)
+    return value
+  }
   if (op === 'storage.preview') return storage.preview(s, i)
   if (op === 'storage.move') {
     moving = migrate(i, signal)
@@ -530,7 +577,6 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
       moving = undefined
     }
   }
-  if (op.startsWith('backup.')) return backups(s, op, i)
   const l = i.libraryId
   if (op.startsWith('trash.')) return trash(catalog, op, i)
   if (op === 'library.sequence') return { seq: s.lib(required(l)).seq }

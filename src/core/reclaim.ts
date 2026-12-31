@@ -168,7 +168,7 @@ function retiredIndices(s: Store, remove: boolean) {
   return { files, released }
 }
 export function protectedOperation(s: Store) {
-  return existsSync(s.paths.journalFile) || existsSync(s.paths.restoreFile)
+  return existsSync(s.paths.journalFile) || existsSync(s.paths.upgradeFile)
 }
 export class Reclaimer {
   warning = ''

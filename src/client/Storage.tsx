@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Archive,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -15,8 +14,8 @@ import { Btn, Input, Modal } from '../ui'
 import { useData, type PanelProps, type Shared } from './common'
 
 type Props = Pick<PanelProps, 'call' | 'pickDirectory'> &
-  Pick<Shared, 'notify' | 'refresh' | 'epoch'> & { libraryId?: string }
-type Scope = 'root' | 'cache' | 'backup' | 'library'
+  Pick<Shared, 'notify' | 'refresh' | 'epoch'> & { libraryId?: string; openLibrary?: (id: string) => void }
+type Scope = 'root' | 'cache' | 'library'
 type Usage = {
   deleted: boolean
   id: string
@@ -67,7 +66,6 @@ type Selection = { scope: Scope; reset: boolean; from: string; name?: string }
 const fields = {
   root: { label: '全局数据目录', reset: '恢复默认数据目录', Icon: HardDrive },
   cache: { label: '缓存目录', reset: '恢复默认缓存目录', Icon: Database },
-  backup: { label: '备份目录', reset: '恢复默认备份目录', Icon: Archive },
   library: { label: '本库目录', reset: '恢复本库跟随全局目录', Icon: Library },
 }
 
@@ -170,9 +168,7 @@ function Migration({
           ? '仅迁移「' + name + '」的库文件。共享数据库仍在全局数据目录。'
           : scope === 'root'
             ? '迁移共享数据库和所有跟随全局的目录，独立设置的目录保持原位。'
-            : scope === 'backup'
-              ? '迁移此配置下所有知识库的备份文件。'
-              : '迁移此配置下所有知识库的缓存文件。'
+            : '迁移此配置下所有知识库的缓存文件。'
       }
     >
       <div className="k-move-paths">
@@ -508,13 +504,15 @@ export function Storage(props: Props) {
               {status.issue}
             </p>
           )}
+          <Transfer {...props} />
           <Details status={status} call={call} reload={reload} />
           <section>
             <h3>全局存储</h3>
             {directory('root', status.root, status.sharedBytes, !!status.custom.root)}
             {directory('cache', status.cache, status.cacheBytes, !!status.custom.cache)}
-            {directory('backup', status.backup, status.backupBytes, !!status.custom.backup)}
-            <p className="k-hint">全局数据目录存放共享 SQLite 数据库。新库、缓存和备份默认跟随它迁移。</p>
+            <p className="k-hint">
+              全局数据目录存放共享 SQLite 数据库。新库和缓存默认跟随它迁移。旧版备份留在原位置。
+            </p>
           </section>
           {current && (
             <section>
@@ -556,5 +554,282 @@ export function Storage(props: Props) {
         />
       )}
     </div>
+  )
+}
+function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Props) {
+  const [imported, showLibraries] = useState<{ id: string; name: string }[]>([])
+  const [checked, inspect] = useState<{
+    stamp: string
+    available: number
+    reserve: number
+    libraries: { id: string; name: string; bytes: number; documents: number; sources: string[] }[]
+  }>()
+  const [selected, choose] = useState('')
+  const included = checked?.libraries.filter((l) => !selected || selected === l.id) || []
+  const requested = included.reduce((n, l) => n + l.bytes, checked?.reserve || 0)
+  const insufficient = !!checked && requested >= checked.available
+  const [files, offer] = useState<string[]>([])
+  const [mode, setMode] = useState('')
+  const [path, setPath] = useState('')
+  const [all, setAll] = useState(!libraryId)
+  const [busy, setBusy] = useState(false)
+  const [error, fail] = useState('')
+  const [result, report] = useState('')
+  const scope = { libraryId, all }
+  const { value: plan, error: previewError } = useData(
+    call,
+    mode === 'export' ? 'transfer.estimate' : '',
+    scope,
+  )
+  function start(next: string) {
+    setMode(next)
+    inspect(undefined)
+    choose('')
+    offer([])
+    fail('')
+    setPath('')
+    report('')
+    showLibraries([])
+    setAll(!libraryId)
+  }
+  async function run(action: string) {
+    setBusy(true)
+    fail('')
+    try {
+      if (action === 'pick') {
+        const dir = await pickDirectory()
+        if (dir) setPath(dir)
+        return
+      }
+      if (action === 'find') {
+        const dir = await pickDirectory()
+        if (!dir) return
+        const names: string[] = await call('transfer.list', { path: dir })
+        offer(names)
+        if (!names.length) fail('所选目录没有 .dshkb 文件。')
+        if (names.length === 1) setPath(names[0])
+        return
+      }
+      if (action === 'check') {
+        inspect(await call('transfer.check', { path }))
+        return
+      }
+      if (action === 'import') {
+        const reply: { id: string; name: string; sources: string[] }[] = await call('transfer.import', {
+          path,
+          stamp: checked?.stamp,
+          selected,
+          confirmed: true,
+        })
+        showLibraries(reply)
+        refresh()
+        const sources = reply.flatMap((r) => r.sources)
+        report(
+          '已导入 ' +
+            reply.map((r) => r.name).join('、') +
+            '。' +
+            (sources.length
+              ? '待连接 ' +
+                sources.length +
+                ' 个来源（' +
+                sources.slice(0, 8).join('、') +
+                '）。请在知识源中重新检查后同步。'
+              : ''),
+        )
+        setMode('')
+        return
+      }
+      const value = await call('transfer.export', { ...scope, path, stamp: plan.stamp })
+      report('已导出至 ' + value.path)
+      setMode('')
+    } catch (e) {
+      fail(e instanceof Error ? e.message : '操作未完成，请重试。')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section>
+      <h3>数据迁移</h3>
+      <div className="k-inline">
+        <Btn tip="导入知识库" onClick={() => start('import')}>
+          导入知识库
+        </Btn>
+        {libraryId && (
+          <Btn tip="导出知识库" onClick={() => start('export')}>
+            导出知识库
+          </Btn>
+        )}
+      </div>
+      {result && (
+        <p role="status" style={{ overflowWrap: 'anywhere' }}>
+          {result}
+        </p>
+      )}
+      {openLibrary && imported.length > 0 && (
+        <div className="k-settings-list scroll">
+          {imported.map((l) => (
+            <Btn key={l.id} tip={'打开导入的知识库 ' + l.name} onClick={() => openLibrary(l.id)}>
+              打开「{l.name}」
+            </Btn>
+          ))}
+        </div>
+      )}
+      {mode === 'import' && (
+        <Modal
+          title="导入知识库"
+          close={() => {
+            if (!busy) setMode('')
+          }}
+          className="k-move"
+          description="仅导入可信文件。同名库会另建副本。来源需要重连，脚本、模型和会话权限需重新确认。"
+        >
+          {checked ? (
+            <>
+              <p>
+                文件校验通过 · 导入预计需 {size(requested)} · 可用 {size(checked.available)}
+              </p>
+              {insufficient && (
+                <p className="k-danger" role="alert">
+                  可用空间不足。
+                  {checked.libraries.length > 1
+                    ? '请选择较小的库，或释放空间后重新检查。'
+                    : '请释放空间后重新检查。'}
+                </p>
+              )}
+              {checked.libraries.length > 1 && (
+                <label>
+                  选择导入范围
+                  <select
+                    aria-label="选择导入范围"
+                    disabled={busy}
+                    value={selected}
+                    onChange={(e) => choose(e.target.value)}
+                  >
+                    <option value="">全部知识库</option>
+                    {checked.libraries.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <div className="k-settings-list scroll">
+                {included.map((l) => (
+                  <p key={l.id}>
+                    {l.name} · {l.documents} 份资料 · {l.sources.length} 个来源待连接
+                  </p>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="k-inline">
+                <Input
+                  aria-label="迁移文件路径"
+                  value={path}
+                  onChange={(e) => {
+                    setPath(e.target.value)
+                    fail('')
+                  }}
+                  placeholder="填写 .dshkb 路径或选择所在文件夹"
+                  readOnly={busy}
+                />
+                <Btn className="icon" tip="选择迁移文件所在目录" disabled={busy} onClick={() => run('find')}>
+                  <FolderOpen />
+                </Btn>
+              </div>
+              {files.length > 1 && (
+                <select aria-label="选择迁移文件" value={path} onChange={(e) => setPath(e.target.value)}>
+                  <option value="">选择迁移文件</option>
+                  {files.map((file) => (
+                    <option key={file} value={file}>
+                      {file.split(/[\\/]/).pop()}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </>
+          )}
+          {error && (
+            <p className="k-danger" role="alert">
+              {error}
+            </p>
+          )}
+          <footer>
+            {checked && (
+              <Btn tip="重新选择迁移文件" disabled={busy} onClick={() => start('import')}>
+                重新选择
+              </Btn>
+            )}
+            <Btn
+              tip={checked ? '确认导入' : '检查迁移文件'}
+              className="primary"
+              disabled={busy || !path || insufficient}
+              onClick={() => run(checked ? 'import' : 'check')}
+            >
+              {busy ? '正在处理…' : checked ? '确认导入' : '检查迁移文件'}
+            </Btn>
+          </footer>
+        </Modal>
+      )}
+      {mode === 'export' && (
+        <Modal
+          title="导出知识库"
+          close={() => {
+            if (!busy) setMode('')
+          }}
+          className="k-move"
+          description="文件含原文和敏感资料，未加密。每次生成独立文件，请妥善保管。"
+        >
+          <label>
+            <input type="checkbox" disabled={busy} checked={all} onChange={(e) => setAll(e.target.checked)} />
+            导出全部知识库
+          </label>
+          <p>包含配置、人工整理和托管资料。回收站、历史版本、授权和索引不随包。</p>
+          {plan && (
+            <>
+              <p>
+                {plan.libraries} 个库 · 预计 {size(plan.bytes)} · 写入时需临时空间 {size(plan.bytes)}
+              </p>
+              {plan.dependencies.length > 0 && (
+                <p className="k-hint">
+                  需重连 {plan.dependencies.length} 个来源（{plan.dependencies.slice(0, 6).join('、')}
+                  ）。外部原件丢失后无法从迁移文件找回。脚本参数需重新填写。
+                </p>
+              )}
+            </>
+          )}
+          <div className="k-inline">
+            <Input
+              aria-label="导出目录"
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              placeholder="选择或填写导出目录"
+              readOnly={busy}
+            />
+            <Btn className="icon" tip="选择导出目录" disabled={busy} onClick={() => run('pick')}>
+              <FolderOpen />
+            </Btn>
+          </div>
+          {(error || previewError) && (
+            <p className="k-danger" role="alert">
+              {error || previewError}
+            </p>
+          )}
+          <footer>
+            <Btn
+              tip="生成迁移文件"
+              className="primary"
+              disabled={busy || !path || !plan}
+              onClick={() => run('export')}
+            >
+              {busy ? '正在处理…' : '生成迁移文件'}
+            </Btn>
+          </footer>
+        </Modal>
+      )}
+    </section>
   )
 }

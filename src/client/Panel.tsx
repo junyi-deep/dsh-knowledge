@@ -604,6 +604,7 @@ function Workspace(
               key={settingsTab}
               initialTab={settingsTab}
               {...shared}
+              openLibrary={change}
               storageCall={remote}
               pickDirectory={pickDirectory}
               removed={() => change('')}
@@ -1184,6 +1185,7 @@ export default function Panel(props: PanelProps) {
           </div>
           <div className="k-settings scroll">
             <Storage
+              openLibrary={change}
               call={call}
               epoch={epoch}
               refresh={() => tick((x) => x + 1)}
