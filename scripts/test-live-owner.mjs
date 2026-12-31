@@ -172,11 +172,7 @@ const offline = (s) => {
   s.close()
 }
 async function importDocument(name, buffer) {
-  if (await button('添加资料').first().isVisible()) await click('添加资料')
-  else if (await button('添加资料或配置知识源').first().isVisible()) {
-    await click('添加资料或配置知识源')
-    await page.getByRole('menuitem', { name: '添加文件', exact: true }).click()
-  } else await click('添加资料')
+  await click('添加资料')
   await page
     .locator('input[aria-label="选择本地文档"]')
     .setInputFiles({ name, mimeType: 'application/pdf', buffer })

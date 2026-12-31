@@ -213,16 +213,17 @@ export async function pullWiki({
   return { rows, skipped: 0, full: c.mode === 'full', cursor: end.nextCursor, batch: begin.batchId }
 }
 
-export function checkGit(c: Config) {
+export function checkGit(c: Config, discover = false) {
   const https = /^https:\/\/[a-z0-9.-]+(?::\d+)?\/[\w./-]+$/i.test(c.location)
   const ssh = /^(?:ssh:\/\/(?:git@)?[\w.-]+(?::\d+)?\/|git@[\w.-]+:)[\w./-]+$/.test(c.location)
   ensure(https || ssh || isAbsolute(c.location), 'Git 仅支持无密钥的 HTTPS、SSH 或绝对仓库路径')
   ensure(!c.credential || https, '仅 HTTPS 仓库可使用访问令牌')
   ensure(
-    /^[\p{L}\p{N}_][\p{L}\p{N}_./-]*$/u.test(c.branch) &&
-      !c.branch.includes('..') &&
-      !c.branch.endsWith('/') &&
-      !c.branch.endsWith('.lock'),
+    (discover && !c.branch) ||
+      (/^[\p{L}\p{N}_][\p{L}\p{N}_./-]*$/u.test(c.branch) &&
+        !c.branch.includes('..') &&
+        !c.branch.endsWith('/') &&
+        !c.branch.endsWith('.lock')),
     '请检查 Git 分支或引用名称',
   )
   ensure(
@@ -242,7 +243,7 @@ export async function pullGit({
   hashes,
 }: FetchContext): Promise<Snapshot> {
   const c = source.config
-  checkGit(c)
+  checkGit(c, preview)
   const origin = isAbsolute(c.location) ? await externalPath(privateRoots, c.location) : undefined
   const repo = cachePath('repos', source.id)
   await mkdir(dirname(repo), { recursive: true, mode: 0o700 })
@@ -289,9 +290,16 @@ export async function pullGit({
       },
     )
   }
+  await git(['init', '--bare', '--template=', '--quiet'])
+  if (!c.branch && preview) {
+    const head = await git(['ls-remote', '--symref', '--', c.location, 'HEAD'], 8192, true)
+    const branch = head.toString().match(/^ref: refs\/heads\/(.+)\tHEAD$/m)?.[1]
+    ensure(branch && branch.length <= 160, '无法识别默认分支，请在高级选项指定分支')
+    c.branch = branch!
+    checkGit(c)
+  }
   const ref =
     c.branch.startsWith('refs/') || /^[0-9a-f]{40,64}$/.test(c.branch) ? c.branch : 'refs/heads/' + c.branch
-  await git(['init', '--bare', '--template=', '--quiet'])
   await git(
     ['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--', c.location, ref],
     undefined,

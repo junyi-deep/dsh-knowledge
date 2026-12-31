@@ -1,6 +1,7 @@
+import { SourceBatch } from './SourceBatch'
 import { fileLimitMiB } from '../shared/file-limits'
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Clipboard, Database, FilePlus2, FileText, FlaskConical, Upload, X } from 'lucide-react'
+import { ArrowRight, Clipboard, Database, FileText, FlaskConical, Upload, X } from 'lucide-react'
 import { Btn, Modal } from '../ui'
 import { type Call, type Row, Save, useData } from './common'
 import {
@@ -16,14 +17,26 @@ import {
 
 type UploadProps = {
   call: Call
+  pickDirectory: () => Promise<string | undefined>
+  changed?: () => void
   lib?: Row
   files?: File[]
   close: () => void
   done: (l: string, r: Row) => void
   paste?: () => void
-  source?: () => void
+  source: (libraryId: string, initialSource: string) => void
 }
-export function Intake({ call, lib, files = [], close, done, paste, source }: UploadProps) {
+export function Intake({
+  call,
+  lib,
+  files = [],
+  close,
+  done,
+  paste,
+  source,
+  pickDirectory,
+  changed,
+}: UploadProps) {
   const [ocr, recognize] = useState(false)
   const [batch, pick] = useState(files)
   const [epoch, reload] = useState(0)
@@ -51,11 +64,20 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
       mounted.current = false
     }
   }, [])
-  const ensure = async () =>
-    (library.current ??= (
-      await call('library.create', { name: '个人资料', requestId: crypto.randomUUID() })
-    ).id)
-  async function run() {
+  const creating = useRef<Promise<string> | null>(null)
+  const ensure = async (): Promise<string> => {
+    if (library.current) return library.current
+    creating.current ??= call('library.create', { name: '个人资料', requestId: crypto.randomUUID() }).then(
+      (r) => r.id,
+    )
+    try {
+      return (library.current = await creating.current)
+    } finally {
+      creating.current = null
+    }
+  }
+  const openSource = async (id: string) => source(await ensure(), id)
+  async function run(mixed = false) {
     if (busy) return
     const c = new AbortController()
     ctrl.current = c
@@ -98,12 +120,15 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
         }
       }
       if (!mounted.current) return
-      if (added.length === 1 && !issues.length && !c.signal.aborted) done(l, added[0])
+      if (added.length) changed?.()
+      if (!mixed && added.length === 1 && !issues.length && !c.signal.aborted) done(l, added[0])
       else {
         results(added)
         errors(issues)
         pick([])
       }
+    } catch (e: any) {
+      errors([e.message])
     } finally {
       reload((n) => n + 1)
       wait(false)
@@ -112,14 +137,24 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
   return (
     <Modal
       title="添加资料"
-      className="reading"
+      className="reading k-intake"
       close={() => {
-        if (busy) close()
-        else if (library.current && !lib) done(library.current, rows[0] || {})
-        else close()
+        if (library.current && !lib) done(library.current, {})
+        else if (creating.current) {
+          close()
+          void creating.current.then(
+            (l) => done(l, {}),
+            () => {},
+          )
+        } else close()
       }}
-      description={'保存托管副本至「' + (lib?.name || '个人资料 · 自动创建') + '」。不会自动授权会话。'}
+      description={
+        '上传文件托管至「' +
+        (lib?.name || '个人资料 · 自动创建') +
+        '」。路径和 Git 跟随来源更新，不新增会话授权。'
+      }
     >
+      {batch.length > 0 && lib?.intakeNotice && <p className="k-scope-alert">{lib.intakeNotice}</p>}
       {autoImageNotice(media.value) && (
         <p className="k-scope-alert" role="status">
           {autoImageNotice(media.value)}
@@ -239,53 +274,58 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
                   </div>
                 ))}
               </div>
-              <Save tip="确认加入本库" run={run}>
-                <FilePlus2 />
-                加入本库 · {batch.length} 份
-              </Save>
             </>
-          ) : (
-            <div className="k-inline">
-              {paste ? (
-                <Btn tip="粘贴文字作为原始资料" onClick={paste}>
-                  <Clipboard />
-                  粘贴文字
-                </Btn>
-              ) : (
-                <Save
-                  tip="创建个人资料并粘贴文字"
-                  className=""
-                  run={async () => done(await ensure(), { manual: true })}
-                >
-                  <Clipboard />
-                  粘贴文字
-                </Save>
-              )}
-              <Save
-                tip="添加示例手册，试问观察多久"
-                className=""
-                run={async () => {
-                  const libraryId = await ensure()
-                  const r = await call('doc.add', {
-                    libraryId,
-                    title: '示例 · 交付手册',
-                    text: '交付前请核对版本号。\n每批交付后，至少观察 20 分钟。\n发现异常时暂停下一批。',
-                  })
-                  done(libraryId, r)
-                }}
-              >
-                <FlaskConical />
-                试用示例
-              </Save>
-              {source && (
-                <Btn tip="连接本地目录、Git 或拉取脚本" onClick={source}>
-                  <Database />
-                  连接来源
-                </Btn>
-              )}
-            </div>
-          )}
+          ) : null}
         </>
+      )}
+      <SourceBatch
+        open={openSource}
+        call={call}
+        pickDirectory={pickDirectory}
+        ensure={ensure}
+        changed={changed}
+        uploads={batch.length}
+        uploading={busy}
+        transfer={run}
+      />
+      {!batch.length && !rows.length && !busy && (
+        <div className="k-inline">
+          {paste ? (
+            <Btn tip="粘贴文字作为原始资料" onClick={paste}>
+              <Clipboard />
+              粘贴文字
+            </Btn>
+          ) : (
+            <Save
+              tip="创建个人资料并粘贴文字"
+              className=""
+              run={async () => done(await ensure(), { manual: true })}
+            >
+              <Clipboard />
+              粘贴文字
+            </Save>
+          )}
+          <Save
+            tip="添加示例手册，试问观察多久"
+            className=""
+            run={async () => {
+              const libraryId = await ensure()
+              const r = await call('doc.add', {
+                libraryId,
+                title: '示例 · 交付手册',
+                text: '交付前请核对版本号。\n每批交付后，至少观察 20 分钟。\n发现异常时暂停下一批。',
+              })
+              done(libraryId, r)
+            }}
+          >
+            <FlaskConical />
+            试用示例
+          </Save>
+          <Save tip="更多方式，配置筛选规则、凭据或拉取脚本" className="" run={() => openSource('new')}>
+            <Database />
+            更多方式
+          </Save>
+        </div>
       )}
       {!!failed.length && (
         <div className="k-danger scroll k-filequeue" role="alert">

@@ -12,7 +12,6 @@ import {
   Database,
   Ellipsis,
   FileCode2,
-  FilePenLine,
   Files,
   Hash,
   HardDrive,
@@ -231,8 +230,8 @@ function Workspace(
     return () => clearTimeout(timer)
   }, [info.value, refresh, props.active])
   const [settingsTab, selectSettingsTab] = useState('常规')
-  const [view, setView] = useState(sessionId ? 'access' : 'doc'),
-    [rule, filter] = useState<Row>({ kind: 'doc' })
+  const [view, setView] = useState(sessionId ? 'access' : props.initial?.initialSource ? 'source' : 'doc'),
+    [rule, filter] = useState<Row>({ kind: 'doc', initialSource: props.initial?.initialSource })
   const [stack, push] = useState<Row[]>(props.initial?.id ? [props.initial] : []),
     target = stack.at(-1)
   const [dialog, show] = useState(props.initial?.manual ? 'edit' : ''),
@@ -541,23 +540,15 @@ function Workspace(
                 </Btn>
               )}
               {listing && (
-                <Menu
-                  tip="添加资料或配置知识源"
+                <Btn
+                  tip="添加文件、目录或 Git 地址"
+                  aria-label="添加资料"
                   className="primary"
-                  align="end"
-                  items={[
-                    { label: '添加文件', icon: <Files />, action: () => modal('upload') },
-                    {
-                      label: '添加原始资料',
-                      icon: <FilePenLine />,
-                      action: () => modal('edit', { manual: true }),
-                    },
-                    { label: '配置知识源', icon: <Database />, action: () => reset('source') },
-                  ]}
+                  onClick={() => modal('upload')}
                 >
                   <Plus />
-                  <span>新建</span>
-                </Menu>
+                  <span>添加资料</span>
+                </Btn>
               )}
             </div>
           </div>
@@ -578,6 +569,7 @@ function Workspace(
             </div>
           ) : view === 'source' ? (
             <SourceManager
+              initialSource={rule.initialSource}
               onOpen={(r) => {
                 reset(r.kind)
                 open(r)
@@ -838,16 +830,10 @@ function Workspace(
                           <div className="k-empty">
                             <BookOpen />
                             <h2>{lib.docs ? '暂无匹配内容' : '从第一份资料开始'}</h2>
-                            <p className="k-hint">选择文件或拖到这里，导入后即可向知识库提问。</p>
+                            <p className="k-hint">
+                              点「添加资料」选择文件、目录或 Git 仓库，也可直接拖入文件。
+                            </p>
                             <div className="k-inline">
-                              <Btn className="primary" tip="添加资料" onClick={() => modal('upload')}>
-                                <Plus />
-                                添加资料
-                              </Btn>
-                              <Btn tip="管理本库的知识来源" onClick={() => reset('source')}>
-                                <Database />
-                                配置知识源
-                              </Btn>
                               <Btn tip="手动添加一份原始资料" onClick={() => modal('edit', { manual: true })}>
                                 <Plus />
                                 录入资料
@@ -882,6 +868,8 @@ function Workspace(
         <Intake
           call={call}
           lib={lib}
+          changed={refresh}
+          pickDirectory={pickDirectory}
           files={seed.files}
           close={close}
           done={(_, r) => {
@@ -900,9 +888,9 @@ function Workspace(
             )
           }}
           paste={() => modal('edit', { manual: true })}
-          source={() => {
+          source={(_, initialSource) => {
             close()
-            reset('source')
+            reset('source', { initialSource })
           }}
         />
       )}
@@ -1197,10 +1185,10 @@ export default function Panel(props: PanelProps) {
       ) : (
         <div className="k-empty">
           <Library />
-          <h2>{id === undefined ? '正在打开知识库…' : '创建你的第一个知识库'}</h2>
+          <h2>{id === undefined ? '正在打开知识库…' : '添加第一份资料'}</h2>
           {id === '' ? (
             <>
-              <p className="k-hint">每个库单独管理资料、标签、同步和会话权限。</p>
+              <p className="k-hint">添加后自动创建个人资料库，也可自行建库。</p>
               <div className="k-inline">
                 <Btn
                   className="primary"
@@ -1237,7 +1225,12 @@ export default function Panel(props: PanelProps) {
       {dialog === 'upload' && (
         <Intake
           call={call}
+          pickDirectory={props.pickDirectory}
           files={dropped}
+          source={(l, initialSource) => {
+            change(l)
+            init({ initialSource })
+          }}
           close={close}
           done={(l, r) => {
             change(l)
