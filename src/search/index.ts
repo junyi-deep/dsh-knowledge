@@ -348,11 +348,7 @@ export function createSearch(env: SearchEnvironment) {
         scopes.delete(id)
         await tasks.get(id)
         logs.delete(id)
-        if (
-          previous.credentialRef === localRef &&
-          !env.db.prepare('SELECT 1 FROM kb_xerj WHERE enabled=1 AND credentialRef=? LIMIT 1').get(localRef)
-        )
-          await env.managed?.idle()
+        if (previous.credentialRef === localRef) owned.sweep(tasks)
       }
       if (!timer || !s.get(id).enabled) return status(id)
     } else if (op !== 'index.rebuild' && op !== 'index.sync') {

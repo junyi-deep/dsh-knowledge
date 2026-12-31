@@ -231,6 +231,7 @@ export class ManagedXerj {
   private child?: ChildProcess
   private life = new AbortController()
   private boot?: Promise<Connection>
+  private draining?: Promise<void>
   private error = ''
   constructor(home: string, staged?: string) {
     this.network = new NetworkPreferences(home)
@@ -272,8 +273,10 @@ export class ManagedXerj {
       await this.close()
     }
   }
-  connect(signal: AbortSignal) {
+  connect(signal: AbortSignal): Promise<Connection> {
     signal.throwIfAborted()
+    // A new library may become active while the previous process is exiting.
+    if (this.draining) return this.draining.then(() => this.connect(signal))
     if (!this.boot)
       this.boot = this.launch().catch(async (e) => {
         await this.stop()
@@ -389,11 +392,17 @@ export class ManagedXerj {
   }
   async idle() {
     if (!this.boot) return
-    await this.boot.catch(() => {})
-    await this.stop()
+    return (this.draining ??= this.boot
+      .then(
+        () => this.stop(),
+        () => {},
+      )
+      .finally(() => {
+        this.draining = undefined
+      }))
   }
   async close() {
     this.life.abort()
-    await Promise.allSettled([this.boot, this.stop()])
+    await Promise.allSettled([this.boot, this.draining ?? this.stop()])
   }
 }
