@@ -71,7 +71,7 @@ export function createSync(env: Environment) {
       if (config.kind === 'local' && x.config.trustTextPath === undefined)
         config.trustTextPath = old.config.trustTextPath
       ensure(
-        old.config.kind === config.kind && old.config.location === config.location,
+        old.config.kind === config.kind && (old.config.location === config.location || old.reconnect != null),
         '切换来源类型或根地址请新建来源，避免旧文档错误继承',
       )
     }
@@ -151,11 +151,17 @@ export function createSync(env: Environment) {
     if (source.revision) {
       const old = db.source(l, id)
       guard(old, { expectedRevision: source.revision })
+      if(old.reconnect!=null){
+        ensure(old.config.mode===c.mode,'重新连接时请保留原同步模式')
+        if(c.kind==='git')ensure(old.config.branch===c.branch&&old.config.subdir===c.subdir,'重新连接时请保留原分支与子目录')
+        for(const plan of db.rows('SELECT id,rule FROM sync_schedules WHERE sourceId=? AND enabled=1',id))
+         db.run('UPDATE sync_schedules SET nextAt=? WHERE id=?',upcoming(timing.parse(JSON.parse(plan.rule)),now,1)[0],plan.id)
+      }
       runner.stopSource(id)
       const reset = old.config.mode !== c.mode
       db.run(
         `UPDATE sync_sources SET name=?,config=?,proof=?,enabled=?,revision=revision+1,lease=lease+1,
-        cursor=?,updated=?,latestId=NULL WHERE libraryId=? AND id=?`,
+        cursor=?,updated=?,latestId=NULL,reconnect=NULL WHERE libraryId=? AND id=?`,
         c.name,
         JSON.stringify(c),
         proof,
@@ -498,6 +504,7 @@ export function createSync(env: Environment) {
             config: s.config,
             enabled: s.enabled,
             verified: !!s.proof,
+            reconnect:s.reconnect,
             documents: db.one(
               "SELECT count(*) AS n FROM sync_docs WHERE sourceId=? AND status<>'deleted'",
               x.id,

@@ -45,12 +45,11 @@ type Move = {
   previous: Layout
   next: Layout
   entries: Entry[]
+  copied?: number
   ready?: boolean
   verified?: boolean
 }
 type Entry = { name: string; size: number; mode: number; digest?: string }
-const oldDb = /^pre-restore-[0-9a-f-]{36}\.sqlite$/
-const keyPattern = /^[0-9a-f-]{36}$/
 const available = (dir: string) => {
   const stat = statfsSync(existsSync(dir) ? dir : dirname(dir))
   return stat.bavail * stat.bsize
@@ -85,45 +84,65 @@ function collect(root: string, part: string, items: Entry[]) {
     items.push({ name: part, size: st.size, mode: st.mode & 0o700 })
   }
 }
-const parts = [
-  'wiki',
-  'excerpts',
-  'raw',
-  'index.sqlite',
-  'index.sqlite-journal',
-  'index.sqlite-wal',
-  'index.sqlite-shm',
-]
-function inventory(dir: string, scope: Section, ids: string[], paths: Paths) {
-  const entries: Entry[] = []
-  const add = (name: string) => collect(dir, name, entries)
-  if (scope === 'root') {
-    add('catalog.sqlite')
-    for (const name of readdirSync(dir)) if (oldDb.test(name)) add(name)
-    if (!paths.config.cache) {
-      paths.require('cache')
-      add(join('cache', 'repos'))
-      add(join('cache', 'codegraph'))
-      add(join('cache', 'staging'))
-    }
-    if (!paths.config.backup) {
-      const backup = paths.require('backup')
-      if (existsSync(backup))
-        for (const name of readdirSync(backup)) if (keyPattern.test(name)) add(join('backups', name))
-    }
-    for (const id of ids)
-      if (!paths.config.libraries[id]) {
-        const sub = join('libraries', id)
-        if (existsSync(join(dir, sub))) assertDir(join(dir, sub))
-        for (const part of parts) add(join(sub, part))
-      }
-  } else if (scope === 'library') parts.forEach(add)
-  else if (scope === 'cache') {
-    add('repos')
-    add('codegraph')
-    add('staging')
-  } else if (existsSync(dir)) for (const name of readdirSync(dir)) if (keyPattern.test(name)) add(name)
-  return entries
+// Reference ownership comes from the catalog. A user can leave documents,
+// exports and legacy backups anywhere in a selected directory.
+function assets(s:Store,scope:Section,id:string){
+ const result=new Set<string>()
+ if(scope!=='root'&&scope!=='library')return []
+ const include=(l:string)=>scope==='library'?l===id:!s.paths.config.libraries[l]
+ const add=(l:string,key:string)=>{
+  const path=s.paths.file(key)
+  check(lstatSync(path,{throwIfNoEntry:false})?.isFile(),'缺少必要资料，请核对原存储目录 · '+path)
+  result.add(scope==='library'?relative(s.paths.library(l),path):relative(s.paths.root,path))
+ }
+ for(const row of s.all('SELECT libraryId,file,path FROM kb_versions')){
+  const l=row.libraryId
+  if(!include(l))continue
+  const key=row.file.split(/[\\/]/).join('/')
+  check(key.startsWith('libraries/'+l+'/')&&/^libraries\/[a-f0-9-]{36}\/(?:wiki|excerpts)\/(?:[a-f0-9]{64}\/)?[a-f0-9]{64}\.md$/.test(key),'知识文件记录有误')
+  add(l,key)
+  if(row.path&&dirname(row.path)===join(s.paths.library(l),'raw','originals')){
+   check(/^[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(basename(row.path)),'原件记录有误')
+   add(l,join('libraries',l,'raw','originals',basename(row.path)))
+  }
+ }
+ for(const r of s.all('SELECT libraryId,hash,format FROM kb_imports UNION SELECT libraryId,hash,format FROM kb_rollback WHERE hash IS NOT NULL')){
+  if(!include(r.libraryId))continue
+  const name=r.hash+'.'+r.format
+  check(/^[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(name),'托管原件记录有误')
+  add(r.libraryId,join('libraries',r.libraryId,'raw','originals',name))
+ }
+ for(const {libraryId:l} of s.all('SELECT libraryId FROM kb_index_keys')){
+  if(!include(l))continue
+  for(const file of ['index.sqlite','index.sqlite-wal','index.sqlite-shm','index.sqlite-journal']){
+   const key=join('libraries',l,file)
+   if(existsSync(s.paths.file(key)))add(l,key)
+  }
+ }
+ return [...result]
+}
+function inventory(dir:string,scope:Section,keys:string[],paths:Paths){
+ const entries:Entry[]=[]
+ const add=(name:string)=>collect(dir,name,entries)
+ if(scope==='root')add('catalog.sqlite')
+ keys.forEach(add)
+ if(scope==='cache'||(scope==='root'&&!paths.config.cache)){
+  const cache=paths.require('cache')
+  for(const area of ['repos','codegraph']){
+   const folder=join(cache,area)
+   if(!existsSync(folder))continue
+   assertDir(folder)
+   for(const name of readdirSync(folder)){
+    const key=name.replace(/\.git$/,'')
+    if(!/^(?:[a-f0-9-]{36}|[a-f0-9]{64})$/.test(key))continue
+    const root=join(folder,name)
+    assertDir(root)
+    const marker=join(root,'.dsh-managed')
+    if(lstatSync(marker,{throwIfNoEntry:false})?.isFile()&&readFileSync(marker,'utf8')===key)add(relative(dir,root))
+   }
+  }
+ }
+ return entries
 }
 function isEmpty(dir: string, allowEmptyFolders = false): boolean {
   return readdirSync(dir, { withFileTypes: true }).every(
@@ -187,7 +206,7 @@ function normalized(input: unknown) {
 function describe(s: Store, scope: Section, id: string, path: string) {
   const paths = s.paths
   paths.require('root')
-  check(!existsSync(paths.restoreFile), '当前已有待恢复的备份，请先完成或取消恢复')
+  check(scope!=='backup','旧版备份保留在原位置')
   if (scope === 'library') s.lib(id)
   const next = validTarget(paths, scope, id, path)
   const from = paths.directory(scope, id),
@@ -206,7 +225,8 @@ function describe(s: Store, scope: Section, id: string, path: string) {
         ? ids.filter((key) => !paths.config.libraries[key]).length
         : ids.length
   const freeBytes = available(to)
-  const entries = inventory(from, scope, ids, paths)
+  const keys=assets(s,scope,id)
+  const entries = inventory(from, scope, keys, paths)
   vacant(to, entries)
   const wal = scope === 'root' ? lstatSync(paths.db + '-wal', { throwIfNoEntry: false })?.size || 0 : 0
   const bytes = count(entries) + wal
@@ -216,7 +236,7 @@ function describe(s: Store, scope: Section, id: string, path: string) {
     s.one('SELECT max(id) n FROM kb_log')?.n,
     s.one('SELECT count(*) n FROM sync_sources')?.n,
   ])
-  return { next, stamp, ids, summary: { from, to, files: entries.length, bytes, affected, freeBytes } }
+  return { next, stamp, keys, summary: { from, to, files: entries.length, bytes, affected, freeBytes } }
 }
 function dropEmptyParents(file: string, limit: string) {
   let parent = dirname(file)
@@ -317,6 +337,7 @@ function install(paths: Paths, move: Move) {
   if (marker) writeFileSync(join(to, signature), marker.key, { flag: 'wx', mode: 0o600, flush: true })
   const stage = stagePath(to, move)
   mkdirSync(stage, { mode: 0o700 })
+  let progress=0
   for (const [n, entry] of entries.entries()) {
     const source = filePath(from, entry.name),
       temp = join(stage, String(n))
@@ -330,6 +351,12 @@ function install(paths: Paths, move: Move) {
       closeSync(fd)
     }
     check(digest(temp) === entry.digest, '迁移文件校验失败，已保留源文件')
+    progress+=entry.size
+    if(progress>=64*1024*1024||(n+1)%1024===0){
+     move.copied=n+1
+     writeJSON(paths.journalFile,move)
+     progress=0
+    }
     if (
       entry.name === 'catalog.sqlite' ||
       ((scope === 'library' || scope === 'root') && basename(entry.name) === 'index.sqlite')
@@ -437,11 +464,11 @@ export class Storage {
     const { scope, id, path } = ticket
     const plan = describe(s, scope, id, path)
     check(plan.stamp === ticket.stamp, '资料已有变动，请重新预览')
-    return { scope, id, path, ids: plan.ids, next: plan.next }
+    return { scope, id, path, keys: plan.keys, next: plan.next }
   }
   // The caller holds the permanent per-profile lock and closes every data handle first.
   move(plan: ReturnType<Storage['prepare']>) {
-    const { scope, id, path, ids, next } = plan
+    const { scope, id, path, keys, next } = plan
     const paths = this.paths
     const from = paths.require(scope, id)
     validTarget(paths, scope, id, path)
@@ -454,9 +481,13 @@ export class Storage {
         db.close()
       }
     }
-    const entries = inventory(from, scope, ids, paths)
+    const entries = inventory(from, scope, keys, paths)
     vacant(next.directory(scope, id), entries)
-    for (const entry of entries) entry.digest = digest(filePath(from, entry.name))
+    for (const entry of entries){
+      entry.digest=digest(filePath(from,entry.name))
+      if(/(?:^|[\\/])raw[\\/]originals[\\/]/.test(entry.name))
+        check(entry.digest===basename(entry.name).split('.')[0],'托管原件已改变，未迁移')
+    }
     const move = { scope, id, entries, previous: paths.config, next: next.config }
     check(!existsSync(paths.journalFile), '存在未完成的迁移')
     writeJSON(paths.journalFile, move)

@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS sync_requests(
 const policies = {
   source: {
     from: 'sync_sources s LEFT JOIN sync_runs r ON r.id=s.latestId',
-    select: `s.id,s.libraryId,s.revision,s.name,s.kind,s.enabled,s.updated,r.status,r.message,r.ended,r.id AS runId,
+    select: `s.id,s.libraryId,s.revision,s.name,s.kind,s.enabled,s.reconnect,s.updated,r.status,r.message,r.ended,r.id AS runId,
     (SELECT count(*) FROM sync_schedules WHERE sourceId=s.id AND enabled=1) AS plans`,
     order: ["CASE WHEN r.status='failed' THEN 0 WHEN r.status='running' THEN 1 ELSE 2 END", 's.name', 's.id'],
   },
