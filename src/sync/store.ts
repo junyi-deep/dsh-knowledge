@@ -1,3 +1,4 @@
+import { installPreferences } from './preferences.ts'
 import type { Detail } from './collect.ts'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { digest, type Source } from './types.ts'
@@ -102,6 +103,7 @@ export class SyncStore {
     this.db = db
     this.tx(() => {
       this.db.exec(schema)
+      installPreferences(this)
       if (!this.one("SELECT 1 FROM pragma_table_info('sync_sources') WHERE name='reconnect'"))
         this.db.exec('ALTER TABLE sync_sources ADD COLUMN reconnect INTEGER')
       if (!this.one("SELECT 1 FROM pragma_table_info('sync_docs') WHERE name='error'")) {

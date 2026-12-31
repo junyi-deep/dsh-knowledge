@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react'
 import { Btn, Input, Menu } from '../ui'
+import { Preferences, NewPreferences, type Choices } from './Preferences'
 import { Processing } from './Processing'
 import { Filter, useData, usePages } from './common'
 import { CodeProgress } from './CodeGraph'
@@ -58,6 +59,7 @@ const statuses: Record<string, string> = {
 const statusFilters = { ...statuses, failed: '失败或待确认' }
 const triggers: Record<string, string> = {
   initial: '首次同步',
+  automatic: '自动更新',
   manual: '手动',
   schedule: '定时',
   catchup: '补跑',
@@ -555,6 +557,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
   const [c, set] = useState<Row>(
     row.config ? { content: 'docs', codeGraph: true, codeSemantic: false, ...row.config } : baseConfig,
   )
+  const [prefs, setPrefs] = useState<Choices>({})
   const [args, type] = useState((row.config?.args || []).join('\n'))
   const [authorized, authorize] = useState(false)
   const [check, review] = useState<Row>()
@@ -578,6 +581,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
     report('')
     authorize(false)
     if (key === 'kind') {
+      setPrefs({})
       set({ ...baseConfig, kind: value, name: c.name })
       type('')
     } else set({ ...c, [key]: value })
@@ -628,6 +632,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
           {
             token,
             start: action === 'start',
+            preferences: prefs,
             confirmed: script && authorized,
             ...(withCode && authorized ? { codeConfirmed: true } : {}),
             enabled: (row.reconnect ?? row.enabled) !== 0,
@@ -653,7 +658,9 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
             ? '请核对同一来源的新位置和收录范围。原凭据、脚本参数与授权未迁移。' +
               (row.reconnect === 0 ? '此来源将保持停用。' : '')
             : '更换根地址请新建来源。只改名称会保留同步和识别进度。'
-          : '检查可访问范围后再保存。定时任务可在来源保存后单独添加。'
+          : script
+            ? '检查配置不会执行脚本。定时执行需另建任务。'
+            : '按收录范围自动更新。可在「更新与识别」改为仅手动。'
       }
       close={close}
     >
@@ -828,6 +835,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
               '凭据引用',
               script ? '例如 DOCS_TOKEN，留空不传令牌' : '仅用于 HTTPS 访问令牌',
             )}
+          {!row.id && <NewPreferences call={call} kind={c.kind} value={prefs} change={setPrefs} />}
           {!local && field('timeout', '超时 (秒)', '', true)}
           {check && (
             <div className="sync-preview" aria-live="polite" ref={summary}>
@@ -1657,6 +1665,7 @@ function Manager({
                 来源地址: context.config.location,
               }}
             />
+            <Preferences call={call} kind={context.config.kind} sourceId={context.id} />
             {context.config.kind !== 'wiki' &&
               context.config.content &&
               ['auto', 'code'].includes(context.config.content) && (
