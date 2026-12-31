@@ -99,10 +99,15 @@ export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Prop
     changed()
   }
   const failed = items.filter((x) => x.state === 'failed')
-  const decisions = items.filter(
-    (x) => x.state === 'decision' && x.check!.content.code && !x.check!.overlaps.length,
-  )
-  const docs = decisions.filter((x) => x.check!.content.documents || x.check!.content.images)
+  const groups = new Map<string, Entry[]>()
+  for (const item of items) {
+    if (item.state !== 'decision') continue
+    const { content, notice, scale, overlaps } = item.check!
+    const key = JSON.stringify([!!content.code, notice, scale, overlaps])
+    const group = groups.get(key) ?? []
+    group.push(item)
+    groups.set(key, group)
+  }
   return (
     <section className="k-source-batch" aria-label="跟随来源更新">
       <label>
@@ -198,44 +203,6 @@ export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Prop
                         文档和图片 {item.check!.content.documents + item.check!.content.images} · 源码{' '}
                         {item.check!.content.code}
                       </span>
-                      {!!item.check!.overlaps.length && (
-                        <div>
-                          {item.check!.overlaps.map((v: Row) => (
-                            <p key={v.id}>
-                              「{v.name}」已覆盖 {v.count} 份{!v.enabled && ' · 已停用'}
-                            </p>
-                          ))}
-                          <p>保留已有资料和权限，仅跟踪未覆盖范围。</p>
-                          {item.check!.content.code ? (
-                            <>
-                              {!!(item.check!.content.documents || item.check!.content.images) && (
-                                <Btn
-                                  tip="仅添加未覆盖文档"
-                                  disabled={busy}
-                                  onClick={() => run(() => process([item], true))}
-                                >
-                                  仅添加未覆盖文档
-                                </Btn>
-                              )}
-                              <Btn
-                                tip="添加未覆盖文档和源码"
-                                disabled={busy}
-                                onClick={() => run(() => process([item], false))}
-                              >
-                                添加未覆盖文档和源码
-                              </Btn>
-                            </>
-                          ) : (
-                            <Btn
-                              tip="仅添加未覆盖范围"
-                              disabled={busy}
-                              onClick={() => run(() => process([item], true))}
-                            >
-                              仅添加未覆盖范围
-                            </Btn>
-                          )}
-                        </div>
-                      )}
                     </>
                   ) : item.state === 'failed' ? (
                     <span className="k-danger">{item.error}</span>
@@ -258,28 +225,55 @@ export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Prop
           ))}
         </div>
       )}
-      {!!decisions.length && (
-        <div>
-          <p>
-            发现源码 · {decisions.length} 个来源。收录后将在本机索引当前和后续源码，不新增读取或外发授权。
-          </p>
-          <div className="k-inline">
-            {!!docs.length && (
-              <Btn tip="仅添加文档" disabled={busy} onClick={() => run(() => process(docs, true))}>
-                仅添加文档
+      {[...groups.entries()].map(([key, group]) => {
+        const { notice, scale, overlaps, content } = group[0].check!
+        const docs = group.filter((x) => x.check!.content.documents || x.check!.content.images)
+        const label = overlaps.length ? '仅添加未覆盖范围' : notice ? '确认添加到共享库' : '确认添加此批资料'
+        return (
+          <section key={key} className="k-intake-review">
+            <strong>
+              {group.map((x) => x.input.location.split(/[\\/]/).filter(Boolean).at(-1)).join('、')}
+            </strong>
+            {scale && <p>{scale}</p>}
+            {notice && <p className="k-scope-alert">{notice}</p>}
+            {overlaps.map((v: Row) => (
+              <p key={v.id}>
+                「{v.name}」已覆盖 {v.count} 份{!v.enabled && ' · 已停用'}
+                。保留已有资料和权限，仅跟踪未覆盖范围。
+              </p>
+            ))}
+            {content.code ? (
+              <>
+                <p>本机索引当前和后续源码。不新增读取或外发授权。</p>
+                <div className="k-inline">
+                  {!!docs.length && (
+                    <Btn tip="仅添加文档" disabled={busy} onClick={() => run(() => process(docs, true))}>
+                      仅添加文档
+                    </Btn>
+                  )}
+                  <Btn
+                    tip="添加文档和源码"
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => run(() => process(group, false))}
+                  >
+                    添加文档和源码
+                  </Btn>
+                </div>
+              </>
+            ) : (
+              <Btn
+                tip={label}
+                className="primary"
+                disabled={busy}
+                onClick={() => run(() => process(group, true))}
+              >
+                {label}
               </Btn>
             )}
-            <Btn
-              className="primary"
-              tip="添加文档和源码"
-              disabled={busy}
-              onClick={() => run(() => process(decisions, false))}
-            >
-              添加文档和源码
-            </Btn>
-          </div>
-        </div>
-      )}
+          </section>
+        )
+      })}
       {!!failed.length && (
         <Btn tip="仅重试失败项" disabled={busy} onClick={() => run(() => process(failed))}>
           <RefreshCw />

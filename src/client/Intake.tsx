@@ -134,7 +134,7 @@ export function Intake({
   return (
     <Modal
       title="添加资料"
-      className="reading"
+      className="reading k-intake"
       close={() => {
         if (busy) close()
         else if (library.current && !lib) done(library.current, rows[0] || {})
@@ -146,6 +146,7 @@ export function Intake({
         '」。目录和 Git 跟随来源更新，不新增会话授权。'
       }
     >
+      {batch.length > 0 && lib?.intakeNotice && <p className="k-scope-alert">{lib.intakeNotice}</p>}
       {autoImageNotice(media.value) && (
         <p className="k-scope-alert" role="status">
           {autoImageNotice(media.value)}

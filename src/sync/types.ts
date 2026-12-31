@@ -96,6 +96,7 @@ export type Environment = {
   checkedCache?: () => string
   privateDirs?: () => string[]
   openFile?: (file: string, signal: AbortSignal) => Promise<void>
+  exposure?: (l: string) => { notice: string; signature: string } | undefined
   hasLibrary: (id: string) => boolean
   resolveCredential: (ref: string) => Promise<string | undefined>
   retryMedia?: (l: string, source: string) => number

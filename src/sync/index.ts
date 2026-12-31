@@ -179,6 +179,7 @@ export function createSync(env: Environment) {
       }
     }
     signal.throwIfAborted()
+    const exposure = env.exposure?.(l)
     if (intake && snapshot) {
       const { existing, overlaps, omit } = coverage(db, source, snapshot)
       if (existing) return { existing }
@@ -199,10 +200,17 @@ export function createSync(env: Environment) {
           .slice(0, 4)
         throw new SyncFailure('没有可纳入的文件 · ' + (reasons.join('，') || '请检查目录和筛选条件'))
       }
-      const review = digest(JSON.stringify([config, source.proof, overlaps, !!content.code]))
+      const bytes = snapshot.rows.reduce((n, row) => n + (row.size || 0), 0)
+      const large = snapshot.rows.length >= 10000 || bytes >= 1024 ** 3
+      const scale = large
+        ? '本次将处理 ' + snapshot.rows.length + ' 份，约 ' + Math.ceil(bytes / 1024 ** 2) + ' MiB。'
+        : ''
+      const review = digest(
+        JSON.stringify([l, config, source.proof, overlaps, !!content.code, exposure, scale]),
+      )
       const branch = config.kind === 'git' ? config.branch : undefined
-      if ((content.code || overlaps.length) && x.review !== review)
-        return { review, branch, content, overlaps }
+      if ((content.code || overlaps.length || exposure || large) && x.review !== review)
+        return { review, branch, content, overlaps, notice: exposure?.notice, scale }
       // No transferable approval, stale ticket or partially saved source.
       // The final coverage check and enqueue share this synchronous transaction.
       return db.tx(() => {
@@ -224,7 +232,8 @@ export function createSync(env: Environment) {
       content,
       name: config.name,
       branch: config.kind === 'git' ? config.branch : undefined,
-      token: issue(l, 'config', { source, content, intake }),
+      notice: exposure?.notice,
+      token: issue(l, 'config', { source, content, intake, exposure }),
       count: snapshot?.rows.length,
       skipped: snapshot?.skipped,
       skipReasons: snapshot ? skipReasons(snapshot) : undefined,
@@ -238,6 +247,13 @@ export function createSync(env: Environment) {
   function save(l: string, x: Row) {
     const ticket = lookup(l, x.token, 'config')
     const source = ticket.source as Source
+    if (!ticket.intake) {
+      const exposure = env.exposure?.(l)
+      ensure(
+        !exposure || exposure.signature === ticket.exposure?.signature,
+        '本库的共享或索引设置已变更，请重新检查',
+      )
+    }
     if (ticket.intake && x.documentsOnly) {
       ensure(ticket.content?.documents || ticket.content?.images, '未找到文档或图片')
       source.config.content = 'docs'

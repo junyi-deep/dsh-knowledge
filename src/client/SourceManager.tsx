@@ -855,6 +855,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                   : '匹配 ' + check.count + ' 份资料，跳过 ' + check.skipped + ' 项'}
                 {check.plans ? ' · 影响 ' + check.plans + ' 条计划' : ''}
               </b>
+              {check.notice && <p className="k-scope-alert">{check.notice}</p>}
               {check.branch && <small>分支 · {check.branch}</small>}
               {check.content && !script && <ContentPreview content={check.content} />}
               {!script &&
