@@ -391,6 +391,7 @@ export class Runner {
         signal,
         details,
         this.env.prepareVersion,
+        this.env.publishedOriginal,
       )
       uncommitted = docs
       phase = '提交'

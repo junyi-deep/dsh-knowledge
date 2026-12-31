@@ -98,6 +98,7 @@ export type Environment = {
   continuityPath?: (libraryId: string, id: string, revision: string) => string | undefined
   continuityGuards?: (libraryId: string, ids: string[]) => ReadonlyMap<string, string>
   ingest: (item: Item) => void
+  publishedOriginal?: (l: string, path: string) => void
   prepareVersion?: (item: Item, signal: AbortSignal) => Promise<PreparedVersion>
 }
 export type RecordData = {

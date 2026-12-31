@@ -23,7 +23,7 @@ function manifest(dir: string, id: string, check = false) {
     for (const { file, digest } of data.files) {
       if (
         file !== 'catalog.sqlite' &&
-        !/^libraries[\\/][a-f0-9-]{36}[\\/](wiki|excerpts)[\\/][a-f0-9]{64}[\\/][a-f0-9]{64}\.md$/.test(
+        !/^libraries[\\/][a-f0-9-]{36}[\\/](wiki|excerpts)[\\/](?:[a-f0-9]{64}[\\/])?[a-f0-9]{64}\.md$/.test(
           file,
         ) &&
         !/^libraries\/[a-f0-9-]{36}\/raw\/originals\/[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(file)

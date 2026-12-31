@@ -27,6 +27,7 @@ import {
   sweepUploads,
 } from './imports.ts'
 import { unsupported } from './passages.ts'
+import { Reclaimer, track, originalKey } from './reclaim.ts'
 import { Storage } from './storage.ts'
 import { loadPaths, check } from './paths.ts'
 import { DatabaseSync } from 'node:sqlite'
@@ -97,6 +98,7 @@ function continuityGuards(s: Store, l: string, ids: string[]) {
 function open() {
   const paths = storage.paths
   const s = new Store(paths)
+  const cleanup = new Reclaimer(s)
   sweepUploads(s)
   const db = s.db
   const managed = new ManagedXerj(paths.home)
@@ -157,6 +159,10 @@ function open() {
     sourceCommitted: (source, cursor) => catalog.sourceSettings(source, cursor),
     sourceEdited: (source, previous) => catalog.sourceSettings(source, undefined, previous),
     prepareVersion: s.prepareVersion.bind(s),
+    publishedOriginal(l, path) {
+      const key = originalKey(s, l, path)
+      if (key) track(s, key)
+    },
     continuityPath(libraryId, id, revision) {
       const row = s.one(
         `SELECT v.file FROM kb_versions v JOIN kb_items i USING(libraryId,id,revision)
@@ -209,6 +215,7 @@ function open() {
   }
   const init = clients.start().then(() => {
     storage.finish()
+    cleanup.run()
     sync.start()
     engine.start()
     graph.start()
@@ -216,9 +223,9 @@ function open() {
     map.wake()
     refreshing = refreshParsers(catalog, refresh.signal).catch(() => {})
   })
-  return { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh }
+  return { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup }
 }
-let { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh } = open()
+let { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup } = open()
 async function stop() {
   await stopRefresh()
   catalog.map?.stop()
@@ -247,12 +254,16 @@ async function migrate(i: Row, signal: AbortSignal) {
     signal.throwIfAborted()
     storage.move(plan)
   } finally {
-    ;({ s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh } = open())
+    ;({ s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup } = open())
     await init
   }
   return { ok: true, warning: storage.warning || undefined }
 }
 let closed = false
+setInterval(() => {
+  if (!closed && !moving && !sync.busy() && !graph.busy() && !processing.busy() && !requests.size)
+    cleanup.run()
+}, 1800).unref()
 setInterval(() => {
   if (!closed && !moving) {
     try {

@@ -1,3 +1,4 @@
+import { track } from './reclaim.ts'
 import { LocalIndex } from './local-index.ts'
 import { Paths, check } from './paths.ts'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
@@ -7,6 +8,7 @@ import {
   lstatSync,
   type BigIntStats,
   renameSync,
+  unlinkSync,
   writeFileSync,
   readFileSync,
   existsSync,
@@ -249,21 +251,26 @@ export class Store {
   // it until the source lease and the file identity have both been rechecked.
   async prepareVersion(item: Item, signal: AbortSignal): Promise<PreparedVersion> {
     signal.throwIfAborted()
-    const { libraryId, id, revision, text } = item
-    const fingerprint = hash(revision + '\n' + text)
-    const file = join('libraries', libraryId, 'excerpts', hash(id), fingerprint + '.md')
+    const { libraryId, text } = item
+    const fingerprint = hash(text)
+    const target = join('libraries', libraryId, 'excerpts', fingerprint + '.md')
+    const file = target + '.' + uid()
     await mkdir(dirname(this.paths.file(file)), { recursive: true, mode: 0o700 })
     const path = this.paths.file(file)
     const handle = await open(path, 'wx', 0o600)
     const stat = () => lstatSync(this.paths.file(file), { bigint: true })
     let stamp: BigIntStats | undefined
     const discard = async () => {
-      const existing = stat()
-      if (stamp && existing.ino === stamp.ino && existing.dev === stamp.dev) await unlink(path)
+      const existing = lstatSync(this.paths.file(file), { bigint: true, throwIfNoEntry: false })
+      if (existing && stamp && existing.ino === stamp.ino && existing.dev === stamp.dev) await unlink(path)
     }
     try {
       try {
         stamp = await handle.stat({ bigint: true })
+        track(this, file)
+        // A crash can follow publication but precede the SQLite commit.
+        // The final name has the same inode as the staging file.
+        track(this, target, '', file)
         await handle.writeFile(text, { signal })
         await handle.sync()
         stamp = await handle.stat({ bigint: true })
@@ -284,10 +291,17 @@ export class Store {
             // On some filesystems the final write timestamp becomes visible
             // only on close. Recheck the content when timestamps disagree.
             ((stamp.mtimeNs !== actual.mtimeNs || stamp.ctimeNs !== actual.ctimeNs) &&
-              hash(revision + '\n' + readFileSync(path, 'utf8')) !== fingerprint)
+              hashData(path) !== fingerprint)
           )
             fail('同步期间正文文件发生变化，已停止提交。')
-          return file
+          // The catalog writer serializes publication. Other staged copies
+          // can safely be discarded even if another transaction already won.
+          const dest = this.paths.file(target)
+          if (existsSync(dest)) {
+            check(hashData(dest) === fingerprint, '正文文件已更改，请检查存储')
+            unlinkSync(path)
+          } else renameSync(path, dest)
+          return target
         },
       }
     } catch (error) {
@@ -296,15 +310,16 @@ export class Store {
     }
   }
   write(l: string, id: string, revision: string, kind: string, body: string) {
-    const sub = join('libraries', l, kind === 'doc' ? 'excerpts' : 'wiki', hash(id))
+    const sub = join('libraries', l, kind === 'doc' ? 'excerpts' : 'wiki')
     mkdirSync(this.paths.file(sub), { recursive: true, mode: 0o700 })
-    const file = join(sub, hash(revision + '\n' + body) + '.md')
+    const digest = hash(body)
+    const file = join(sub, digest + '.md')
     const path = this.paths.file(file)
     if (!existsSync(path)) {
       const tmp = path + '.' + uid()
       writeFileSync(tmp, body, { mode: 0o600, flag: 'wx', flush: true })
       renameSync(tmp, path)
-    }
+    } else check(hashData(path) === digest, '正文文件已更改，请检查存储')
     return file
   }
   version(l: string, id: string, revision: string): Row & { segments: Row[]; text: string } {
@@ -340,6 +355,7 @@ export class Store {
       title,
       info.path || '',
     )
+    this.run('DELETE FROM kb_retired_files WHERE file=?', file)
     this.index.enqueue(l, id)
   }
   cursor(input: Row, scope: string, revision: number) {
