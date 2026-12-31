@@ -8,6 +8,9 @@ import {
   filterLifecycle,
   expireDue,
 } from './lifecycle.ts'
+import { formatOf } from '../sync/files.ts'
+import { isImage } from '../sync/media.ts'
+import { canLaunch } from '../sync/details.ts'
 import { relevance, retrievalSettings, saveRetrieval, rerank, type Ranker } from './relevance.ts'
 import type { SearchArgs } from '../search/index.ts'
 import { recordCode, codeMeta, candidates, codePassage, blend } from './code-search.ts'
@@ -54,6 +57,7 @@ const filterSchema = z.object({
   state: z.enum(['all', 'recent', 'untagged']).default('all'),
 })
 type SearchEngine = {
+  initialize(id: string): void
   enqueue(item: any): void
   search(
     args: SearchArgs,
@@ -111,7 +115,7 @@ export class Catalog {
           id,
         )
         for (const row of rows) {
-          const image = /\.(png|jpe?g|webp)$/i.test(row.path)
+          const image = isImage(formatOf(row.path || ''))
           if (
             !changed &&
             (row.code
@@ -229,13 +233,26 @@ export class Catalog {
         s.putVersion(l, id, revision, 'doc', title, item.text, item)
       } else s.index.enqueue(l, id)
       if (item.tags) s.setTags(l, id, item.tags, sourceId === 'manual' ? 'user' : 'upstream')
-      if (item.quality || item.emptyPages?.length || item.ocrPages?.length)
+      if (
+        item.parserVersion ||
+        item.warning ||
+        item.quality ||
+        item.emptyPages?.length ||
+        item.ocrPages?.length
+      )
         s.run(
           'INSERT OR REPLACE INTO kb_extract VALUES(?,?,?,?)',
           l,
           id,
           revision,
-          JSON.stringify({ emptyPages: item.emptyPages, ocrPages: item.ocrPages, ...item.quality }),
+          JSON.stringify({
+            parserVersion: item.parserVersion,
+            warning: item.warning,
+            level: item.partial ? 'partial' : undefined,
+            emptyPages: item.emptyPages,
+            ocrPages: item.ocrPages,
+            ...item.quality,
+          }),
         )
       const code = item.code || codeMeta(s, l, id, revision)
       if (item.code) recordCode(s, item, same)
@@ -272,6 +289,7 @@ export class Catalog {
         name = required(i.name, 64)
       s.run('INSERT INTO kb_libraries(id,name,created) VALUES(?,?,?)', id, name, Date.now())
       s.run('INSERT INTO kb_locations VALUES(?,?)', id, s.paths.library(id))
+      this.engine.initialize(id)
       s.touch(id, op, id)
       return s.lib(id)
     }
@@ -659,6 +677,7 @@ export class Catalog {
       ...doc,
       lifecycle: lifecycle(s, l, id),
       rollback: !!s.one('SELECT 1 FROM kb_rollback WHERE libraryId=? AND id=?', l, id),
+      canOpen: !!p.path && canLaunch(p.path),
       ...this.mediaInfo(l, p),
       code: codeMeta(s, l, id, v.revision),
       error: explainOldWordError(p.error),

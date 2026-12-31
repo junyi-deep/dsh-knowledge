@@ -1,8 +1,18 @@
+import { fileLimitMiB } from '../shared/file-limits'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Clipboard, Database, FilePlus2, FileText, FlaskConical, Upload, X } from 'lucide-react'
 import { Btn, Modal } from '../ui'
 import { type Call, type Row, Save, useData } from './common'
-import { fileTypes, importFile, waitingForImage, hasMedia, autoImageNotice, checkImagePolicy } from './upload'
+import {
+  formatLabels,
+  fileTypes,
+  imageFile,
+  importFile,
+  waitingForImage,
+  hasMedia,
+  autoImageNotice,
+  checkImagePolicy,
+} from './upload'
 
 type UploadProps = {
   call: Call
@@ -59,7 +69,7 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
         progress(0)
         try {
           const r = await importFile(call, l, file, {
-            ocr: ocr && /\.(jpe?g|png|webp)$/i.test(file.name),
+            ocr: ocr && imageFile(file),
             signal: c.signal,
             onProgress: progress,
           })
@@ -101,6 +111,11 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
           <b>
             已收录 {rows.length} 份 · 可提问 {rows.filter((r) => r.status === 'available').length} 份
           </b>
+          {rows.some((r) => r.partial) && (
+            <p className="k-hint">
+              {rows.filter((r) => r.partial).length} 份仅部分收录，可在详情中核对缺失内容。
+            </p>
+          )}
           {rows.some(waitingForImage) && <p>已保留原图，可在「提取与图片」识别或解析。</p>}
           <Btn tip="查看已添加的资料" className="primary" onClick={() => done(library.current!, rows[0])}>
             查看资料 <ArrowRight />
@@ -139,9 +154,11 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
           >
             <Upload />
             <strong>{batch.length ? '重新选择文件' : '选择文件或拖到这里'}</strong>
-            <span className="k-hint">PDF、Word、图片、Markdown、文本等 · 单份最多 100 MB</span>
+            <span className="k-hint">
+              {formatLabels} · 单份最多 {fileLimitMiB} MiB
+            </span>
           </Btn>
-          {batch.some((f) => /\.(jpe?g|png|webp)$/i.test(f.name)) && (
+          {batch.some(imageFile) && (
             <label className="k-proc-toggle">
               <input type="checkbox" checked={ocr} onChange={(e) => recognize(e.target.checked)} />
               使用本机识别图片文字，保留原图作为出处

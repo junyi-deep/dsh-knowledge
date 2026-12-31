@@ -10,8 +10,8 @@ export interface DownloadNetwork {
   proxy: string
   ignoreTls: boolean
 }
-const initial: DownloadNetwork = { mode: 'system', proxy: '', ignoreTls: true }
-const invalidFile = '无法读取组件下载配置。请到「库设置 → 网络」检查并重新保存。'
+const initial: DownloadNetwork = { mode: 'system', proxy: '', ignoreTls: false }
+const invalidFile = '无法读取组件下载配置。请到「网络设置」检查并重新保存。'
 
 export function httpProxy(input: string) {
   const value = input.trim()
@@ -90,11 +90,11 @@ function explain(error: unknown, proxied: boolean): IndexError {
   if (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER/.test(code))
     return new IndexError('组件下载证书校验失败，请检查网络代理和受信任的证书。')
   if (proxied && /407/.test(cause?.message || ''))
-    return new IndexError('HTTP 代理要求身份验证，请在「库设置 → 网络」更换代理。')
+    return new IndexError('HTTP 代理要求身份验证，请在「网络设置」更换代理。')
   return new IndexError(
     proxied
-      ? '通过 HTTP 代理下载失败，请检查「库设置 → 网络」的代理地址、端口和连通性。未切换为直连。'
-      : '组件下载连接失败，请在「库设置 → 网络」检查代理和网络连接。',
+      ? '通过 HTTP 代理下载失败，请检查「网络设置」的代理地址、端口和连通性。未切换为直连。'
+      : '组件下载连接失败，请在「网络设置」检查代理和网络连接。',
   )
 }
 
@@ -107,7 +107,7 @@ export async function downloadClient(settings: DownloadNetwork) {
   const agents = new Map<string, Dispatcher>()
   const tls = { rejectUnauthorized: !settings.ignoreTls }
   return {
-    async get(url: URL, signal: AbortSignal) {
+    async get(url: URL, signal: AbortSignal, offset = 0) {
       signal.throwIfAborted()
       const via = settings.mode === 'http' ? httpProxy(settings.proxy) : system?.resolve(url)
       const key = via || ''
@@ -119,7 +119,13 @@ export async function downloadClient(settings: DownloadNetwork) {
             : new Agent({ connect: tls, connectTimeout: 20000 })
           agents.set(key, dispatcher)
         }
-        return await fetch(url, { dispatcher, signal, redirect: 'manual', credentials: 'omit' })
+        return await fetch(url, {
+          dispatcher,
+          signal,
+          redirect: 'manual',
+          credentials: 'omit',
+          headers: { 'Accept-Encoding': 'identity', ...(offset ? { Range: 'bytes=' + offset + '-' } : {}) },
+        })
       } catch (error) {
         if (signal.aborted) throw new IndexError('组件下载超时或已取消，请检查网络后重试。')
         throw explain(error, !!via)

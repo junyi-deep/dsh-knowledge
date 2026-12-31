@@ -1,3 +1,4 @@
+import { fileLimitBytes } from '../shared/file-limits.ts'
 import {
   appendFileSync,
   existsSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import { extract, formatOf, isMarkdown, readStable } from '../sync/files.ts'
+import { extract, formatOf, readStable } from '../sync/files.ts'
 import { isImage, type MediaQuality } from '../sync/media.ts'
 import { systemOpen } from '../sync/details.ts'
 import { SyncFailure } from '../sync/process.ts'
@@ -18,8 +19,9 @@ import type { Catalog } from './catalog.ts'
 import { fail, hashData, required, uid, type Row, type Store } from './store.ts'
 import { check } from './paths.ts'
 
-const formats = /^(pdf|docx?|txt|mdx?|markdown|rst|csv|html?|png|jpe?g|webp)$/
-const max = 100 * 1024 * 1024
+import { parserFor, parserVersion, needsParser, plainFormat } from '../sync/formats.ts'
+import { language } from '../sync/code.ts'
+const max = fileLimitBytes
 type Transfer = {
   libraryId: string
   dir: string
@@ -55,14 +57,18 @@ function temp(s: Store) {
   return mkdtempSync(join(base, 'kb-upload-'))
 }
 function original(s: Store, l: string, hash: string, format: string) {
-  check(/^[a-f0-9]{64}$/.test(hash) && formats.test(format), '托管文件记录有误')
+  check(/^[a-f0-9]{64}$/.test(hash) && /^[a-z0-9]{1,16}$/.test(format), '托管文件记录有误')
   return s.paths.file(join('libraries', l, 'raw', 'originals', hash + '.' + format))
 }
-function duplicate(s: Store, l: string, hash: string) {
+function duplicate(s: Store, l: string, hash: string, format: string) {
   return s.one(
-    'SELECT p.id,p.title,p.status,p.error,1 AS duplicate FROM kb_imports f JOIN kb_items p ON f.libraryId=p.libraryId AND f.id=p.id WHERE f.libraryId=? AND f.hash=?',
+    `SELECT p.id,p.title,p.status,p.error,json_extract(e.meta,'$.parserVersion') parserVersion, json_extract(e.meta,'$.level')='partial' partial,1 AS duplicate
+    FROM kb_imports f JOIN kb_items p ON f.libraryId=p.libraryId AND f.id=p.id
+    LEFT JOIN kb_extract e ON e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision
+    WHERE f.libraryId=? AND f.hash=? AND f.format=?`,
     l,
     hash,
+    format,
   )
 }
 async function collect(
@@ -88,22 +94,24 @@ async function collect(
     location: '托管副本 · ' + t.name,
     title: t.name,
     revision: uid(),
+    parserVersion: parserVersion(format),
     path,
     text: '',
     status: 'available',
   }
-  const prior = duplicate(s, l, hash)
+  const prior = duplicate(s, l, hash, format)
   if (!previous && prior?.status === 'deleted') fail('同一托管原件已移除，请先在回收站恢复')
   if (update && prior && prior.id !== id) fail('这份原件已在库中，可直接指定为新版')
   if (!previous && prior && existsSync(path) && hashData(path) === hash) {
     // Older Windows builds stored the original, but a duplicate upload used to
     // return the same extraction error indefinitely. Reuse its identity and tags.
     if (
-      prior.status === 'error' &&
-      ((/^docx?$/.test(format) && prior.error?.startsWith('本机没有可用的 Word 提取器')) ||
-        (isMarkdown(format) && prior.error?.startsWith('正文超过 400 万字符')) ||
-        (format === 'pdf' && prior.error?.startsWith('没有可提取的文字')) ||
-        (isImage(format) && ocr))
+      needsParser(format, prior.parserVersion) ||
+      (prior.status === 'error' &&
+        ((parserFor(format)?.kind === 'word' && prior.error?.startsWith('本机没有可用的 Word 提取器')) ||
+          (plainFormat(format) && prior.error?.startsWith('正文超过 400 万字符')) ||
+          (format === 'pdf' && prior.error?.startsWith('没有可提取的文字')) ||
+          (isImage(format) && ocr)))
     ) {
       const row = s.row(l, prior.id)
       return collect(
@@ -156,10 +164,13 @@ async function collect(
     }
   } else check(hashData(target) === hash, '已有托管副本内容改变，请检查存储')
   return s.tx(() => {
-    const old = duplicate(s, l, hash)
+    const old = duplicate(s, l, hash, format)
     if (!previous && old) return { ...old, duplicate: true }
-    if (previous && previous.status === 'available' && item.text === s.version(l, id, previous.revision).text)
-      return { id, title: t.name, status: 'available', duplicate: true }
+    if (previous?.status === 'available' && prior?.parserVersion === item.parserVersion) {
+      const version = s.version(l, id, previous.revision)
+      if (item.text === version.text && JSON.stringify(item.segments) === JSON.stringify(version.segments))
+        return { id, title: t.name, status: 'available', duplicate: true }
+    }
     if (update) {
       rememberPrevious(s, update)
       s.run(
@@ -177,6 +188,7 @@ async function collect(
       title: t.name,
       status: item.status,
       error: item.error,
+      partial: item.partial,
       ...(item.quality ? { quality: item.quality } : {}),
     }
   })
@@ -194,7 +206,10 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
     const path = original(s, l, meta.hash, meta.format)
     check(existsSync(path), '原件失联，请重新添加同一文件')
     if (op === 'import.open') {
-      check(hashData(path) === meta.hash, '副本已被更改，请检查存储')
+      check(
+        row.path === path && row.status !== 'deleted' && hashData(path) === meta.hash,
+        '副本已被更改，请检查存储',
+      )
       await systemOpen(path, signal)
       return { ok: true }
     }
@@ -214,10 +229,10 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
   if (op === 'import.begin') {
     const name = required(i.name, 256)
     check(
-      !/[\\/\u0000-\u001f]/.test(name) && formats.test(formatOf(name)),
-      '请选择 PDF、Word、Markdown、文本或 PNG、JPEG、WebP 图片',
+      !/[\\/\u0000-\u001f]/.test(name) && !language(name) && parserFor(formatOf(name)),
+      '不支持此格式，请选择列表中的文档或图片',
     )
-    check(Number.isSafeInteger(i.size) && i.size > 0 && i.size <= max, '请选择非空文件，单份最大 100 MB')
+    check(Number.isSafeInteger(i.size) && i.size > 0 && i.size <= max, '请选择非空文件，单份最大 100 MiB')
     check(uploads.size < 8, '导入任务过多，请稍后再试')
     const token = uid()
     uploads.set(token, {
@@ -321,4 +336,38 @@ export function restorePrevious(c: Catalog, i: Row) {
     revision: v.revision,
   })
   return { id: p.id }
+}
+
+// Run after component readiness. A missing reader leaves its managed bytes
+// untouched. Refresh only the current, live manual revisions. Use the same
+// guard, resource checks and staging cleanup as an explicit retry.
+export async function refreshParsers(catalog: Catalog, signal: AbortSignal) {
+  const s = catalog.s
+  let cursor = 0
+  while (!signal.aborted) {
+    const rows = s.all(
+      `SELECT f.rowid AS cursor,f.libraryId,f.id,f.format,p.revision,
+        json_extract(e.meta,'$.parserVersion') AS parserVersion
+      FROM kb_imports f JOIN kb_items p USING(libraryId,id)
+      JOIN kb_libraries l ON l.id=f.libraryId AND l.deleted=0
+      LEFT JOIN kb_extract e ON e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision
+      WHERE f.rowid>? AND p.sourceId='manual' AND p.status IN ('available','error')
+      ORDER BY f.rowid LIMIT 128`,
+      cursor,
+    )
+    if (!rows.length) break
+    for (const row of rows) {
+      if (signal.aborted) return
+      cursor = row.cursor
+      if (!needsParser(row.format, row.parserVersion)) continue
+      try {
+        if (s.row(row.libraryId, row.id).revision !== row.revision) continue
+        await importCall(catalog, 'import.retry', row, signal)
+      } catch {
+        // Offline storage or a concurrent change: leave the previous result
+        // and version marker in place and retry on the next launch.
+      }
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
 }

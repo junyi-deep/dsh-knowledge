@@ -9,6 +9,8 @@ import {
   manage,
   expireDue,
 } from './lifecycle.ts'
+import { formatOf } from '../sync/files.ts'
+import { isImage } from '../sync/media.ts'
 import { CodeGraphIndex } from './code-graph.ts'
 import { semanticSegments } from './code-search.ts'
 import { CodeGraphTool } from '../search/codegraph-tool.ts'
@@ -16,6 +18,7 @@ import { Processing } from './processing.ts'
 import { KnowledgeMap } from './knowledge-map.ts'
 import { actorGrants, eligible, grantCall, initGrants, sessionPreflight } from './grants.ts'
 import {
+  refreshParsers,
   restorePrevious,
   editable,
   rememberPrevious,
@@ -167,7 +170,6 @@ function open() {
     continuityGuards: (l, ids) => continuityGuards(s, l, ids),
   })
   const graph: CodeGraphIndex = new CodeGraphIndex(s, tool, (l, id, rev) => catalog.enqueueCode(l, id, rev))
-  tool.afterInstall = () => graph.wake()
   catalog.graph = graph
   initLifecycle(s)
   expireDue(catalog)
@@ -199,6 +201,12 @@ function open() {
   catalog.ranker = (prompt, signal) => modelRequest('rerank', prompt, signal)
   const processing = new Processing(catalog, sync, (value, signal) => modelRequest('vision', value, signal))
   const clients = connections(catalog, dir)
+  const refresh = new AbortController()
+  let refreshing = Promise.resolve()
+  const stopRefresh = async () => {
+    refresh.abort()
+    await refreshing
+  }
   const init = clients.start().then(() => {
     storage.finish()
     sync.start()
@@ -206,11 +214,13 @@ function open() {
     graph.start()
     processing.start()
     map.wake()
+    refreshing = refreshParsers(catalog, refresh.signal).catch(() => {})
   })
-  return { s, db, catalog, sync, clients, engine, processing, graph, tool, init }
+  return { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh }
 }
-let { s, db, catalog, sync, clients, engine, processing, graph, tool, init } = open()
+let { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh } = open()
 async function stop() {
+  await stopRefresh()
   catalog.map?.stop()
   await processing.stop()
   closeUploads()
@@ -237,7 +247,7 @@ async function migrate(i: Row, signal: AbortSignal) {
     signal.throwIfAborted()
     storage.move(plan)
   } finally {
-    ;({ s, db, catalog, sync, clients, engine, processing, graph, tool, init } = open())
+    ;({ s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh } = open())
     await init
   }
   return { ok: true, warning: storage.warning || undefined }
@@ -501,7 +511,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   if (op.startsWith('media.')) return processing.call(op, i, signal)
   if (op === 'import.retry' && i.ocr !== true) {
     const doc = s.row(l, i.id)
-    if (doc.sourceId === 'manual' && /\.(png|jpe?g|webp)$/i.test(doc.path) && doc.status === 'error') {
+    if (doc.sourceId === 'manual' && isImage(formatOf(doc.path || '')) && doc.status === 'error') {
       check(i.confirmed === true, '请确认在本机识别图片')
       return processing.call(
         'media.start',
@@ -549,14 +559,6 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   if (op === 'code.status') return graph.status(l, i.sourceId)
   if (op === 'code.relations') return graph.relations(l, i)
   if (op === 'codegraph.status') return tool.status()
-  if (op === 'codegraph.install') {
-    check(i.confirmed === true, '请先确认下载并校验 CodeGraph')
-    return tool.install()
-  }
-  if (op === 'codegraph.cancel') {
-    tool.cancel()
-    return tool.status()
-  }
   if (op === 'network.set')
     check(!(await tool.status()).phase, 'CodeGraph 正在下载，请等待完成或取消后再修改网络设置')
   if (op.startsWith('index.') || op.startsWith('network.')) return engine.call(op, i, signal)

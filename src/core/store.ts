@@ -41,6 +41,8 @@ export function safeFile(dir: string, file: string) {
     fail('文件路径不在数据目录中')
   return path
 }
+const importsSchema =
+  'CREATE TABLE IF NOT EXISTS kb_imports(libraryId TEXT,id TEXT,hash TEXT,format TEXT,size INTEGER,PRIMARY KEY(libraryId,id),UNIQUE(libraryId,hash,format));'
 const schema = `
 CREATE TABLE IF NOT EXISTS kb_libraries(
  id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,version INTEGER NOT NULL DEFAULT 1,seq INTEGER DEFAULT 1,created INTEGER NOT NULL,deleted INTEGER DEFAULT 0,
@@ -73,7 +75,7 @@ CREATE TABLE IF NOT EXISTS kb_dirty(libraryId TEXT,id TEXT,PRIMARY KEY(libraryId
 CREATE TABLE IF NOT EXISTS kb_index_keys(libraryId TEXT PRIMARY KEY,token TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kb_locations(libraryId TEXT PRIMARY KEY,folder TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kb_extract(libraryId TEXT,id TEXT,revision TEXT,meta TEXT,PRIMARY KEY (libraryId,id,revision));
-CREATE TABLE IF NOT EXISTS kb_imports(libraryId TEXT,id TEXT,hash TEXT,format TEXT,size INTEGER,PRIMARY KEY(libraryId,id),UNIQUE(libraryId,hash));
+${importsSchema}
 CREATE INDEX IF NOT EXISTS kb_docs_only ON kb_items(libraryId,sourceId,id) WHERE kind='doc' AND status='available';
 CREATE TABLE IF NOT EXISTS kb_code_files(
  libraryId TEXT NOT NULL,id TEXT NOT NULL,sourceId TEXT NOT NULL,revision TEXT NOT NULL,path TEXT NOT NULL,
@@ -109,6 +111,18 @@ export class Store {
       if (old > 7) fail('数据库版本更高，请更新插件。', 'SCHEMA')
       this.tx(() => {
         this.db.exec(schema)
+        // Original paths already use both digest and extension. Keep every
+        // legacy item and its ID while aligning the unique key with the path.
+        if (
+          this.one(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_imports' AND replace(sql,' ','') LIKE '%UNIQUE(libraryId,hash)%'",
+          )
+        ) {
+          this.db.exec(`ALTER TABLE kb_imports RENAME TO kb_imports_legacy;
+            ${importsSchema}
+            INSERT INTO kb_imports SELECT libraryId,id,hash,format,size FROM kb_imports_legacy;
+            DROP TABLE kb_imports_legacy;`)
+        }
         // Pre-v3 descriptors keep read-only access. Existing roles are unchanged.
         if (!this.one("SELECT 1 FROM pragma_table_info('kb_clients') WHERE name='access'"))
           this.db.exec(

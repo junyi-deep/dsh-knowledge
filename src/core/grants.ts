@@ -196,6 +196,17 @@ export function visibility(s: Store, g?: Row) {
 }
 
 export function publicLocator(value: unknown) {
+  if (
+    typeof value === 'string' &&
+    /^(?:第 [1-9]\d{0,4} 张幻灯片|工作表 [\p{L}\p{N} ._()（）-]{1,64} · [A-Z]{1,3}[1-9]\d{0,6})$/u.test(value)
+  )
+    return value
+  if (
+    typeof value === 'string' &&
+    value.length <= 256 &&
+    /^主题 [1-9]\d{0,4} · [\p{L}\p{M}\p{N} ._()（）›–·-]+\.x?html?$/iu.test(value)
+  )
+    return value
   return typeof value === 'string' &&
     value.length <= 80 &&
     /^(?:第 *\d+(?: *[-–—] *\d+)? *(?:页|段|行|节)|图片 *\d+)(?: *· *(?:视觉解析|文字识别|模型转写))?(?: *· *待核对)?$/.test(

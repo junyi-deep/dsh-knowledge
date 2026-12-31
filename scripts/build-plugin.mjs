@@ -1,3 +1,4 @@
+import './register-parsers.mjs'
 import { build } from 'esbuild'
 import { compileCSS } from './compile-css.mjs'
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
@@ -9,6 +10,7 @@ await build({
     worker: 'src/core/worker.ts',
     service: 'src/core/service.ts',
     'word-worker': 'src/sync/word-worker.mjs',
+    'parser-worker': 'src/sync/parser-worker.ts',
   },
   outdir: 'lib/host',
   bundle: true,

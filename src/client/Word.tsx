@@ -1,3 +1,4 @@
+import { formatInfo } from './upload'
 import { useState } from 'react'
 import { Stethoscope } from 'lucide-react'
 import { Btn } from '../ui'
@@ -5,7 +6,7 @@ import { useData, type Call } from './common'
 
 export function WordHelp({ call, format }: { call: Call; format?: string }) {
   const [show, expand] = useState(false)
-  const word = /(^|\.)docx?$/i.test(format || '')
+  const word = formatInfo(format || '')?.word
   const status = useData(call, word && show ? 'source.wordStatus' : '', {})
   if (!word) return null
   return (

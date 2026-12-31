@@ -35,7 +35,13 @@ function addPackage(dir, scope) {
     return
   }
   assert(files.length > 0, '缺少许可文件 ' + name)
-  const body = files.map((f) => read(join(dir, f)).trimEnd()).join('\n\n')
+  const body = files
+    .map((f) =>
+      read(join(dir, f))
+        .replace(/^[ \t]+$/gm, '')
+        .trimEnd(),
+    )
+    .join('\n\n')
   if (name === 'lucide-react') {
     assert(body.includes('Cole Bemis') && body.includes('Feather') && body.includes('Lucide Icons'))
   }

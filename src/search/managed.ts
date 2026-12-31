@@ -6,7 +6,6 @@ import {
   lstatSync,
   readFileSync,
   mkdirSync,
-  renameSync,
   rmSync,
   chmodSync,
   statfsSync,
@@ -22,53 +21,16 @@ import { promisify } from 'node:util'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { setTimeout as pause } from 'node:timers/promises'
-import { IndexError } from './xerj.ts'
+import { assets, models, xerjRelease as release } from './manifest.ts'
+import { IndexError, xerj } from './xerj.ts'
 import { NetworkPreferences, type DownloadClient } from './download-network.ts'
 
 // Colon is invalid in a user-supplied credential name, so old servers cannot collide.
 export const localRef = 'managed:xerj'
-const release = '1.0.0-rc.107'
-const modelRevision = '1110a243fdf4706b3f48f1d95db1a4f5529b4d41'
 const platform = process.platform
-const executable = platform === 'win32' ? 'xerj.exe' : 'xerj'
-const targets: Record<string, [string, string]> = {
-  'darwin-arm64': [
-    'aarch64-apple-darwin.tar.gz',
-    '2ef85fe123f7d48d7bd64860081ede081623d01e41ac35c64b8ce341968c5d89',
-  ],
-  'darwin-x64': [
-    'x86_64-apple-darwin.tar.gz',
-    'abb7677f9083213934926c8b9be907e017117de95ab8acf21462de67f4654ac9',
-  ],
-  'win32-x64': [
-    'x86_64-pc-windows-msvc.zip',
-    '77e55cba140c2c9d94d98b27ae2f9d5880f16850c92e2bec7d124049c0edd627',
-  ],
-  'win32-arm64': [
-    'aarch64-pc-windows-msvc.zip',
-    'c1982e3885e58991dafca5993c6e5eac123ee4c68091257258f35ca2c62e3e3f',
-  ],
-  'linux-arm64': [
-    'aarch64-unknown-linux-gnu.tar.gz',
-    '12792b857c79d2bc5aba6440c3b6f2c67f0b897c85d44fa84952c68cfb417947',
-  ],
-  'linux-x64': [
-    'x86_64-unknown-linux-gnu.tar.gz',
-    'c3fe98c59d105f79fbc31a1ffde6d19b22bde8bb9d51b556bb0bcc8d18b8d1b7',
-  ],
-}
-const models: Record<string, string> = {
-  'config.json': '953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41',
-  'tokenizer.json': 'be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037',
-  'model.safetensors': '53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db',
-}
-const target = targets[platform + '-' + process.arch]
-const tar =
+export const executable = platform === 'win32' ? 'xerj.exe' : 'xerj'
+export const tar =
   platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : '/usr/bin/tar'
-const archive = 'xerj-' + release + '-' + target?.[0]
-const downloadBase = 'https://github.com/xerj-org/xerj/releases/download/v' + release + '/'
-const modelBase =
-  'https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/' + modelRevision + '/'
 const GiB = 1024 ** 3
 export function privateDir(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -90,8 +52,14 @@ export async function downloadVerified(
   signal: AbortSignal,
   progress: (size: number) => void,
   client: Pick<DownloadClient, 'get'>,
+  size: number,
 ) {
   const timeout = AbortSignal.any([signal, AbortSignal.timeout(600000)])
+  const partial = lstatSync(path, { throwIfNoEntry: false })
+  if (partial && (!partial.isFile() || partial.nlink !== 1))
+    throw new IndexError('下载缓存异常，请检查组件目录')
+  if (partial && partial.size >= size) rmSync(path)
+  const offset = partial && partial.size < size ? partial.size : 0
   const origin = new URL(url).hostname
   const domains =
     origin === 'github.com'
@@ -124,7 +92,7 @@ export async function downloadVerified(
       )
     )
       break
-    const response = await client.get(location, timeout)
+    const response = await client.get(location, timeout, offset)
     const next = response.headers.get('location')
     if (next && response.status >= 300 && response.status < 400) {
       await response.body?.cancel()
@@ -143,25 +111,41 @@ export async function downloadVerified(
           (origin === 'github.com' ? '。请检查 GitHub 网络后重试' : '。请检查 Hugging Face 网络后重试'),
       )
     }
-    const h = createHash('sha256')
-    let received = 0
+    const resume = response.status === 206
+    if (
+      resume &&
+      response.headers.get('content-range') !== 'bytes ' + offset + '-' + (size - 1) + '/' + size
+    ) {
+      await response.body.cancel()
+      rmSync(path, { force: true })
+      throw new IndexError('组件续传范围错误，请重试')
+    }
+    if (!resume && offset) rmSync(path)
+    let received = resume ? offset : 0
     const body = response.body as unknown as AsyncIterable<Uint8Array>
     async function* checked() {
       for await (const chunk of body) {
         received += chunk.length
-        if (received > 256 * 1024 ** 2) throw new IndexError('组件包超出预期大小，已停止安装')
-        h.update(chunk)
+        if (received > size) throw new IndexError('组件包超出预期大小，已停止安装')
         progress(received)
         yield chunk
       }
     }
-    await pipeline(checked(), createWriteStream(path, { mode: 0o600, flags: 'wx' }), { signal: timeout })
-    if (h.digest('hex') !== expected) throw new IndexError('组件 SHA-256 校验不一致，已拒绝安装')
+    await pipeline(
+      checked(),
+      createWriteStream(path, { mode: 0o600, flags: resume && offset ? 'a' : 'wx', flush: true }),
+      { signal: timeout },
+    )
+    if (received !== size) throw new IndexError('组件传输中断，可继续下载')
+    if ((await hash(path, timeout)) !== expected) {
+      rmSync(path)
+      throw new IndexError('组件 SHA-256 校验不一致，已拒绝安装')
+    }
     return
   }
   throw new IndexError('组件下载地址异常，已停止安装')
 }
-async function unpack(file: string, out: string, signal: AbortSignal) {
+export async function unpackEngine(file: string, out: string, signal: AbortSignal) {
   // Extract only the verified executable to a fresh file. No archive path,
   // symbolic link or executable from PATH is used as an output target.
   const { stdout } = await promisify(execFile)(tar, ['-tf', file], {
@@ -214,7 +198,7 @@ function room(dir: string, writing = false) {
     )
   return threshold
 }
-function externalXerj() {
+export function externalXerj() {
   const paths = toolPaths()
   if (platform === 'win32') {
     const local = environment('LOCALAPPDATA') || join(homedir(), 'AppData', 'Local')
@@ -240,130 +224,50 @@ type Connection = { url: string; key: string }
 export class ManagedXerj {
   readonly network: NetworkPreferences
   private root: string
-  private assets: string
+  readonly assets: string
   private data: string
   private child?: ChildProcess
   private life = new AbortController()
-  private job?: Promise<void>
   private boot?: Promise<Connection>
-  private phase = ''
-  private bytes = 0
   private error = ''
-  private installController?: AbortController
-  constructor(home: string) {
+  constructor(home: string, staged?: string) {
     this.network = new NetworkPreferences(home)
     this.root = join(home, 'local-search')
-    this.assets = join(this.root, release + '-' + platform + '-' + process.arch)
+    this.assets = staged || join(this.root, release + '-' + platform + '-' + process.arch)
     this.data = join(this.root, 'data')
   }
   status() {
-    const installed = [
-      'verified.json',
-      executable,
-      ...Object.keys(models).map((name) => join('model', name)),
-    ].every((file) => lstatSync(join(this.assets, file), { throwIfNoEntry: false })?.isFile())
-    const externalPath = installed || this.job ? undefined : externalXerj()
+    const installed = [executable, ...Object.keys(models).map((n) => join('model', n))].every((name) =>
+      lstatSync(join(this.assets, name), { throwIfNoEntry: false })?.isFile(),
+    )
     return {
       installed,
-      external: !!externalPath,
-      externalPath,
-      supported: !!target && existsSync(tar),
+      external: false,
+      supported: !!assets,
       running: !!this.child && !!this.boot,
       version: release,
-      phase: this.phase,
-      bytes: this.bytes,
+      phase: '',
+      bytes: 0,
       error: this.error,
       folder: this.root,
       network: this.network.current(),
     }
   }
-  install(repair = false) {
-    const status = this.status()
-    if (this.job || (status.installed && !(repair && this.error))) return status
-    if (!status.supported) throw new IndexError('当前平台缺少可用安装包或系统 tar，请连接已有服务')
-    if (this.child || this.boot) throw new IndexError('本机服务正在使用，暂时不能重新安装')
-    this.error = ''
-    this.phase = '准备下载'
-    this.bytes = 0
-    this.installController = new AbortController()
-    const signal = AbortSignal.any([this.life.signal, this.installController.signal])
-    this.job = this.setup(signal)
-      .catch((e) => {
-        this.error = signal.aborted
-          ? '已取消安装'
-          : e instanceof IndexError
-            ? e.message
-            : '本机安装未完成，请检查网络和磁盘权限后重试。原有检索仍可用。'
-      })
-      .finally(() => {
-        this.job = undefined
-        this.phase = ''
-        this.installController = undefined
-      })
-    return this.status()
-  }
-  cancel() {
-    this.installController?.abort()
-  }
-  private async setup(signal: AbortSignal) {
-    privateDir(this.root)
-    room(this.root)
-    const dir = join(this.root, '.install-' + randomUUID())
-    privateDir(dir)
-    let client: DownloadClient | undefined
+  async probe(signal: AbortSignal) {
+    const abort = () => this.life.abort()
+    signal.addEventListener('abort', abort, { once: true })
     try {
-      client = await this.network.open()
       signal.throwIfAborted()
-      const packageFile = join(dir, archive)
-      this.phase = '下载 XERJ'
-      await downloadVerified(
-        downloadBase + archive,
-        packageFile,
-        target[1],
-        signal,
-        (n) => {
-          this.bytes = n
-        },
-        client,
-      )
-      this.phase = '校验并解压引擎'
-      const bin = join(dir, executable)
-      await unpack(packageFile, bin, signal)
-      rmSync(packageFile)
-      const checksum = await hash(bin, signal)
-      const model = join(dir, 'model')
-      privateDir(model)
-      for (const [name, digest] of Object.entries(models)) {
-        this.phase = '下载本机模型'
-        const offset = this.bytes
-        await downloadVerified(
-          modelBase + name,
-          join(model, name),
-          digest,
-          signal,
-          (n) => {
-            this.bytes = offset + n
-          },
-          client,
-        )
-      }
-      signal.throwIfAborted()
-      writeFileSync(join(dir, 'verified.json'), JSON.stringify({ archive, checksum }), {
-        mode: 0o600,
-        flag: 'wx',
-      })
-      const old = dir + '-previous'
-      if (existsSync(this.assets)) renameSync(this.assets, old)
-      try {
-        renameSync(dir, this.assets)
-      } catch (e) {
-        if (existsSync(old)) renameSync(old, this.assets)
-        throw e
-      }
-      rmSync(old, { recursive: true, force: true })
+      const { url, key } = await this.launch(false)
+      const api = xerj(url, key, signal)
+      const version = await api.version()
+      if (!version.includes(release)) throw new IndexError('本机 XERJ 版本不匹配 · ' + version)
+      await api.create('dsh-component-check')
+      if ((await api.backend('dsh-component-check')) !== 'neural')
+        throw new IndexError('本机 XERJ 无法加载配套语义模型')
     } finally {
-      await client?.close()
-      rmSync(dir, { recursive: true, force: true })
+      signal.removeEventListener('abort', abort)
+      await this.close()
     }
   }
   connect(signal: AbortSignal) {
@@ -379,18 +283,17 @@ export class ManagedXerj {
       })
     return this.boot
   }
-  private async launch() {
+  private async launch(writing = true) {
     const signal = this.life.signal
     signal.throwIfAborted()
-    if (this.job || !this.status().installed) throw new IndexError('请先在库设置中完成本机 XERJ 安装')
+    if (!this.status().installed) throw new IndexError('请先在库设置中完成本机 XERJ 安装')
     privateDir(this.root)
     privateDir(this.assets)
     privateDir(this.data)
-    const flood = room(this.root, true)
+    const flood = room(this.root, writing)
     const bin = join(this.assets, executable),
       model = join(this.assets, 'model')
-    const record = JSON.parse(readFileSync(join(this.assets, 'verified.json'), 'utf8'))
-    if (record.archive !== archive || (await hash(bin, signal)) !== record.checksum)
+    if ((await hash(bin, signal)) !== assets?.engine.installed)
       throw new IndexError('本机 XERJ 校验不一致，请重新安装')
     for (const [name, digest] of Object.entries(models))
       if ((await hash(join(model, name), signal)) !== digest) throw new IndexError('模型校验失败，请重新安装')
@@ -489,6 +392,6 @@ export class ManagedXerj {
   }
   async close() {
     this.life.abort()
-    await Promise.allSettled([this.job, this.boot, this.stop()])
+    await Promise.allSettled([this.boot, this.stop()])
   }
 }

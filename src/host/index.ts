@@ -185,7 +185,8 @@ function bindTools(ctx: Context, core: Service, lifetime: AbortSignal) {
         },
       })
     } catch {
-      if (current()) ctx.logger.warn('知识库工具未启用，无法刷新当前会话的授权')
+      if (current() && (await core.call('components.status')).ready)
+        ctx.logger.warn('知识库工具未启用，无法刷新当前会话的授权')
     }
   }
   ctx.on('agent/created', async ({ agent }) => {
@@ -317,6 +318,7 @@ class KnowledgeHost extends TypertRemoteService {
           .some((a) => a.session.id === input.sessionId && a.session.header.origin === 'subagent')
       )
         return { ok: false, code: 'FORBIDDEN', error: '子会话无法直接授权，请切换到主会话。' }
+      if (op === 'session.list' || op === 'media.models') this.core.requireReady()
       const value =
         op === 'media.models'
           ? await visionChoices(this.ctx)
@@ -361,6 +363,7 @@ export async function apply(ctx: Context) {
     await core.close()
   })
   const bindings = bindTools(ctx, core, lifetime.signal)
+  core.whenChanged(() => void bindings.refresh())
   await bindings.refresh()
   const fiber = ctx.plugin(
     class extends KnowledgeHost {

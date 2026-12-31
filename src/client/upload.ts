@@ -1,3 +1,4 @@
+import { formats } from '../shared/formats.generated'
 import type { Call, Row } from './common'
 
 export const mediaLabels: Row = {
@@ -12,7 +13,12 @@ export const waitingForImage = (doc: Row) =>
   doc.status === 'error' &&
   (doc.mediaState ? doc.mediaState !== 'failed' : doc.error?.startsWith('图片已保存'))
 export const mediaNotice = (doc: Row) => doc.mediaMessage || mediaLabels[doc.mediaState] || doc.error
-export const hasMedia = (f: File) => /\.(pdf|jpe?g|png|webp)$/i.test(f.name)
+export function formatInfo(name: string) {
+  const ext = name.split('.').at(-1)?.toLowerCase()
+  return formats.find((f) => ext && f.extensions.includes(ext))
+}
+export const hasMedia = (f: File) => !!formatInfo(f.name)?.media
+export const imageFile = (f: File) => !!formatInfo(f.name)?.image
 export function autoImageNotice(policy?: Row) {
   const c = policy?.config
   return c?.autoVision && c.vision !== 'off'
@@ -34,7 +40,8 @@ export async function checkImagePolicy(
     throw Error('图片处理设置已更新，请核对发送范围后再提交。')
 }
 
-export const fileTypes = '.png,.jpg,.jpeg,.webp,.pdf,.doc,.docx,.md,.markdown,.mdx,.txt,.rst,.csv,.html,.htm'
+export const fileTypes = formats.flatMap((f) => f.extensions.map((ext) => '.' + ext)).join(',')
+export const formatLabels = formats.map((f) => f.label).join('、')
 export async function importFile(
   call: Call,
   libraryId: string,

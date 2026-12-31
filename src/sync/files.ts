@@ -1,9 +1,13 @@
+import { fileLimitBytes } from '../shared/file-limits.ts'
+import { lineSegments } from './parsers/lines.ts'
+import { screenLines } from './parsers/sensitive.ts'
 import ignore from 'ignore'
 import { constants } from 'node:fs'
 import { parallel } from './parallel.ts'
 import { lstat, open, readdir, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, matchesGlob, relative, sep } from 'node:path'
-import { digest, type Config, type RecordData, type FetchContext, type Snapshot } from './types.ts'
+import { createHash } from 'node:crypto'
+import { type Config, type RecordData, type FetchContext, type Snapshot } from './types.ts'
 import { ensure, SyncFailure } from './process.ts'
 import { wordText } from './word.ts'
 import { externalPath, isPrivate } from './storage.ts'
@@ -11,7 +15,8 @@ import { recognizeMedia } from './ocr.ts'
 import { isImage, mediaLevel, scanMedia, type MediaQuality } from './media.ts'
 
 import { excludedPath, language, omittedCode } from './code.ts'
-const supported = ['md', 'mdx', 'markdown', 'txt', 'doc', 'docx', 'pdf', 'html', 'htm', 'rst', 'csv']
+import { parserFor } from './formats.ts'
+import { parseIsolated } from './isolated.ts'
 const sensitive =
   /^(?:\.|~|node_modules$|credentials?(?:\.|$)|secrets?(?:\.|$)|id_(?:rsa|dsa|ed25519|ecdsa)|.*(?:\.(?:bak|tmp|part|swp)(?:\.|$)|~$))/i
 
@@ -80,7 +85,7 @@ export function rejection(c: Config, key: string) {
   if (!c.recursive && key.includes('/')) return '未启用递归扫描'
   const format = formatOf(key)
   const code = language(key)
-  if (!code && !supported.includes(format) && !isImage(format))
+  if (!code && !parserFor(format))
     return (
       '不支持的格式 · ' +
       (/^[a-z0-9]{1,12}$/.test(format) ? format.toUpperCase() : format ? '其他' : '无扩展名')
@@ -109,25 +114,42 @@ export async function checkedLocal(root: string, privateRoots: Set<string>) {
   return { canonical, isFile: info.isFile() }
 }
 
-export async function readStable(file: string, max: number, signal: AbortSignal) {
+async function readFileVersion(file: string, max: number, signal: AbortSignal, retain: boolean) {
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const before = await handle.stat({ bigint: true })
     ensure(before.isFile() && before.size <= max, '文件不是普通文件或超出大小限制')
-    const bytes = await handle.readFile({ signal })
+    // Never follow a growing file beyond its initial size. Large local
+    // scans hash into a reusable buffer and allocate no second full copy.
+    const length = Number(before.size)
+    const bytes = Buffer.allocUnsafe(retain ? length : Math.min(length, 1 << 20))
+    const hash = createHash('sha256')
+    let offset = 0
+    while (offset < length) {
+      signal.throwIfAborted()
+      const start = retain ? offset : 0
+      const { bytesRead } = await handle.read(bytes, start, Math.min(1 << 20, length - offset), offset)
+      if (!bytesRead) break
+      hash.update(bytes.subarray(start, start + bytesRead))
+      offset += bytesRead
+    }
     const after = await lstat(file, { bigint: true })
     if (
       before.ino !== after.ino ||
       before.dev !== after.dev ||
       before.mtimeNs !== after.mtimeNs ||
       before.size !== after.size ||
-      after.size !== BigInt(bytes.length)
+      after.size !== BigInt(offset)
     )
       throw new SyncFailure('文件正在写入或移动，请稍后重试', true)
-    return { bytes, hash: digest(bytes), identity: before.dev + ':' + before.ino }
+    return { bytes, hash: hash.digest('hex'), identity: before.dev + ':' + before.ino }
   } finally {
     await handle.close()
   }
+}
+
+export function readStable(file: string, max: number, signal: AbortSignal) {
+  return readFileVersion(file, max, signal, true)
 }
 
 export async function scan(
@@ -192,10 +214,11 @@ export async function scan(
     const file = row.path!
     ensure(inside(canonical, await externalPath(privateRoots, file)), '发现越界文件，已停止读取')
     if (preview) return
-    const { identity, hash, bytes } = await readStable(file, max, active)
+    const retain = !!inspectRevision && row.size! <= 1024 * 1024
+    const { identity, hash, bytes } = await readFileVersion(file, max, active, retain)
     row.identity = identity
     row.hash = hash
-    if (inspectRevision) await inspectRevision(row, bytes, active)
+    if (retain) await inspectRevision(row, bytes, active)
   }
   const max = c.maxMB * 1024 * 1024
   const small = rows.filter((row) => preview || row.size! <= 1024 * 1024)
@@ -216,53 +239,8 @@ export async function scan(
   return { rows, skipped: skippedItems.length, skippedItems, full: true, device: String(root.dev) }
 }
 
-function plainText(html: string) {
-  return html
-    .replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
-    .replace(/<\/?(?:div|p|li|h[1-6]|br)\b[^>]*>/gi, '\n')
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-}
-
 export function isMarkdown(format: string) {
-  return /^(mdx?|markdown)$/.test(format)
-}
-
-// Keep one source identity and revision. Scan large Markdown without making
-// an array of every line or passing a multi-megabyte line to the tokenizer.
-function largeMarkdown(text: string) {
-  const parts: { location: string; text: string }[] = []
-  const width = 16_384
-  let start = 0,
-    first = 1,
-    line = 1
-  function emit(end: number, last: number) {
-    const body = text.slice(start, end)
-    if (body.trim()) parts.push({ location: '第 ' + first + '–' + last + ' 行', text: body })
-    start = end
-    first = line
-  }
-  for (let pos = 0; pos < text.length; line++) {
-    const newline = text.indexOf('\n', pos)
-    const end = newline < 0 ? text.length : newline + 1
-    if (
-      pos > start &&
-      (end - start > width ||
-        (pos - start >= 2048 && (line - first >= 50 || /^#{1,6}\s/.test(text.slice(pos, pos + 7)))))
-    )
-      emit(pos, line - 1)
-    while (end - start > width) {
-      let cut = start + width
-      if (/[\uDC00-\uDFFF]/.test(text[cut])) cut--
-      emit(cut, line)
-    }
-    pos = end
-  }
-  emit(text.length, line - 1)
-  return parts
+  return parserFor(format)?.kind === 'markdown'
 }
 
 export async function extract(
@@ -271,9 +249,13 @@ export async function extract(
   dir: string,
   signal: AbortSignal,
   options: { ocr?: boolean } = {},
-) {
+): Promise<
+  import('./parsers/types.ts').Parsed & { quality?: MediaQuality; emptyPages?: number[]; ocrPages?: number[] }
+> {
   signal.throwIfAborted()
   ensure(bytes.length > 0, '文件为空，请检查原件内容后重试')
+  ensure(bytes.length <= fileLimitBytes, '文件超过 100 MiB，请拆分文件')
+  const parser = parserFor(file.format)
   const image = isImage(file.format)
   ensure(!options.ocr || file.format === 'pdf' || image, '本地文字识别仅支持 PDF 或图片')
   let text: string
@@ -281,7 +263,7 @@ export async function extract(
   let quality: MediaQuality | undefined
   let emptyPages: number[] = []
   const ocrPages: number[] = []
-  if (file.format === 'pdf' || image) {
+  if (parser?.kind === 'pdf' || image) {
     const scanned = await scanMedia(bytes, file.format, signal)
     quality = scanned.quality
     text = scanned.text
@@ -326,27 +308,32 @@ export async function extract(
       if (e instanceof SyncFailure) throw Object.assign(e, { quality })
       throw e
     }
-  } else if (file.format === 'doc' || file.format === 'docx') {
+  } else if (parser?.kind === 'isolated' && language(file.key) !== 'Mapper XML') {
+    const parsed = await parseIsolated(file.format, bytes, signal)
+    signal.throwIfAborted()
+    ensure(parsed.text.trim() && parsed.segments.length, '没有可提取的文字，请检查原件')
+    ensure(!parsed.text.includes('\0'), '文件疑似包含二进制内容，请核对格式')
+    return parsed
+  } else if (parser?.kind === 'word') {
     text = await wordText(bytes, dir, signal)
     segments = text
       .split(/\r?\n/)
       .map((s, i) => ({ location: '第 ' + (i + 1) + ' 段', text: s.trim() }))
       .filter((s) => s.text)
   } else {
-    const code = language(file.key || '')
-    ensure(code || supported.includes(file.format), '格式不支持，请转换为 PDF 或 UTF-8 文本')
+    const code = parser && parser.kind !== 'isolated' ? undefined : language(file.key || '')
+    ensure(code || parser, '格式不支持，请转换为 PDF 或 UTF-8 文本')
     try {
       text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     } catch {
       throw new SyncFailure('文本编码无法读取，请将原件另存为 UTF-8 后重试')
     }
-    if (file.format === 'html' || file.format === 'htm') text = plainText(text)
     text = text.replace(/\r\n?/g, '\n')
+    if (!code) text = screenLines(text)
     const markdown = isMarkdown(file.format)
-    if (markdown && text.length > 4_000_000) {
-      ensure(bytes.length <= 100 * 1024 * 1024, 'Markdown 超过 100 MiB，请拆分文件')
+    if (!code && (text.length > 4_000_000 || bytes.length > 1 << 20)) {
       ensure(!text.includes('\0'), '文件疑似包含二进制内容，请核对格式并转换为 UTF-8')
-      const segments = largeMarkdown(text)
+      const segments = lineSegments(text, markdown)
       ensure(segments.length, '没有可提取的文字，请检查原件是否为空或另存为文本')
       return { text, segments }
     }

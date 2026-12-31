@@ -1,9 +1,10 @@
+import { parserFor, parserVersion, plainFormat, needsParser } from './formats.ts'
 import { language, contentCounts } from './code.ts'
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { mkdir, writeFile, link, copyFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { extract, isMarkdown, readStable, skipReasons } from './files.ts'
+import { extract, formatOf, readStable, skipReasons } from './files.ts'
 import { ensure, SyncFailure } from './process.ts'
 import { digest, type Environment, type Item, type RecordData, type Snapshot, type Source } from './types.ts'
 import { parallel } from './parallel.ts'
@@ -21,6 +22,7 @@ export type Mapping = {
   url: string
   path: string
   status: 'missing' | 'deleted' | 'available' | 'error'
+  parserVersion: string
   metadata: string
   error: string
   mediaState?: string
@@ -238,7 +240,9 @@ export function compare(
     const changed =
       !old ||
       old.hash !== file.hash ||
-      (renamed && !!language(file.key)) ||
+      needsParser(file.format, old.parserVersion) ||
+      formatOf(source.config.kind === 'wiki' ? old.path : old.key) !== file.format ||
+      (renamed && (!!language(file.key) || !!language(old.key))) ||
       (source.config.kind === 'local' && source.config.keep && old.path === file.path) ||
       (source.config.kind === 'wiki' &&
         (old.remote !== file.remote || old.metadata !== JSON.stringify(file.tags || [])))
@@ -253,8 +257,8 @@ export function compare(
       !(
         old.status === 'error' &&
         ((decision?.retryErrors &&
-          !(mediaQueue && (old.mediaState || /^(?:png|jpe?g|webp)$/i.test(file.format)))) ||
-          (isMarkdown(file.format) && old.error?.startsWith('正文超过 400 万字符')))
+          !(mediaQueue && (old.mediaState || parserFor(file.format)?.kind === 'image'))) ||
+          (plainFormat(file.format) && old.error?.startsWith('正文超过 400 万字符')))
       )
     ) {
       unchanged++
@@ -391,6 +395,7 @@ export async function prepare(
             url: file.url || '',
             status,
             path: source.config.kind === 'local' && !source.config.keep ? file.path! : old?.path || '',
+            parserVersion: parserVersion(file.format),
             metadata: JSON.stringify(file.tags || []),
             error: '',
           }
@@ -399,6 +404,7 @@ export async function prepare(
       libraryId: source.libraryId,
       sourceId: source.id,
       revision: mapping.revision,
+      ...(newRevision ? { parserVersion: mapping.parserVersion } : {}),
       title: mapping.title,
       location: mapping.location,
       text: '',
@@ -486,7 +492,7 @@ export async function prepare(
       !source.config.keep &&
       file.size != null &&
       file.size <= 1024 * 1024 &&
-      /^(mdx?|markdown|txt|csv|rst)$/.test(file.format)
+      plainFormat(file.format)
     if (light) small.push(i)
     else serial.push(i)
   }

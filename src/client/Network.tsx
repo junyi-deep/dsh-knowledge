@@ -55,7 +55,7 @@ function Switch({
   )
 }
 
-export function NetworkSettings({ call, notify }: Shared) {
+export function NetworkSettings({ call, notify }: Pick<Shared, 'call' | 'notify'>) {
   const [retry, reload] = useState(0)
   const { value, error } = useData(call, 'network.get', {}, retry)
   if (error)

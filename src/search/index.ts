@@ -236,6 +236,13 @@ export function createSearch(env: SearchEnvironment) {
     }
     const cfg = s.get(id)
     if (!cfg.enabled || !cfg.includeRaw) throw new IndexError('请在设置中确认允许向 XERJ 发送原文')
+    if (
+      background &&
+      !cfg.active &&
+      cfg.credentialRef === localRef &&
+      !env.listIds(id, 'doc', '', 1, true).length
+    )
+      return
     const full = force || !cfg.active
     activity.set(id, {
       rebuilding: full,
@@ -292,14 +299,6 @@ export function createSearch(env: SearchEnvironment) {
         return env.managed.network.save(input)
       }
       if (op === 'index.local') return env.managed.status()
-      if (op === 'index.install') {
-        if (input.confirmed !== true) throw new IndexError('请确认下载 XERJ 与本机模型')
-        return env.managed.install(input.repair === true)
-      }
-      if (op === 'index.cancel') {
-        env.managed.cancel()
-        return env.managed.status()
-      }
     }
     if (op === 'index.config') {
       if (input.managed === true) {
@@ -446,5 +445,18 @@ export function createSearch(env: SearchEnvironment) {
     })
   }
 
-  return { start, close, enqueue: s.enqueue, call, search, installing: () => !!env.managed?.status().phase }
+  // Only new libraries inherit on-device indexing. Never infer permission
+  // for a remote URL, legacy data, or source code from component readiness.
+  function initialize(id: string) {
+    s.configure(s.get(id), { enabled: true, includeRaw: true, credentialRef: localRef })
+  }
+  return {
+    start,
+    close,
+    initialize,
+    enqueue: s.enqueue,
+    call,
+    search,
+    installing: () => !!env.managed?.status().phase,
+  }
 }

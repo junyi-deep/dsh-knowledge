@@ -1,3 +1,4 @@
+import { fileLimitMiB } from '../shared/file-limits.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import { createHash } from 'node:crypto'
@@ -20,7 +21,7 @@ export const configuration = z.strictObject({
   exclude: line.default(''),
   recursive: z.boolean().default(true),
   trustTextPath: z.boolean().default(true),
-  maxMB: z.int().min(1).max(100).default(10),
+  maxMB: z.int().min(1).max(fileLimitMiB).default(fileLimitMiB),
   keep: z.boolean().default(false),
   branch: line.max(160).default('main'),
   subdir: line.max(512).default(''),
@@ -57,6 +58,9 @@ export type Item = {
   path?: string
   status?: 'available' | 'missing' | 'deleted' | 'error'
   error?: string
+  parserVersion?: string
+  warning?: string
+  partial?: boolean
   quality?: import('./media.ts').MediaQuality
   emptyPages?: number[]
   ocrPages?: number[]
