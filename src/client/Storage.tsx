@@ -14,7 +14,11 @@ import { Btn, Input, Modal } from '../ui'
 import { useData, type PanelProps, type Shared } from './common'
 
 type Props = Pick<PanelProps, 'call' | 'pickDirectory'> &
-  Pick<Shared, 'notify' | 'refresh' | 'epoch'> & { libraryId?: string; openLibrary?: (id: string) => void }
+  Pick<Shared, 'notify' | 'refresh' | 'epoch'> & {
+    section?: 'plugin' | 'library'
+    libraryId?: string
+    openLibrary?: (id: string) => void
+  }
 type Scope = 'root' | 'cache' | 'library'
 type Usage = {
   deleted: boolean
@@ -474,8 +478,10 @@ export function Storage(props: Props) {
     <div className="k-storage">
       <div className="k-storage-total">
         <div>
-          <span>已用空间</span>
-          <strong>{status ? size(status.total) : '—'}</strong>
+          <span>{props.section === 'library' ? '本库目录占用' : '已用空间'}</span>
+          <strong>
+            {status ? size(props.section === 'library' ? (current?.bytes ?? 0) : status.total) : '—'}
+          </strong>
           {status && <span className="k-hint">全局目录所在磁盘可用 {size(status.freeBytes)}</span>}
         </div>
         <Btn tip="刷新存储统计" className="icon" onClick={reload}>
@@ -504,37 +510,41 @@ export function Storage(props: Props) {
               {status.issue}
             </p>
           )}
-          <Transfer {...props} />
-          <Details status={status} call={call} reload={reload} />
-          <section>
-            <h3>全局存储</h3>
-            {directory('root', status.root, status.sharedBytes, !!status.custom.root)}
-            {directory('cache', status.cache, status.cacheBytes, !!status.custom.cache)}
-            <p className="k-hint">
-              全局数据目录存放共享 SQLite 数据库。新库和缓存默认跟随它迁移。旧版备份留在原位置。
-            </p>
-          </section>
-          {current && (
-            <section>
-              <h3>当前库 · {current.name}</h3>
-              {directory('library', current.path, current.bytes, current.custom, current.offline)}
-              {current.offline ? (
-                <p role="alert" className="k-danger">
-                  请重新连接原磁盘。此库暂时离线，其他在线库仍可使用。
+          {props.section !== 'plugin' && <Transfer {...props} />}
+          {props.section !== 'library' && (
+            <>
+              <Details status={status} call={call} reload={reload} />
+              <section>
+                <h3>全局存储</h3>
+                {directory('root', status.root, status.sharedBytes, !!status.custom.root)}
+                {directory('cache', status.cache, status.cacheBytes, !!status.custom.cache)}
+                <p className="k-hint">
+                  全局数据目录存放共享 SQLite 数据库。新库和缓存默认跟随它迁移。旧版备份留在原位置。
                 </p>
-              ) : (
-                <p className="k-hint">库目录存放 Markdown、提取文本、托管原件及本地全文索引。</p>
+              </section>
+              {current && (
+                <section>
+                  <h3>当前库 · {current.name}</h3>
+                  {directory('library', current.path, current.bytes, current.custom, current.offline)}
+                  {current.offline ? (
+                    <p role="alert" className="k-danger">
+                      请重新连接原磁盘。此库暂时离线，其他在线库仍可使用。
+                    </p>
+                  ) : (
+                    <p className="k-hint">库目录存放 Markdown、提取文本、托管原件及本地全文索引。</p>
+                  )}
+                </section>
               )}
-            </section>
-          )}
-          <LibraryUsage libraries={status.libraries} />
-          <p className="k-hint">
-            请等待运行中的任务结束后再迁移。外部 XERJ 索引由对应服务管理，不计入本地占用。
-          </p>
-          {status.home !== status.root && (
-            <p className="k-hint">
-              配置、连接文件和锁仍保留在默认目录 <code>{status.home}</code>
-            </p>
+              <LibraryUsage libraries={status.libraries} />
+              <p className="k-hint">
+                请等待运行中的任务结束后再迁移。外部 XERJ 索引由对应服务管理，不计入本地占用。
+              </p>
+              {status.home !== status.root && (
+                <p className="k-hint">
+                  配置、连接文件和锁仍保留在默认目录 <code>{status.home}</code>
+                </p>
+              )}
+            </>
           )}
         </>
       )}

@@ -230,7 +230,7 @@ function Workspace(
     const timer = setTimeout(refresh, 2500)
     return () => clearTimeout(timer)
   }, [info.value, refresh, props.active])
-  const [settingsTab, selectSettingsTab] = useState('常规')
+  const [settingsTab, selectSettingsTab] = useState('基本信息')
   const [view, setView] = useState(sessionId ? 'access' : 'doc'),
     [rule, filter] = useState<Row>({ kind: 'doc' })
   const [stack, push] = useState<Row[]>(props.initial?.id ? [props.initial] : []),
@@ -300,7 +300,7 @@ function Workspace(
   }
   const reset = (v: string, r: Row = {}, c?: Row) => {
     if (view === 'source' && v !== 'source') refresh()
-    selectSettingsTab('常规')
+    selectSettingsTab('基本信息')
     setView(v)
     if (v === 'search') focusSearch((i) => i + 1)
     if (v === 'graph') {
@@ -605,6 +605,7 @@ function Workspace(
               initialTab={settingsTab}
               {...shared}
               openLibrary={change}
+              trash={props.trash}
               storageCall={remote}
               pickDirectory={pickDirectory}
               removed={() => change('')}

@@ -92,6 +92,7 @@ type Props = {
   call: Call
   sourceId: string
   docId?: string
+  costs?: () => void
   refresh?: () => void
   onOpen?: (target: { id: string; kind: 'doc' }) => void
 }
@@ -115,6 +116,37 @@ const visionScopes: Record<string, string> = {
   off: '不使用视觉模型',
   missing: '图片和扫描页',
   figures: '图片、扫描页和 PDF 插图页',
+}
+
+export function ModelCosts({ call, library }: { call: Call; library: string }) {
+  const [epoch, reload] = useState(0)
+  const { value, error } = useData(call, 'media.status', { sourceId: 'manual' }, epoch)
+  const update = () => reload((n) => n + 1)
+  if (error)
+    return (
+      <div role="alert">
+        {error}
+        <Btn tip="重新读取模型与费用" onClick={update}>
+          重试
+        </Btn>
+      </div>
+    )
+  return value ? (
+    <>
+      <p className="k-hint">
+        模型由 DSH 管理。所有知识库共享总额度，下方可单独限制「{library}」。设置额度不会授权外发。
+      </p>
+      <Limits
+        key={value.limits.version}
+        data={value.limits}
+        call={call}
+        scope={{ sourceId: 'manual' }}
+        update={update}
+      />
+    </>
+  ) : (
+    <span role="status">正在读取额度…</span>
+  )
 }
 
 function Limits({ data, call, scope, update }: { data: Row; call: Call; scope: Row; update: () => void }) {
@@ -366,7 +398,7 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
   )
 }
 
-export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
+export function Processing({ call, sourceId, docId, refresh, onOpen, costs }: Props) {
   const [data, set] = useState<Row>(),
     [error, report] = useState(''),
     [query, filter] = useState(''),
@@ -511,13 +543,15 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
               ' · ' +
               (data.config.daily === null ? '不限次数' : data.usage + '/' + data.config.daily + ' 次')}
         </summary>
-        <Limits
-          key={'budget' + data.limits.version}
-          data={data.limits}
-          scope={{ sourceId }}
-          call={call}
-          update={update}
-        />
+        <p className="k-hint">
+          今日已用 · 全部知识库 {data.limits.totalUsed}/{data.limits.total} 次 · 本库{' '}
+          {data.limits.libraryUsed}/{Math.min(data.limits.total, data.limits.library ?? data.limits.total)} 次
+          {costs && (
+            <Btn tip="查看模型与费用" onClick={costs}>
+              调整额度
+            </Btn>
+          )}
+        </p>
         <Policy
           key={sourceId + ':' + data.version}
           call={call}
@@ -727,11 +761,21 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
       </div>
       {!docId && (offset > 0 || data.matches > 20) && (
         <div className="k-proc-row">
-          <Btn tip="上一页处理记录" disabled={!offset} onClick={() => turn(offset - 20)}>
+          <Btn
+            tip="上一页处理记录"
+            disabledReason="已是第一页"
+            disabled={!offset}
+            onClick={() => turn(offset - 20)}
+          >
             <ChevronLeft />
           </Btn>
           第 {offset / 20 + 1} 页 · 共 {data.matches} 份
-          <Btn tip="下一页处理记录" disabled={offset + 20 >= data.matches} onClick={() => turn(offset + 20)}>
+          <Btn
+            tip="下一页处理记录"
+            disabledReason="没有下一页"
+            disabled={offset + 20 >= data.matches}
+            onClick={() => turn(offset + 20)}
+          >
             <ChevronRight />
           </Btn>
         </div>

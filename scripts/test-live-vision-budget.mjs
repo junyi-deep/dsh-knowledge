@@ -80,10 +80,12 @@ function image(name, color) {
   return { name, mimeType: 'image/png', buffer: canvas.toBuffer('image/png') }
 }
 async function limit(page, click, cap) {
+  await click('查看模型与费用')
   await page.getByLabel('全部知识库每日图片调用上限').fill('3')
   await page.getByLabel('本库每日图片调用上限').fill(String(cap))
   await click('保存每日图片额度')
   await page.getByText(new RegExp('全部知识库 [0-3]/3.*本库 [0-3]/' + cap)).waitFor()
+  await click('查看本库手动资料与图片')
 }
 await runSession(
   [
@@ -94,6 +96,7 @@ await runSession(
       await field('新建知识库').fill('账单核对')
       await click('创建')
       await click('知识库设置')
+      await click('查看检索与处理')
       await click('查看手动资料与图片')
       await limit(page, click, 1)
       await page.getByRole('checkbox', { name: /在本机自动识别/ }).uncheck()
@@ -116,6 +119,7 @@ await runSession(
       await click('查看已添加的资料')
       if (await button('关闭详情').isVisible()) await click('关闭详情')
       await click('知识库设置')
+      await click('查看检索与处理')
       await click('查看手动资料与图片')
       await page.getByText(/本库已达每日图片额度/).waitFor({ timeout: 45000 })
       await page.getByText(/模型请求结果不明/).waitFor()
@@ -125,6 +129,7 @@ await runSession(
       await click('知识库')
       await button('知识库设置').waitFor({ timeout: 120000 })
       await click('知识库设置')
+      await click('查看检索与处理')
       await click('查看手动资料与图片')
       await page.getByText(/模型请求结果不明/).waitFor()
       await limit(page, click, 2)
