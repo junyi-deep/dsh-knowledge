@@ -15,19 +15,27 @@ export function Btn({
   tip,
   children,
   disabled,
+  disabledReason,
   className = '',
   ...props
-}: ComponentProps<typeof Button> & { tip: string }) {
+}: ComponentProps<typeof Button> & { tip: string; disabledReason?: string }) {
   return (
     <Button
       type="button"
       variant="ghost"
       className={'btn ' + className}
       data-tip={tip}
+      data-disabled-reason={disabled ? disabledReason : undefined}
       aria-label={tip}
       {...props}
       {...(disabled
-        ? { 'aria-disabled': true, onClick: (event: React.MouseEvent) => event.preventDefault() }
+        ? {
+            'aria-disabled': true,
+            onClick: (event: React.MouseEvent) => {
+              event.preventDefault()
+              event.stopPropagation()
+            },
+          }
         : {})}
     >
       {children}

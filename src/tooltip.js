@@ -25,6 +25,8 @@ export function install(scope = '') {
   tooltip.setAttribute('role', 'tooltip')
   tooltip.setAttribute('popover', 'manual')
 
+  const portal = document.createElement('div')
+  portal.className = 'dsk-root dsk-portal'
   let visibleFor
   let pendingFor
   let timer
@@ -55,6 +57,8 @@ export function install(scope = '') {
 
   function message(trigger, label) {
     const explicit = trigger.getAttribute('data-tip')?.trim()
+    if (trigger.matches('[aria-disabled="true"], :disabled'))
+      return (explicit || label) + ' · ' + (trigger.dataset.disabledReason || '当前不可用')
     if (explicit) return explicit
     if (trigger.getAttribute('data-slot') === 'select-trigger') return '选择' + label
     if (trigger.matches('[data-slot="accordion-trigger"], [data-slot="collapsible-trigger"]'))
@@ -119,6 +123,7 @@ export function install(scope = '') {
     setDescription(visibleFor, false)
     tooltip.hidePopover()
     tooltip.remove()
+    portal.remove()
     visibleFor = undefined
   }
 
@@ -144,7 +149,9 @@ export function install(scope = '') {
     const modal = trigger.closest(
       'dialog:modal, [role="dialog"], [role="alertdialog"], [data-slot="dropdown-menu-content"], [data-slot="select-content"]',
     )
-    ;(modal || (scope && trigger.closest(scope)) || document.body).append(tooltip)
+    const owner = modal || (scope && trigger.closest('.dsk-root'))
+    if (scope && !owner) document.body.append(portal)
+    ;(owner || (scope ? portal : document.body)).append(tooltip)
     tooltip.showPopover()
     visibleFor = trigger
     refresh()
@@ -153,7 +160,15 @@ export function install(scope = '') {
         subtree: true,
         childList: true,
         characterData: true,
-        attributeFilter: ['data-tip', 'aria-label', 'aria-labelledby', 'aria-expanded'],
+        attributeFilter: [
+          'data-tip',
+          'aria-label',
+          'aria-labelledby',
+          'aria-expanded',
+          'aria-disabled',
+          'data-disabled-reason',
+          'disabled',
+        ],
       })
   }
 
@@ -195,7 +210,14 @@ export function install(scope = '') {
     }, 0)
   })
   listen(document, 'focusout', (event) => {
-    if (event.target === visibleFor || event.target === pendingFor) dismiss()
+    if (event.target === pendingFor) cancelTimer()
+    if (event.target !== visibleFor) return
+    // Menus can hand focus back to the list when the pointer enters a tip.
+    // Give pointerover time to cancel this dismissal.
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      if (!tooltip.matches(':hover')) dismiss()
+    }, 220)
   })
   listen(document, 'pointerdown', dismiss, true)
   listen(
@@ -209,10 +231,15 @@ export function install(scope = '') {
     true,
   )
   listen(
-    document,
+    window,
     'keydown',
     (event) => {
-      if (event.key === 'Escape') dismiss()
+      if (event.key !== 'Escape') return
+      if (visibleFor) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      }
+      dismiss()
     },
     true,
   )

@@ -308,6 +308,26 @@ export class SyncStore {
         }),
       ).toString('base64url')
     }
+    if (
+      view === 'source' &&
+      items.length &&
+      this.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_items'")
+    ) {
+      const counts = this.rows(
+        `SELECT sourceId,count(*) total,
+        count(*) FILTER(WHERE status='available' AND review=0) readable
+        FROM kb_items WHERE libraryId=? AND kind='doc' AND status NOT IN ('deleted','excluded','archived','expired','replaced')
+        AND sourceId IN (SELECT value FROM json_each(?)) GROUP BY sourceId`,
+        l,
+        JSON.stringify(items.map((item) => item.id)),
+      )
+      const bySource = new Map(counts.map((row) => [row.sourceId, row]))
+      for (const item of items) {
+        const count = bySource.get(item.id)
+        item.readable = count?.readable || 0
+        item.documents = count?.total || 0
+      }
+    }
     for (const item of items) {
       if (view === 'schedule') item.rule = JSON.parse(item.rule)
       order.forEach((_, i) => delete item['key' + i])

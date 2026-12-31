@@ -30,6 +30,12 @@ import { WordHelp } from './Word'
 
 const states: Record<string, [typeof CheckCircle2, string]> = {
   成功: [CheckCircle2, 'ok'],
+  自动等待: [Clock3, 'info'],
+  已添加: [CirclePlus, 'muted'],
+  可用: [CheckCircle2, 'ok'],
+  部分可用: [CircleAlert, 'warn'],
+  需要处理: [CircleAlert, 'error'],
+  正在更新: [LoaderCircle, 'info'],
   已启用: [CheckCircle2, 'ok'],
   已同步: [CheckCircle2, 'ok'],
   运行中: [LoaderCircle, 'info'],
@@ -237,7 +243,12 @@ export function SyncFiles({
         <div className="sync-legacy">
           <span>旧版运行只保留部分变更，未记录逐项跳过原因。</span>
           {row.kind === 'local' && (
-            <Btn tip="按当前规则重新核对本地目录" disabled={!!pending} onClick={() => invoke()}>
+            <Btn
+              tip="按当前规则重新核对本地目录"
+              disabled={!!pending}
+              disabledReason="正在处理文件"
+              onClick={() => invoke()}
+            >
               <RefreshCw /> {pending === 'inspect' ? '核对中…' : '核对当前目录'}
             </Btn>
           )}
@@ -302,7 +313,12 @@ export function SyncFiles({
           <p>{ocr.error || ocr.value?.message || '正在检查本机识别能力…'}</p>
           <div className="sync-line">
             {ocr.value?.available && (
-              <Btn tip="确认在本机运行 OCR" disabled={!!pending} onClick={recognize}>
+              <Btn
+                tip="确认在本机运行 OCR"
+                disabled={!!pending}
+                disabledReason="正在处理文件"
+                onClick={recognize}
+              >
                 {pending === 'ocr' ? <LoaderCircle /> : <ScanText />}
                 {pending === 'ocr' ? '正在识别…' : '确认识别'}
               </Btn>
@@ -378,6 +394,7 @@ export function SyncFiles({
                         tip={(r.code ? '查看源码 ' : '用系统应用打开 ') + path}
                         onClick={() => (r.code ? onOpen?.({ id: docId, kind: 'doc' }) : invoke(docId))}
                         disabled={!!pending}
+                        disabledReason="正在处理文件"
                       >
                         <span>{title}</span>
                       </Btn>
@@ -404,6 +421,7 @@ export function SyncFiles({
                         className="icon"
                         tip={'在本机识别 ' + path}
                         disabled={!!pending}
+                        disabledReason="正在处理文件"
                         onClick={() => {
                           report('')
                           inform('')
@@ -438,6 +456,7 @@ export function SyncFiles({
         <Btn
           className="icon"
           tip="上一页文件"
+          disabledReason="已是第一页"
           disabled={page <= 1}
           onClick={() => set({ ...filters, page: page - 1 })}
         >
@@ -446,6 +465,7 @@ export function SyncFiles({
         <Btn
           className="icon"
           tip="下一页文件"
+          disabledReason="没有下一页"
           disabled={page >= last}
           onClick={() => set({ ...filters, page: page + 1 })}
         >

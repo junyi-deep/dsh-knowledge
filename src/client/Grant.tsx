@@ -97,6 +97,7 @@ function AllMatches({
       <Save
         className=""
         disabled={disabled || !total}
+        disabledReason={disabled ? '正在处理读取范围' : total == null ? '正在读取列表' : '没有匹配项'}
         tip={'全选所有页' + (filtered ? '匹配的' : '当前的') + target}
         run={() => apply(true)}
       >
@@ -105,6 +106,7 @@ function AllMatches({
       <Save
         className=""
         disabled={disabled || !total}
+        disabledReason={disabled ? '正在处理读取范围' : total == null ? '正在读取列表' : '没有匹配项'}
         tip={'取消全选所有页' + (filtered ? '匹配的' : '当前的') + target}
         run={() => apply(false)}
       >
@@ -208,7 +210,13 @@ function PickMany({
         <Btn tip="取消选择" onClick={close}>
           取消
         </Btn>
-        <Btn tip="确认选择" disabled={busy} className="primary" onClick={() => apply(chosen)}>
+        <Btn
+          tip="确认选择"
+          disabled={busy}
+          disabledReason="正在处理读取范围"
+          className="primary"
+          onClick={() => apply(chosen)}
+        >
           确定
         </Btn>
       </footer>
@@ -243,7 +251,13 @@ export function ScopePicker({
         <>
           <div className="k-inline">
             {available.map((group) => (
-              <Btn key={group} disabled={busy} tip={'选' + labels[group]} onClick={() => show(group)}>
+              <Btn
+                key={group}
+                disabled={busy}
+                disabledReason="正在处理读取范围"
+                tip={'选' + labels[group]}
+                onClick={() => show(group)}
+              >
                 <Plus />选{labels[group]}
                 {value[group].length > 0 && <small>{value[group].length}</small>}
               </Btn>
@@ -261,6 +275,7 @@ export function ScopePicker({
                 <Btn
                   tip={'移除' + labels[group] + '「' + item.name + '」'}
                   disabled={busy}
+                  disabledReason="正在处理读取范围"
                   className="icon"
                   onClick={() => onChange({ ...value, [group]: toggle(value[group], item) })}
                 >
@@ -275,6 +290,7 @@ export function ScopePicker({
               <Btn
                 tip="移除原有的单份资料授权"
                 disabled={busy}
+                disabledReason="正在处理读取范围"
                 className="icon"
                 onClick={() => onChange({ ...value, documents: [] })}
               >
@@ -361,20 +377,18 @@ function SessionChoices({
       function append(p: Row, add: boolean) {
         const { libraryId, id, sourceId, sourceRevision, revision, kind, focus, code } = p
         if (!groups.has(libraryId)) groups.set(libraryId, [])
-        groups
-          .get(libraryId)!
-          .push({
-            item: {
-              id,
-              sourceId,
-              sourceRevision: sourceRevision ?? undefined,
-              revision: String(revision),
-              kind,
-              code: !!code,
-            },
-            add,
-            focus,
-          })
+        groups.get(libraryId)!.push({
+          item: {
+            id,
+            sourceId,
+            sourceRevision: sourceRevision ?? undefined,
+            revision: String(revision),
+            kind,
+            code: !!code,
+          },
+          add,
+          focus,
+        })
       }
       for (const p of picks) {
         const old = initial.find((r) => equals(p, r))
@@ -433,6 +447,7 @@ function SessionChoices({
             tip={(selected.focus ? '改为背景资料' : '优先参考') + '「' + r.name + '」'}
             aria-pressed={selected.focus}
             disabled={busy}
+            disabledReason="正在处理读取范围"
             onClick={() => choose(picks.map((p) => (p === selected ? { ...p, focus: !p.focus } : p)))}
           >
             {selected.focus ? '优先' : strict ? '未参考' : '背景'}
@@ -443,9 +458,21 @@ function SessionChoices({
             tip={(selected.code ? '不允许' : '允许') + '「' + r.name + '」读取源码'}
             aria-pressed={!!selected.code}
             disabled={busy}
+            disabledReason="正在处理读取范围"
             onClick={() => choose(picks.map((p) => (p === selected ? { ...p, code: !p.code } : p)))}
           >
             {selected.code ? '含源码' : '仅文档'}
+          </Btn>
+        )}
+        {selected && (
+          <Btn
+            className="icon"
+            tip={'从会话移除「' + r.name + '」'}
+            disabled={busy}
+            disabledReason="正在保存会话选择"
+            onClick={() => change([r], false)}
+          >
+            <X />
           </Btn>
         )}
       </div>
@@ -475,6 +502,7 @@ function SessionChoices({
               aria-label={names[k]}
               tip={'选择' + names[k]}
               disabled={bulk || saving}
+              disabledReason="正在处理读取范围"
               onClick={() => setTab(k)}
               onKeyDown={(e) => {
                 if (bulk || saving || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
@@ -549,6 +577,7 @@ function SessionChoices({
         <Btn
           tip="清空当前会话的全部知识库选择"
           disabled={busy || (!picks.length && !extra)}
+          disabledReason={busy ? '正在处理读取范围' : '当前会话没有选择资料'}
           onClick={() => {
             choose([])
             revoke(true)
@@ -557,10 +586,10 @@ function SessionChoices({
         >
           全部撤权
         </Btn>
-        <Btn tip="取消更改" disabled={saving} onClick={close}>
+        <Btn tip="取消更改" disabled={saving} disabledReason="正在处理读取范围" onClick={close}>
           取消
         </Btn>
-        <Save run={save} disabled={busy} tip="保存选择">
+        <Save run={save} disabled={busy} disabledReason="正在处理读取范围" tip="保存选择">
           保存
         </Save>
       </footer>

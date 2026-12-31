@@ -81,10 +81,12 @@ function image(name, color) {
   return { name, mimeType: 'image/png', buffer: canvas.toBuffer('image/png') }
 }
 async function limit(page, click, cap) {
+  await click('查看模型与费用')
   await page.getByLabel('全部知识库每日图片调用上限').fill('3')
   await page.getByLabel('本库每日图片调用上限').fill(String(cap))
   await click('保存每日图片额度')
   await page.getByText(new RegExp('全部知识库 [0-3]/3.*本库 [0-3]/' + cap)).waitFor()
+  await click('查看本库手动资料与图片')
 }
 await runSession(
   [
@@ -95,9 +97,11 @@ await runSession(
       await field('新建知识库').fill('账单核对')
       await click('创建')
       await click('知识库设置')
+      await click('查看检索与处理')
       await click('查看手动资料与图片')
       await limit(page, click, 1)
       await page.getByRole('checkbox', { name: /在本机自动识别/ }).uncheck()
+      await page.getByText(/来源设置 · 按需识别/).waitFor()
       await click('图片解析范围')
       await page.getByRole('menuitem', { name: '图片和扫描页', exact: true }).click()
       await page.getByText('正在读取模型…').waitFor({ state: 'hidden' })
@@ -117,6 +121,7 @@ await runSession(
       await click('查看已添加的资料')
       if (await button('关闭详情').isVisible()) await click('关闭详情')
       await click('知识库设置')
+      await click('查看检索与处理')
       await click('查看手动资料与图片')
       await page.getByText(/本库已达每日图片额度/).waitFor({ timeout: 45000 })
       await page.getByText(/模型请求结果不明/).waitFor()
@@ -126,6 +131,7 @@ await runSession(
       await click('知识库')
       await button('知识库设置').waitFor({ timeout: 120000 })
       await click('知识库设置')
+      await click('查看检索与处理')
       await click('查看手动资料与图片')
       await page.getByText(/模型请求结果不明/).waitFor()
       await limit(page, click, 2)
@@ -133,7 +139,8 @@ await runSession(
       assert.equal(receipts().length, 2)
       assert.equal(new Set(receipts()).size, 2)
       await limit(page, click, 3)
-      await click('重试该来源的全部处理任务')
+      await click('选择本页处理资料')
+      await click('重试已选 2 份的处理任务')
       await page.getByText('没有符合条件的资料').first().waitFor()
       assert.equal(receipts().length, 2)
       await page.getByRole('button', { name: /核对「.*」的模型请求/ }).click()

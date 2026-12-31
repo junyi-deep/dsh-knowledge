@@ -218,6 +218,7 @@ export function Intake({
           <Btn
             className={'k-drop' + (hover ? ' hover' : '')}
             disabled={busy}
+            disabledReason="正在添加资料"
             tip="选择文件或拖入此处"
             onDragOver={(e) => {
               e.preventDefault()
@@ -343,53 +344,49 @@ export function RetryImports({
   rows,
   close,
   refresh,
+  details,
 }: {
   call: Call
   rows: Row[]
   close: () => void
   refresh: () => void
+  details: (r: Row) => void
 }) {
   const [report, show] = useState<string[]>()
   const [progress, set] = useState('')
-  const sources = Array.from(new Set(rows.filter((r) => r.sourceId !== 'manual').map((r) => r.sourceId)))
-  const docs = rows.filter((r) => r.sourceId === 'manual')
+  const [selection, select] = useState<string[]>([])
+  const canRetry = (r: Row) =>
+    (r.mediaState === 'waiting' && !r.mediaToken) ||
+    (r.mediaState === 'failed' && !r.mediaMessage?.includes('模型请求结果不明')) ||
+    (!r.mediaState && r.sourceId === 'manual')
+  const docs = rows.filter(canRetry)
+  const selected = docs.filter((r) => selection.includes(r.id))
   async function retry() {
     const messages: string[] = []
-    let mediaQueued = 0
-    let completed = 0,
-      queued = 0
+    let queued = 0,
+      completed = 0
     try {
-      for (const sourceId of sources) {
-        const file = rows.find((r) => r.sourceId === sourceId)!
-        set(file.source || '检查来源…')
-        try {
-          const source = await call('source.get', { id: sourceId })
-          await call('run.start', { sourceId, expectedRevision: source.revision, retryErrors: true })
-          queued++
-        } catch (e: any) {
-          messages.push((file.source || file.title) + ' · ' + e.message)
-        }
-      }
-      for (const d of docs) {
+      for (const d of selected) {
         set(d.title)
         try {
-          if (['running', 'queued', 'paused', 'blank'].includes(d.mediaState)) continue
-          if (d.mediaState === 'failed') {
-            const r = await call('media.control', {
-              sourceId: 'manual',
-              docId: d.id,
-              revision: d.revision,
-              action: 'retry',
-            })
-            mediaQueued += r.count
+          const target = {
+            sourceId: d.sourceId,
+            docId: d.id,
+            revision: d.revision,
+            token: d.mediaToken ?? null,
+          }
+          if (d.mediaState === 'failed' || d.mediaState === 'waiting') {
+            const r =
+              d.mediaState === 'failed'
+                ? await call('media.control', { ...target, action: 'retry' })
+                : await call('media.start', { ...target, mode: 'ocr', confirmed: true })
+            if (r.count) queued++
+            else messages.push(d.title + ' · 任务已变化，请重新核对。')
             continue
           }
-          const result = await call('import.retry', { id: d.id, confirmed: true })
-          if (result.queued) {
-            mediaQueued++
-            continue
-          }
-          if (result.status === 'available') completed++
+          const result = await call('import.retry', { id: d.id, revision: d.revision, confirmed: true })
+          if (result.queued) queued++
+          else if (result.status === 'available') completed++
           else messages.push(d.title + ' · ' + result.error)
         } catch (e: any) {
           messages.push(d.title + ' · ' + e.message)
@@ -399,16 +396,7 @@ export function RetryImports({
       set('')
       refresh()
     }
-    show([
-      '来源已排队 ' +
-        queued +
-        ' 个 · 识别任务已排队 ' +
-        mediaQueued +
-        ' 份 · 已恢复手动资料 ' +
-        completed +
-        ' 份',
-      ...messages,
-    ])
+    show(['识别任务已排队 ' + queued + ' 份 · 已恢复手动资料 ' + completed + ' 份', ...messages])
   }
   return (
     <Modal
@@ -432,22 +420,61 @@ export function RetryImports({
       ) : (
         <>
           <p>
-            将重试 {docs.length} 份托管副本，并对 {sources.length} 个知识源执行「同步并重试」。
+            待识别图片使用本机文字识别。失败任务沿用原设置和授权。需要重新同步或核对费用时，请查看资料详情。
           </p>
-          {!!sources.length && (
-            <p className="k-hint">
-              待识别图片会在本机识别，已暂停任务保持暂停。同步会检查这些来源的全部文件，沿用识别和图片解析设置，可能运行拉取脚本或向已授权模型发送资料。
-            </p>
+          {docs.length > 0 && (
+            <label className="k-inline">
+              <input
+                type="checkbox"
+                aria-label="选择本页可重试资料"
+                disabled={!!progress}
+                checked={selection.length === docs.length}
+                onChange={(e) => select(e.target.checked ? docs.map((r) => r.id) : [])}
+              />
+              本页可重试 {docs.length} 份
+            </label>
           )}
           <div className="k-filequeue scroll">
-            {[...new Set(rows.map((r) => r.source || r.title))].map((r) => (
-              <p key={r}>{r}</p>
-            ))}
+            {rows.map((r) =>
+              canRetry(r) ? (
+                <label key={r.id} className="k-inline">
+                  <input
+                    type="checkbox"
+                    aria-label={'选择重试 ' + r.title}
+                    checked={selection.includes(r.id)}
+                    disabled={!!progress}
+                    onChange={(e) =>
+                      select(e.target.checked ? [...selection, r.id] : selection.filter((id) => id !== r.id))
+                    }
+                  />
+                  {r.title} · {r.source || '手动添加'}
+                </label>
+              ) : (
+                <div key={r.id} className="k-inline">
+                  {r.title}
+                  <Btn
+                    tip={'查看资料详情 ' + r.title}
+                    disabled={!!progress}
+                    disabledReason="正在重试所选资料"
+                    onClick={() => details(r)}
+                  >
+                    查看详情
+                  </Btn>
+                </div>
+              ),
+            )}
           </div>
           {progress && <span role="status">{progress}</span>}
-          <Save tip="确认重新处理以上来源和副本" run={retry}>
-            确认重试
-          </Save>
+          {!!docs.length && (
+            <Save
+              tip={'重试已选 ' + selected.length + ' 份'}
+              run={retry}
+              disabled={!selected.length}
+              disabledReason="请先选择需要重试的资料"
+            >
+              重试已选 {selected.length} 份
+            </Save>
+          )}
         </>
       )}
     </Modal>

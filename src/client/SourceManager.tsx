@@ -28,7 +28,7 @@ import {
 import { Btn, Input, Menu } from '../ui'
 import { Preferences, NewPreferences, type Choices } from './Preferences'
 import { Processing } from './Processing'
-import { Filter, useData, usePages } from './common'
+import { Filter, useData, usePages, useStableRows, readPage } from './common'
 import { CodeProgress } from './CodeGraph'
 import { initialFiles, SkipReasons, SyncFiles, SyncStatus, type FileView } from './SyncFiles'
 
@@ -42,6 +42,7 @@ type Props = {
   pickDirectory: () => Promise<string | undefined>
   notify: (message: string) => void
   onFiles: (sourceId?: string, content?: 'code') => void
+  onCosts: () => void
   onCodeSettings: () => void
   onCodeGraph: (sourceId: string) => void
   onOpen?: (target: { id: string; kind: 'doc' }) => void
@@ -79,12 +80,15 @@ const hasErrors = (r: Row) =>
   (r.status === 'failed' && !awaitingReview(r)) ||
   /提取失败|上次失败未重试/.test(r.message) ||
   !!(r.diff?.counts?.['提取失败'] || r.diff?.unchangedErrors)
+const waiting = (r: Row) => r.status === 'queued' && r.message?.startsWith('自动等待')
 const outcome = (r: Row) =>
-  awaitingReview(r)
-    ? '待确认'
-    : r.status === 'success' && hasErrors(r)
-      ? '完成，有异常'
-      : statuses[r.status] || '未执行'
+  waiting(r)
+    ? '自动等待'
+    : awaitingReview(r)
+      ? '待确认'
+      : r.status === 'success' && hasErrors(r)
+        ? '完成，有异常'
+        : statuses[r.status] || '未执行'
 const runMessage = (r: Row) =>
   awaitingReview(r) ? '本次变更尚未写入' : r.message || statuses[r.status] || '未执行'
 const datetime = (v: number, zone?: string) => {
@@ -97,6 +101,17 @@ const datetime = (v: number, zone?: string) => {
     minute: '2-digit',
     hour12: false,
   })
+}
+function sourceState(row: Row) {
+  if (row.reconnect != null) return '待连接'
+  if (!row.enabled) return '已停用'
+  if (awaitingReview(row)) return '待确认'
+  if (waiting(row)) return '自动等待'
+  if (active(row)) return row.readable ? '正在更新' : '处理中'
+  if (row.status === 'failed') return '需要处理'
+  if (row.readable) return row.readable === row.documents && !hasErrors(row) ? '可用' : '部分可用'
+  if (hasErrors(row)) return '需要处理'
+  return '已添加'
 }
 function frequency(rule: Row) {
   return rule.kind === 'cron'
@@ -260,7 +275,12 @@ function RunReview({
       {review.total == null ? (
         <div className="sync-review-action">
           <p>这是旧版的核对记录。重新同步会按新规则检查文件，有疑问时再确认。</p>
-          <Btn tip="按当前规则重新检查并同步" disabled={pending} onClick={() => apply(false)}>
+          <Btn
+            tip="按当前规则重新检查并同步"
+            disabled={pending}
+            disabledReason="正在核对来源"
+            onClick={() => apply(false)}
+          >
             重新同步
           </Btn>
         </div>
@@ -276,6 +296,7 @@ function RunReview({
               <Btn
                 tip="确认是同一原件，沿用已有资料标识并同步"
                 disabled={pending}
+                disabledReason="正在核对来源"
                 onClick={() => apply(true)}
               >
                 沿用原件
@@ -284,6 +305,7 @@ function RunReview({
             <Btn
               tip={review.canLink ? '按新资料同步，不沿用原标签和历史' : '确认以上变化并重新同步'}
               disabled={pending}
+              disabledReason="正在核对来源"
               onClick={() => apply(false)}
             >
               {review.canLink ? '作为新资料' : '确认并同步'}
@@ -911,6 +933,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                   <Btn
                     tip="真实执行脚本并校验输出，不写入知识库"
                     disabled={!authorized}
+                    disabledReason="请先允许执行脚本"
                     onClick={() => run('test')}
                   >
                     <Play />
@@ -936,6 +959,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
           <Btn
             className="primary"
             disabled={busy}
+            disabledReason="正在核对来源"
             tip={script ? '仅检查脚本配置，不执行脚本' : '检查来源范围与可读资料'}
             onClick={() => run('preview')}
           >
@@ -944,7 +968,12 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
           </Btn>
         ) : (
           <>
-            <Btn tip="保存来源，暂不执行同步" disabled={blocked} onClick={() => run('save')}>
+            <Btn
+              tip="保存来源，暂不执行同步"
+              disabled={blocked}
+              disabledReason="请先检查来源并核对授权"
+              onClick={() => run('save')}
+            >
               仅保存
             </Btn>
             {(row.reconnect ?? row.enabled) !== 0 && (
@@ -952,6 +981,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                 className="primary"
                 tip="保存来源并立即同步"
                 disabled={blocked}
+                disabledReason="请先检查来源并核对授权"
                 onClick={() => run('start')}
               >
                 <RefreshCw />
@@ -1119,12 +1149,6 @@ function PlanForm({ row, call, close, done }: EditorProps) {
             >
               停机后补跑一次
             </CheckBox>
-            <Select
-              label="网络错误自动重试次数"
-              value={String(rule.retries)}
-              options={{ 0: '不自动重试', 1: '重试 1 次', 2: '重试 2 次', 3: '重试 3 次' }}
-              change={(v) => edit('retries', Number(v))}
-            />
           </div>
           <div className="sync-preview">
             <b>未来三次 · {rule.timeZone}</b>
@@ -1147,6 +1171,17 @@ function PlanForm({ row, call, close, done }: EditorProps) {
             busy ||
             (!row.id && !source) ||
             (permission && !allowScript)
+          }
+          disabledReason={
+            busy
+              ? '正在保存任务'
+              : !name.trim()
+                ? '请填写任务名称'
+                : !sourceId || (!row.id && !source)
+                  ? '请选择知识源'
+                  : permission && !allowScript
+                    ? '请先授权计划执行脚本'
+                    : '请核对执行时间'
           }
           onClick={save}
         >
@@ -1232,6 +1267,7 @@ function Manager({
   notify,
   onFiles,
   onOpen,
+  onCosts,
   onCodeSettings,
   onCodeGraph,
 }: Props) {
@@ -1249,9 +1285,29 @@ function Manager({
   const [pages, turn] = useState<string[]>([])
   const [version, refresh] = useState(0)
   const [result, show] = useState<Row>({ items: [] })
+  const stable = useStableRows(JSON.stringify([tab, filters, limit, pages.length]), result.items)
   const removed = useData(call, 'source.removed', {}, result.revision)
+  const [now, time] = useState(() => Date.now())
+  useEffect(() => {
+    const expires = removed.value?.items?.filter((r: Row) => r.removed + 300000 > now).at(-1)?.removed
+    if (!expires) return
+    const timer = setTimeout(() => time(Date.now()), Math.max(0, expires + 300001 - Date.now()))
+    return () => clearTimeout(timer)
+  }, [removed.value, now])
   const [busy, wait] = useState(false)
   const [error, report] = useState('')
+  const [issue, problem] = useState<{ message: string; retry: () => void }>()
+  const feedback = issue && (
+    <div className="sync-banner" role="alert">
+      <span>{issue.message}</span>
+      <Btn tip="重新执行失败的操作" onClick={issue.retry}>
+        重试
+      </Btn>
+      <Btn tip="关闭操作提醒" className="icon" onClick={() => problem(undefined)}>
+        <X />
+      </Btn>
+    </div>
+  )
   const [pending, updates] = useState(0)
   const [detail, inspect] = useState<Target>()
   const [processing, setProcessing] = useState<string>()
@@ -1306,7 +1362,7 @@ function Manager({
     const ctrl = new AbortController()
     wait(true)
     report('')
-    call(tab + '.list', { ...filters, limit, cursor: pages.at(-1) }, ctrl.signal)
+    readPage(call, tab + '.list', { ...filters, limit }, pages.at(-1), pages.length, turn, ctrl.signal)
       .then((page) => {
         if (ctrl.signal.aborted) return
         show(page)
@@ -1344,8 +1400,7 @@ function Manager({
         try {
           const next = await call('source.revision', {}, ctrl.signal)
           if (ctrl.signal.aborted || next.revision === result.revision) return
-          if (!detail && (pages.length || global || selected.length || scroller.current?.scrollTop))
-            updates(next.revision - result.revision)
+          if (!detail && (global || selected.length)) updates(next.revision - result.revision)
           else load()
         } catch (e) {
           if (!ctrl.signal.aborted) report(failure(e))
@@ -1430,8 +1485,13 @@ function Manager({
         })
     } catch (e) {
       if (seq === request.current) {
-        inspect(undefined)
-        report(failure(e))
+        problem({
+          message: failure(e),
+          retry: () => {
+            problem(undefined)
+            void open(view, row, editing, updating)
+          },
+        })
       }
     }
   }
@@ -1445,23 +1505,23 @@ function Manager({
   function add(view: Tab, values: Row = {}) {
     edit({ view, row: values })
   }
-  async function action(op: string, x: Row, note: string) {
+  async function action(op: string, x: Row, note: string, requestId = uid()) {
     const key = op + JSON.stringify(x)
     if (buttons.current.has(key)) return
     buttons.current.add(key)
     try {
-      const data = await call(op, { ...x, requestId: uid() })
+      const data = await call(op, { ...x, requestId })
       if (mounted.current) {
-        notify(data?.merged ? '已合并到排队中的同步' : note)
-        if (x.action === 'delete') inspect(undefined)
-        reset()
-        turn([])
+        problem(undefined)
+        if (x.action === 'delete') {
+          inspect(undefined)
+          reset()
+        }
         load()
       }
       return data
     } catch (e) {
-      report(failure(e))
-      notify(failure(e))
+      problem({ message: failure(e), retry: () => void action(op, x, note, requestId) })
     } finally {
       buttons.current.delete(key)
     }
@@ -1490,43 +1550,26 @@ function Manager({
   }
   function toggle(view: Tab, r: Row) {
     const change = view === 'schedule' ? (r.enabled ? 'pause' : 'resume') : r.enabled ? 'disable' : 'enable'
-    const apply = async () => {
-      await action(
-        view + '.change',
-        { id: r.id, expectedRevision: r.revision, action: change },
-        r.enabled ? '已暂停' : '已启用',
-      )
-    }
-    if (change === 'disable')
-      confirm({
-        title: '停用知识源',
-        body: '停止该来源正在运行的同步，暂停触发其所有计划。已保存的内容保留。',
-        ok: '停用',
-        run: apply,
-      })
-    else void apply()
+    void action(
+      view + '.change',
+      { id: r.id, expectedRevision: r.revision, action: change },
+      r.enabled ? '已暂停' : '已启用',
+    )
   }
   function remove(view: Tab, r: Row) {
+    const run = async () => {
+      await action(
+        view + '.change',
+        { id: r.id, expectedRevision: r.revision, action: 'delete', confirmed: true },
+        '已移除',
+      )
+    }
+    if (view === 'source') return void run()
     confirm({
-      title: view === 'source' ? '移除知识源' : '删除定时任务',
-      body:
-        view === 'source'
-          ? '将停止「' +
-            r.config.name +
-            '」的 ' +
-            r.plans +
-            ' 条计划，' +
-            r.documents +
-            ' 份资料退出检索。托管资料进入回收站，原始文件保留。5 分钟内可撤销。'
-          : '删除「' + r.name + '」后不再触发。进行中的运行和历史仍然保留。',
-      ok: view === 'source' ? '确认移除' : '确认删除',
-      run: async () => {
-        await action(
-          view + '.change',
-          { id: r.id, expectedRevision: r.revision, action: 'delete', confirmed: true },
-          '已移除',
-        )
-      },
+      title: '删除定时任务',
+      body: '删除「' + r.name + '」后不再触发。进行中的运行和历史仍然保留。',
+      ok: '确认删除',
+      run,
     })
   }
   async function retry(row: Row, link?: boolean) {
@@ -1619,11 +1662,11 @@ function Manager({
     inspect(undefined)
     if (form?.view === 'schedule') navigate('schedule')
     else navigate('source')
+    problem(undefined)
     if (existing) {
       notify('已定位已有来源，保留原设置')
       void open('source', { id })
-    } else if (runNow) notify('已添加，正在后台同步')
-    else notify('已保存')
+    }
     load()
   }
 
@@ -1671,6 +1714,7 @@ function Manager({
                 className="primary"
                 tip="立即执行一次同步，不修改计划时间"
                 disabled={item === 'source' && !context.enabled}
+                disabledReason="请先启用知识源"
                 onClick={() => start(item, context)}
               >
                 <Play /> 立即执行
@@ -1695,7 +1739,7 @@ function Manager({
               </Btn>
               <Btn
                 className="icon"
-                tip={item === 'source' ? '移除来源并停止跟踪' : '删除定时任务'}
+                tip={item === 'source' ? '移除知识源' : '删除定时任务'}
                 onClick={() => remove(item, context)}
               >
                 <Trash2 />
@@ -1706,7 +1750,7 @@ function Manager({
       }
     >
       <div className="sync-body scroll">
-        {error && <p role="alert">{error}</p>}
+        {feedback || (error && <p role="alert">{error}</p>)}
         {item === 'source' && (
           <>
             <Facts
@@ -1728,6 +1772,10 @@ function Manager({
                 已排除重叠范围: context.config.omitPaths?.join('、'),
               }}
             />
+            <p>
+              移除会停止跟踪并让资料退出检索，原件保留。5 分钟内可撤销。
+              {context.config.kind === 'wiki' && '托管资料进入回收站，保留 30 天。'}
+            </p>
             <SourceName
               key={context.id}
               call={call}
@@ -1780,12 +1828,12 @@ function Manager({
               <Btn
                 tip="为此知识源新建计划"
                 disabled={!context.enabled}
+                disabledReason="请先启用知识源"
                 onClick={() => add('schedule', { sourceId: context.id, sourceName: context.config.name })}
               >
                 <Plus /> 新建任务
               </Btn>
             </div>
-            <p className="k-hint">在会话输入框旁打开知识库，切换到「知识源」，勾选此来源并确认后即可提问。</p>
             <div className="sync-line">
               {Object.entries({
                 blank: '未检测到文字',
@@ -1824,6 +1872,7 @@ function Manager({
                 <Btn
                   tip="重新提取上次失败的文件"
                   disabled={!context.enabled}
+                  disabledReason="请先启用知识源"
                   onClick={() =>
                     action(
                       'run.start',
@@ -1940,6 +1989,7 @@ function Manager({
           className="icon"
           tip={'立即同步 ' + r.name}
           disabled={schedule ? !r.sourceEnabled : !r.enabled}
+          disabledReason="知识源已停用，请先启用"
           onClick={() => start(tab, r)}
         >
           <Play />
@@ -1980,7 +2030,7 @@ function Manager({
     )
   }
   const update = () => {
-    if (error || pending) first()
+    if (pending) reset()
     load()
   }
   const noResults = !!(filters.query || filters.kind || filters.status || filters.outcome || filters.focus)
@@ -2011,17 +2061,19 @@ function Manager({
         </div>
         {!run &&
           !schedule &&
-          removed.value?.items?.map((r: Row) => (
-            <div className="sync-line" key={r.id}>
-              已停止跟踪「{r.name}」
-              <Btn
-                tip={'撤销移除「' + r.name + '」'}
-                onClick={() => action('source.change', { id: r.id, action: 'undo' }, '已恢复知识源')}
-              >
-                撤销移除
-              </Btn>
-            </div>
-          ))}
+          removed.value?.items
+            ?.filter((r: Row) => r.removed + 300000 > now)
+            .map((r: Row) => (
+              <div className="sync-line" key={r.id}>
+                已停止跟踪「{r.name}」，5 分钟内可撤销
+                <Btn
+                  tip={'撤销移除「' + r.name + '」'}
+                  onClick={() => action('source.change', { id: r.id, action: 'undo' }, '已恢复知识源')}
+                >
+                  撤销移除
+                </Btn>
+              </div>
+            ))}
         {filters.focus && (
           <div className="sync-back">
             <Btn tip="返回上一列表" onClick={restore}>
@@ -2107,21 +2159,22 @@ function Manager({
             <RefreshCw />
           </Btn>
         </div>
-        {error ? (
-          <div className="sync-banner" role="alert">
-            <span>{error}</span>
-            <Btn tip="重新加载列表" onClick={update}>
-              重试
-            </Btn>
-          </div>
-        ) : (
-          pending > 0 && (
-            <Btn className="sync-banner" tip="刷新查看最新变更" onClick={update}>
-              有 {pending} 条更新，刷新查看
-            </Btn>
-          )
-        )}
-        <div className="sync-scroll scroll" ref={scroller}>
+        {feedback ||
+          (error ? (
+            <div className="sync-banner" role="alert">
+              <span>{error}</span>
+              <Btn tip="重新加载列表" onClick={update}>
+                重新加载
+              </Btn>
+            </div>
+          ) : (
+            pending > 0 && (
+              <Btn className="sync-banner" tip="刷新查看最新变更" onClick={update}>
+                有 {pending} 条更新，刷新查看
+              </Btn>
+            )
+          ))}
+        <div className="sync-scroll scroll" ref={scroller} {...stable.events}>
           <table className={'sync-table sync-' + tab} aria-label={tabs[tab]} aria-busy={busy}>
             <thead>
               <tr>
@@ -2151,21 +2204,22 @@ function Manager({
               </tr>
             </thead>
             <tbody>
-              {result.items.map((r: Row) => {
+              {stable.rows.map((r: Row) => {
                 const [kind, Icon] = types[r.kind as Kind]
-                const state = run
-                  ? outcome(r)
-                  : r.reconnect != null
-                    ? '待连接'
-                    : !r.enabled
-                      ? schedule
+                const state =
+                  tab === 'source'
+                    ? sourceState(r)
+                    : run
+                      ? outcome(r)
+                      : !r.enabled
                         ? '已暂停'
-                        : '已停用'
-                      : schedule && !r.sourceEnabled
-                        ? '来源停用'
-                        : active(r) || hasErrors(r) || awaitingReview(r)
-                          ? outcome(r)
-                          : '已启用'
+                        : !r.sourceEnabled
+                          ? '来源停用'
+                          : active(r) || hasErrors(r) || awaitingReview(r)
+                            ? outcome(r)
+                            : '已启用'
+                const retryable =
+                  tab === 'source' && r.enabled && !r.reconnect && (waiting(r) || hasErrors(r))
                 const message = runMessage(r)
                 const when = datetime(schedule ? r.nextAt : run ? r.created : r.ended)
                 return (
@@ -2206,7 +2260,24 @@ function Manager({
                     </td>
                     {tab === 'source' && <td className="sync-num">{r.plans}</td>}
                     <td className="sync-state">
-                      {!run && state === '待确认' && r.runId ? (
+                      {retryable ? (
+                        <Btn
+                          className="sync-review-link"
+                          tip={'重试同步 ' + r.name}
+                          onClick={() => {
+                            if (r.status === 'success')
+                              void action(
+                                'run.start',
+                                { sourceId: r.id, expectedRevision: r.revision, retryErrors: true },
+                                '同步并重试',
+                              )
+                            else void start('source', r)
+                          }}
+                        >
+                          <RotateCcw />
+                          {state}
+                        </Btn>
+                      ) : !run && state === '待确认' && r.runId ? (
                         <Btn
                           className="sync-review-link"
                           tip={'查看待确认差异 ' + r.name}
@@ -2266,6 +2337,7 @@ function Manager({
           <Btn
             className="icon"
             tip="返回上一页"
+            disabledReason="已是第一页"
             disabled={!pages.length || busy}
             onClick={() => {
               turn(pages.slice(0, -1))
@@ -2278,6 +2350,7 @@ function Manager({
           <Btn
             className="icon"
             tip="查看下一页"
+            disabledReason="没有下一页"
             disabled={!result.nextCursor || busy}
             onClick={() => {
               turn([...pages, result.nextCursor])
@@ -2301,7 +2374,7 @@ function Manager({
           }}
         >
           <div className="sync-body scroll">
-            <Processing call={call} sourceId={processing} onOpen={onOpen} />
+            <Processing call={call} sourceId={processing} onOpen={onOpen} costs={onCosts} />
           </div>
         </Subpage>
       )}

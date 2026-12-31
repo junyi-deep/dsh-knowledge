@@ -89,6 +89,7 @@ export function SessionUpload({
         <Btn
           tip="添加文件并仅关联当前会话"
           disabled={disabled || !!control || ambiguous}
+          disabledReason={control ? '正在添加文件' : ambiguous ? '请先选择保存位置' : '请先保存会话选择'}
           onClick={() => picker.current?.click()}
         >
           <FilePlus2 />

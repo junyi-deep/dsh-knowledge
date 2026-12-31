@@ -14,7 +14,7 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { Btn, Input, Menu } from '../ui'
-import { type Row, type Call, useData, Filter, Save } from './common'
+import { type Row, type Call, useData, useStableRows, Filter, Save } from './common'
 
 const labels: Row = {
   complete: '已收录',
@@ -92,6 +92,7 @@ type Props = {
   call: Call
   sourceId: string
   docId?: string
+  costs?: () => void
   refresh?: () => void
   onOpen?: (target: { id: string; kind: 'doc' }) => void
 }
@@ -115,6 +116,37 @@ const visionScopes: Record<string, string> = {
   off: '不使用视觉模型',
   missing: '图片和扫描页',
   figures: '图片、扫描页和 PDF 插图页',
+}
+
+export function ModelCosts({ call, library }: { call: Call; library: string }) {
+  const [epoch, reload] = useState(0)
+  const { value, error } = useData(call, 'media.status', { sourceId: 'manual' }, epoch)
+  const update = () => reload((n) => n + 1)
+  if (error)
+    return (
+      <div role="alert">
+        {error}
+        <Btn tip="重新读取模型与费用" onClick={update}>
+          重试
+        </Btn>
+      </div>
+    )
+  return value ? (
+    <>
+      <p className="k-hint">
+        模型由 DSH 管理。所有知识库共享总额度，下方可单独限制「{library}」。设置额度不会授权外发。
+      </p>
+      <Limits
+        key={value.limits.version}
+        data={value.limits}
+        call={call}
+        scope={{ sourceId: 'manual' }}
+        update={update}
+      />
+    </>
+  ) : (
+    <span role="status">正在读取额度…</span>
+  )
 }
 
 function Limits({ data, call, scope, update }: { data: Row; call: Call; scope: Row; update: () => void }) {
@@ -180,8 +212,11 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
   const [draft, change] = useState(data.config),
     [nonce, load] = useState(data.config.vision === 'off' ? 0 : 1)
   const [allow, confirm] = useState(false)
+  const [saving, wait] = useState(false)
+  const [error, report] = useState('')
   const models = useData(call, nonce ? 'media.models' : '', {}, nonce)
   const amend = (x: Row) => {
+    report('')
     change({ ...draft, ...x })
     confirm(false)
   }
@@ -209,13 +244,37 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
       draft.model !== data.config.model ||
       (draft.autoVision && !data.config.autoVision))
   const dirty = JSON.stringify(draft) !== JSON.stringify(data.config)
+  const save = async (config: Row, allowImages = false) => {
+    report('')
+    await call('media.save', { ...scope, version: data.version, config, allowOCR: config.ocr, allowImages })
+    update()
+  }
+  // Standalone local edits and reductions in scope are immediately safe.
+  // Disabling OCR with auto-vision on can send more pages to the model.
+  async function apply(patch: Row) {
+    amend(patch)
+    if (dirty || (data.config.autoVision && patch.ocr === false)) return
+    wait(true)
+    try {
+      await save({ ...data.config, ...patch })
+    } catch (e: any) {
+      report(e.message || '设置未保存，请重试')
+    } finally {
+      wait(false)
+    }
+  }
   return (
-    <div className="k-proc-form">
+    <div className="k-proc-form" inert={saving}>
       <strong>新资料和后续更新</strong>
-      <Toggle checked={draft.ocr} set={(ocr) => amend({ ocr })}>
+      <Toggle checked={draft.ocr} set={(ocr) => void apply({ ocr })}>
         在本机自动识别图片、无文字页和文字稀少的扫描页
       </Toggle>
       <span className="k-hint">{local.value?.message || local.error}</span>
+      {saving && <span role="status">正在保存…</span>}
+      {error && <span role="alert">{error}</span>}
+      {dirty && data.config.ocr && !draft.ocr && draft.autoVision && (
+        <span className="k-danger">关闭本机识别后，更多页面可能发送给视觉模型并产生费用。</span>
+      )}
       <div className="k-proc-row">
         <span>图片理解</span>
         <Menu
@@ -226,7 +285,8 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
             selected: draft.vision === vision,
             action: () => {
               if (vision === draft.vision) return
-              amend(vision === 'off' ? { vision, autoVision: false } : { vision })
+              if (vision === 'off') void apply({ vision, autoVision: false })
+              else amend({ vision })
               if (vision !== 'off' && !nonce) load(1)
             },
           }))}
@@ -283,7 +343,10 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
                   : '正在读取模型…')}
             </p>
           )}
-          <Toggle checked={draft.autoVision} set={(autoVision) => amend({ autoVision })}>
+          <Toggle
+            checked={draft.autoVision}
+            set={(autoVision) => (autoVision ? amend({ autoVision }) : void apply({ autoVision }))}
+          >
             自动解析新增和更新的资料（关闭时需手动发起）
           </Toggle>
           <Toggle
@@ -326,7 +389,7 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
           )}
         </>
       )}
-      {dirty && (
+      {dirty && !saving && (
         <div className="k-proc-row">
           {data.active + data.paused + data.failed > 0 &&
             (onlyLimit ? (
@@ -345,14 +408,7 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
                 (!Number.isInteger(draft.daily) || draft.daily < 1 || draft.daily > 10000)
               )
                 throw Error('请输入 1 至 10000 的整数，或勾选不限制每日图片调用次数')
-              await call('media.save', {
-                ...scope,
-                version: data.version,
-                config: draft,
-                allowOCR: draft.ocr,
-                allowImages: allow,
-              })
-              update()
+              await save(draft, allow)
             }}
           >
             保存设置
@@ -366,7 +422,7 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
   )
 }
 
-export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
+export function Processing({ call, sourceId, docId, refresh, onOpen, costs }: Props) {
   const [data, set] = useState<Row>(),
     [error, report] = useState(''),
     [query, filter] = useState(''),
@@ -376,6 +432,16 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
     [issue, toggle] = useState(false)
   const [page, pickPage] = useState(1),
     [notice, inform] = useState('')
+  const [chosen, choose] = useState<Row[]>([])
+  const [all, expand] = useState<Row>()
+  const count = all?.count ?? chosen.length
+  const selection = all || { items: chosen.map(({ id, revision, token }) => ({ id, revision, token })) }
+  const scopeLabel = '已选 ' + count + ' 份'
+  function clear() {
+    choose([])
+    expand(undefined)
+    ask(undefined)
+  }
   const changed = useRef(false)
   const scope = { sourceId, ...(docId ? { docId } : {}) }
   const update = () => rerun((v) => v + 1)
@@ -386,7 +452,7 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
       try {
         const value = await call('media.status', { ...scope, query, offset, issue }, c.signal)
         if (c.signal.aborted) return
-        set(value)
+        set({ ...value, query, issue, offset })
         report('')
         if (value.active) changed.current = true
         if ((changed.current || data?.active) && !value.active) {
@@ -405,12 +471,29 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
       clearTimeout(timer)
     }
   }, [call, sourceId, docId, epoch, offset, query, issue])
-  if (!data) return <div className="k-hint">{error || '正在读取处理状态…'}</div>
+  const rows = useStableRows(JSON.stringify([sourceId, docId, query, issue, offset]), data?.items || [])
+  if (!data)
+    return error ? (
+      <div role="alert">
+        {error}
+        <Btn tip="重新读取处理状态" onClick={update}>
+          重试
+        </Btn>
+      </div>
+    ) : (
+      <div className="k-hint">正在读取处理状态…</div>
+    )
+  const loading = data.query !== query || data.issue !== issue || data.offset !== offset
   const single = docId ? data.items[0] : undefined
   if (docId && !single) return <span className="k-hint">未找到可核对的原件，请重新同步。</span>
-  const target = (r?: Row) => (r ? { sourceId, docId: r.id, revision: r.revision } : { sourceId })
+  const target = (r?: Row) =>
+    r
+      ? { sourceId, docId: r.id, revision: r.revision, token: r.token }
+      : { sourceId, selection, version: data.version }
   const act = async (op: string, input: Row) => {
+    inform('')
     const out = await call(op, input)
+    if (input.selection) clear()
     if (out.count !== undefined)
       inform(out.count ? '已更新 ' + out.count + ' 份资料的处理任务' : '没有符合条件的资料')
     changed.current = true
@@ -429,11 +512,12 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
     return (
       <Save
         className=""
-        tip={verb + (r ? r.title + ' 的任务' : '该来源的全部处理任务')}
+        tip={verb + (r ? r.title + ' 的任务' : scopeLabel + '的处理任务')}
         run={() => act('media.control', { ...target(r), action: type })}
       >
         <Icon />
         {verb}
+        {!r && '所选'}
       </Save>
     )
   }
@@ -441,14 +525,36 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
     const Icon =
       mode === 'repair' ? FileCheck2 : mode === 'ocr' ? ScanText : mode === 'vision' ? ScanEye : RotateCcw
     const title = modes[mode] + (p ? '当前页' : '')
+    const tip = title + ' · ' + (r ? r.title : scopeLabel)
+    if (mode === 'vision')
+      return (
+        <Btn
+          tip={tip}
+          onClick={() =>
+            ask({
+              mode,
+              r,
+              p,
+              version: data.version,
+              target: target(r),
+              scopeLabel: r?.title || scopeLabel,
+              config: data.config,
+            })
+          }
+        >
+          <Icon />
+          {title}
+        </Btn>
+      )
     return (
-      <Btn
-        tip={title + ' · ' + (r ? r.title : '当前来源')}
-        onClick={() => ask({ mode, r, p, version: data.version })}
+      <Save
+        className=""
+        tip={tip}
+        run={() => act('media.start', { ...target(r), mode, page: p, confirmed: true })}
       >
         <Icon />
         {title}
-      </Btn>
+      </Save>
     )
   }
   const graph = data.graph
@@ -511,13 +617,15 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
               ' · ' +
               (data.config.daily === null ? '不限次数' : data.usage + '/' + data.config.daily + ' 次')}
         </summary>
-        <Limits
-          key={'budget' + data.limits.version}
-          data={data.limits}
-          scope={{ sourceId }}
-          call={call}
-          update={update}
-        />
+        <p className="k-hint">
+          今日已用 · 全部知识库 {data.limits.totalUsed}/{data.limits.total} 次 · 本库{' '}
+          {data.limits.libraryUsed}/{Math.min(data.limits.total, data.limits.library ?? data.limits.total)} 次
+          {costs && (
+            <Btn tip="查看模型与费用" onClick={costs}>
+              调整额度
+            </Btn>
+          )}
+        </p>
         <Policy
           key={sourceId + ':' + data.version}
           call={call}
@@ -526,22 +634,6 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
           update={update}
         />
       </details>
-      <div className="k-proc-row">
-        <strong>{docId ? '当前资料' : '已有资料'}</strong>
-        {data.ready > 0 && start('repair', single)}
-        {start('audit', single)}
-        {start('ocr', single)}
-        {!docId && data.pendingImages > 0 && (
-          <Btn
-            tip="只在本机识别尚无任务的图片，跳过 PDF"
-            onClick={() => ask({ mode: 'ocr', imagesOnly: true, version: data.version })}
-          >
-            <ScanText />
-            仅识别图片 ({data.pendingImages})
-          </Btn>
-        )}
-        {data.config.vision !== 'off' && start('vision', single)}
-      </div>
       {single?.pages > 1 && (
         <div className="k-proc-row">
           <label>
@@ -568,6 +660,87 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
           {page > 0 && data.config.vision !== 'off' && start('vision', single, page)}
         </div>
       )}
+      {!docId && (
+        <>
+          <div className="k-proc-line">
+            {data.active > 0 && (
+              <span>
+                累计进度 {data.done}/{data.total} 页次
+              </span>
+            )}
+            <span className="k-hint">
+              已识别 {data.ocr} 页 · 模型已解析 {data.vision} 页
+            </span>
+          </div>
+          <div className="k-proc-line">
+            <Filter
+              hint="搜索图片与 PDF"
+              query={query}
+              set={(v) => {
+                filter(v)
+                clear()
+                turn(0)
+              }}
+            />
+            <Toggle
+              checked={issue}
+              set={(v) => {
+                toggle(v)
+                clear()
+                turn(0)
+              }}
+            >
+              只看需要检查的资料
+            </Toggle>
+          </div>
+        </>
+      )}
+      {!docId && (
+        <div className="k-proc-row">
+          <span className="k-hint">{loading ? '正在筛选…' : '共 ' + data.matches + ' 份'}</span>
+          {!loading && data.items.length > 0 && !all && (
+            <Btn
+              tip="选择本页处理资料"
+              onClick={() => {
+                const merged = new Map(chosen.map((item) => [item.id, item]))
+                for (const item of data.items) merged.set(item.id, item)
+                choose([...merged.values()])
+                ask(undefined)
+              }}
+            >
+              选择本页
+            </Btn>
+          )}
+          {!loading && data.fingerprint && !all && (
+            <Btn
+              tip={'选择所有页匹配的 ' + data.matches + ' 份资料'}
+              onClick={() => {
+                clear()
+                expand({ all: data.fingerprint, count: data.matches, query, issue })
+              }}
+            >
+              全选匹配的 {data.matches} 份
+            </Btn>
+          )}
+          {count > 0 && (
+            <Btn tip="取消全部处理选择" onClick={clear}>
+              清空选择
+            </Btn>
+          )}
+        </div>
+      )}
+      {(single || count > 0) && (
+        <div className="k-proc-row">
+          <strong>{docId ? '当前资料' : scopeLabel}</strong>
+          {data.ready > 0 && start('repair', single)}
+          {start('audit', single)}
+          {start('ocr', single)}
+          {data.config.vision !== 'off' && start('vision', single)}
+          {!docId && (data.active > 0 || data.autoWaiting > 0) && manage('pause')}
+          {!docId && data.paused > 0 && manage('resume')}
+          {!docId && data.retryable > 0 && manage('retry')}
+        </div>
+      )}
       {confirm?.review && (
         <div className="k-proc-form">
           <span>{confirm.review.title} · 上次模型请求结果不明，再次发送可能重复收费。请核对账单。</span>
@@ -592,38 +765,22 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
       {confirm && !confirm.review && (
         <div className="k-proc-form">
           <strong>
-            {modes[confirm.mode]} ·{' '}
-            {confirm.imagesOnly
-              ? '仅本来源尚无任务的图片'
-              : confirm.r?.title || '当前来源全部适用的资料（不受列表搜索条件影响）'}{' '}
-            {confirm.p ? '第 ' + confirm.p + ' 页' : ''}
+            {modes[confirm.mode]} · {confirm.scopeLabel} {confirm.p ? '第 ' + confirm.p + ' 页' : ''}
           </strong>
           <span>
-            {confirm.mode === 'vision'
-              ? (confirm.p && data.config.vision === 'figures'
-                  ? '即使未检测到插图，也会将指定的第 ' + confirm.p + ' 页完整预览发送给 '
-                  : '将按「' + visionScopes[data.config.vision] + '」范围把图片或整页预览发送给 ') +
-                data.config.provider +
-                ' / ' +
-                data.config.model +
-                '，可能产生费用。'
-              : confirm.mode === 'audit'
-                ? '仅在本机重新检查文字层，不会重写已有正文。'
-                : confirm.mode === 'ocr'
-                  ? confirm.imagesOnly
-                    ? '跳过 PDF 和已有任务，不向模型发送图片。'
-                    : '仅在本机分批识别图片和缺字页。'
-                  : '只恢复能直接提取出文字的失败项。'}
-            {confirm.mode !== 'audit' && '处理成功后建立新版本，沿用既有访问权限及索引、整理策略。'}
+            {confirm.p && confirm.config.vision === 'figures'
+              ? '即使未检测到插图，也会发送指定页的完整预览。'
+              : ''}
+            按「{visionScopes[confirm.config.vision]}」范围发送图片或整页预览至 {confirm.config.provider} /{' '}
+            {confirm.config.model}，可能产生费用。处理结果沿用已有读取与索引权限。
           </span>
           <div className="k-proc-row">
             <Save
               tip={'确认' + modes[confirm.mode]}
               run={async () => {
                 await act('media.start', {
-                  ...target(confirm.r),
+                  ...confirm.target,
                   mode: confirm.mode,
-                  imagesOnly: confirm.imagesOnly,
                   page: confirm.p,
                   confirmed: true,
                   allowImages: confirm.mode === 'vision',
@@ -642,46 +799,22 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
       )}
       {notice && <span role="status">{notice}</span>}
       {error && <span role="alert">{error}</span>}
-      {!docId && (
-        <>
-          <div className="k-proc-line">
-            {data.active > 0 && (
-              <span>
-                累计进度 {data.done}/{data.total} 页次
-              </span>
-            )}
-            {data.active > 0 && manage('pause')}
-            {data.paused > 0 && manage('resume')}
-            {data.retryable > 0 && manage('retry')}
-            <span className="k-hint">
-              已识别 {data.ocr} 页 · 模型已解析 {data.vision} 页
-            </span>
-          </div>
-          <div className="k-proc-line">
-            <Filter
-              hint="搜索图片与 PDF"
-              query={query}
-              set={(v) => {
-                filter(v)
-                turn(0)
-              }}
-            />
-            <Toggle
-              checked={issue}
-              set={(v) => {
-                toggle(v)
-                turn(0)
-              }}
-            >
-              只看需要检查的资料
-            </Toggle>
-          </div>
-        </>
-      )}
-      <div className="k-proc-list scroll">
-        {data.items.map((r: Row) => (
+      <div className="k-proc-list scroll" {...rows.events}>
+        {rows.rows.map((r: Row) => (
           <div key={r.id} className="k-proc-entry">
             <div>
+              {!docId && (
+                <input
+                  type="checkbox"
+                  aria-label={'选择处理 ' + r.title}
+                  disabled={loading || !!all}
+                  checked={!!all || chosen.some((x) => x.id === r.id)}
+                  onChange={(e) => {
+                    ask(undefined)
+                    choose(e.target.checked ? [...chosen, r] : chosen.filter((x) => x.id !== r.id))
+                  }}
+                />
+              )}
               {onOpen ? (
                 <Btn tip={'核对「' + r.title + '」的原文'} onClick={() => onOpen({ id: r.id, kind: 'doc' })}>
                   <span className="k-truncate">{r.title}</span>
@@ -727,11 +860,21 @@ export function Processing({ call, sourceId, docId, refresh, onOpen }: Props) {
       </div>
       {!docId && (offset > 0 || data.matches > 20) && (
         <div className="k-proc-row">
-          <Btn tip="上一页处理记录" disabled={!offset} onClick={() => turn(offset - 20)}>
+          <Btn
+            tip="上一页处理记录"
+            disabledReason="已是第一页"
+            disabled={!offset}
+            onClick={() => turn(offset - 20)}
+          >
             <ChevronLeft />
           </Btn>
           第 {offset / 20 + 1} 页 · 共 {data.matches} 份
-          <Btn tip="下一页处理记录" disabled={offset + 20 >= data.matches} onClick={() => turn(offset + 20)}>
+          <Btn
+            tip="下一页处理记录"
+            disabledReason="没有下一页"
+            disabled={offset + 20 >= data.matches}
+            onClick={() => turn(offset + 20)}
+          >
             <ChevronRight />
           </Btn>
         </div>

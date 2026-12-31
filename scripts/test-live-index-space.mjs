@@ -45,13 +45,15 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
   await until(async () => /2 份变更/.test(await result.innerText()), 'Git 文档和源码未就绪')
   await click('知识库设置')
   if (process.env.DSH_TEST_ENGINE === '1') {
-    await click('查看XERJ')
+    await click('查看检索与处理')
+    await click('查看语义检索')
     await page
       .getByText(/XERJ · neural · 已索引 2 · 排队 0/)
       .first()
       .waitFor({ timeout: 45000 })
   }
-  await click('查看存储管理')
+  await click('查看插件设置')
+  await click('查看存储与迁移')
   const library = await page.locator('[data-storage-scope="library"] code').innerText()
   const cache = await page.locator('[data-storage-scope="cache"] code').innerText()
   const root = await page.locator('[data-storage-scope="root"] code').innerText()
@@ -77,19 +79,21 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
     .getByText(/代码快照与索引.*代码仓库/)
     .first()
     .waitFor()
+  await click('查看本库设置')
   const generations = () =>
     readdirSync(join(root, 'local-search', 'data')).filter((n) => /^dshkb-[0-9a-f]{24}-doc$/.test(n))
   if (process.env.DSH_TEST_ENGINE === '1') {
     const previous = generations()
     assert.equal(previous.length, 1)
-    await click('查看XERJ')
+    await click('查看检索与处理')
+    await click('查看语义检索')
     await click('新建索引，成功后切换')
     await until(
       () => generations().length === 1 && generations()[0] !== previous[0],
       '本机语义索引换版后旧代未退役',
     )
   }
-  await click('查看常规')
+  await click('查看基本信息')
   await click('移除知识库并撤销授权')
   await field('输入库名以确认移除').fill('代码项目库')
   await click('移除')

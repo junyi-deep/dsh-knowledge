@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-export const levels = { loose: '宽松', balanced: '均衡', strict: '严格' } as const
+export const levels = { balanced: '自动', strict: '更精确', loose: '更全面' } as const
 export const modes = {
   auto: '自动',
   local: '仅本地',

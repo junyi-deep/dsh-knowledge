@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, useRef, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, Search, X, Check } from 'lucide-react'
 import { Btn, Input, Modal } from '../ui'
 
@@ -112,13 +112,25 @@ function Pager({
       {error && <span role="alert">{error}</span>}
       {(page > 0 || next) && (
         <>
-          <Btn className="icon" tip="上一页" disabled={!page} onClick={() => change(page - 1)}>
+          <Btn
+            className="icon"
+            tip="上一页"
+            disabledReason="已是第一页"
+            disabled={!page}
+            onClick={() => change(page - 1)}
+          >
             <ChevronLeft />
           </Btn>
           <span aria-live="polite">
             第 {page + 1} 页{pages ? ' / 共 ' + pages + ' 页' : ''}
           </span>
-          <Btn className="icon" tip="下一页" disabled={!next} onClick={() => change(page + 1)}>
+          <Btn
+            className="icon"
+            tip="下一页"
+            disabledReason="没有下一页"
+            disabled={!next}
+            onClick={() => change(page + 1)}
+          >
             <ChevronRight />
           </Btn>
         </>
@@ -153,22 +165,107 @@ export function Paged<T>({
   )
 }
 
+// Keep active controls in place while status text updates. Missing rows
+// disappear immediately, and newly visible rows wait at the end until idle.
+export function useStableRows(key: string, items: Row[]) {
+  const [held, hold] = useState<{ key: string; positions: Map<string, number> }>()
+  const begin = () =>
+    hold((old) =>
+      old?.key === key
+        ? old
+        : {
+            key,
+            positions: new Map(items.map((item, index) => [item.id, index])),
+          },
+    )
+  const position = (item: Row) => held?.positions.get(item.id) ?? Number.MAX_SAFE_INTEGER
+  return {
+    rows: held?.key === key ? [...items].sort((a, b) => position(a) - position(b)) : items,
+    events: {
+      onMouseEnter: begin,
+      onFocus: begin,
+      onMouseLeave: (event: { currentTarget: HTMLElement }) => {
+        if (!event.currentTarget.contains(document.activeElement)) hold(undefined)
+      },
+      onBlur: (event: { currentTarget: HTMLElement; relatedTarget: EventTarget | null }) => {
+        if (
+          !event.currentTarget.matches(':hover') &&
+          !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))
+        )
+          hold(undefined)
+      },
+    },
+  }
+}
+
+// Cursors belong to a single library revision. Rebuild from the
+// same filter, stopping at the last page if the result shrank.
+export async function readPage(
+  call: Call,
+  operation: string,
+  input: Row,
+  cursor: string | undefined,
+  page: number,
+  replace: (cursors: string[]) => void,
+  signal?: AbortSignal,
+) {
+  try {
+    return await call(operation, { ...input, cursor }, signal)
+  } catch (e: any) {
+    if (!page || signal?.aborted || (e.code !== 'STALE' && !e.message?.includes('列表已更新'))) throw e
+    const fresh: string[] = []
+    let current = await call(operation, input, signal)
+    while (current.nextCursor && fresh.length < page && !signal?.aborted) {
+      const cursor = current.nextCursor
+      fresh.push(cursor)
+      current = await call(operation, { ...input, cursor }, signal)
+    }
+    if (!signal?.aborted) replace(fresh)
+    return current
+  }
+}
+
 export function usePages(call: Call, op: string, input: Row, epoch = 0) {
-  const key = JSON.stringify([op, input, epoch])
+  const key = JSON.stringify([op, input, op === 'browse.list' ? 0 : epoch])
   const [history, set] = useState<{ key: string; stack: Row[] }>({ key, stack: [] })
   useEffect(() => {
     if (history.key !== key) set({ key, stack: [] })
   }, [history.key, key])
   const stack = key === history.key ? history.stack : []
   const params = stack.at(-1) || {}
-  const { value, error } = useData(call, op, { ...input, ...params }, epoch)
+  const page = stack.length
+  const read = useCallback<Call>(
+    (operation, args, signal) =>
+      operation !== 'browse.list'
+        ? call(operation, args, signal)
+        : readPage(
+            call,
+            operation,
+            input,
+            args?.cursor,
+            page,
+            (cursors) => set({ key, stack: cursors.map((cursor) => ({ cursor })) }),
+            signal,
+          ),
+    [call, key, page],
+  )
+  const response = useData(read, op, { ...input, ...params }, epoch)
+  const previous = useRef<{ key: string; page: number; value: Row }>(undefined)
+  useEffect(() => {
+    if (response.value && op === 'browse.list') previous.current = { key, page, value: response.value }
+  }, [key, page, response.value, op])
+  const { error } = response
+  const value =
+    response.value ??
+    (!error && previous.current?.key === key && previous.current.page === page
+      ? previous.current.value
+      : undefined)
   const last = value?.items?.at(-1)
   const next = value?.nextCursor
     ? { cursor: value.nextCursor }
     : value?.more && last
       ? { after: last.name, lastId: last.id }
       : null
-  const page = stack.length
   const pager = (
     <Pager
       page={page}
@@ -203,7 +300,13 @@ export function Filter({
         onChange={(e) => set(e.target.value)}
       />
       {query && (
-        <Btn tip="清除搜索词" disabled={disabled} className="icon" onClick={() => set('')}>
+        <Btn
+          tip="清除搜索词"
+          disabled={disabled}
+          disabledReason="请先完成当前操作"
+          className="icon"
+          onClick={() => set('')}
+        >
           <X />
         </Btn>
       )}
@@ -253,11 +356,13 @@ export function Save({
   children,
   tip,
   className = 'primary',
+  disabledReason,
   disabled = false,
 }: {
   run: () => Promise<void>
   children: ReactNode
   tip: string
+  disabledReason?: string
   disabled?: boolean
   className?: string
 }) {
@@ -275,6 +380,7 @@ export function Save({
         tip={tip}
         className={className}
         disabled={busy || disabled}
+        disabledReason={busy ? '操作正在进行中' : disabledReason}
         onClick={async () => {
           if (lock.current) return
           lock.current = true
