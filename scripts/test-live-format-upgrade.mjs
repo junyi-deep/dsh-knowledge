@@ -38,7 +38,9 @@ try {
   for (const name of ['src', 'scripts', ...manifest.files.filter((file) => file !== 'lib')])
     cpSync(name, join(cwd, name), { recursive: true })
   symlinkSync(resolve('node_modules'), join(cwd, 'node_modules'), 'dir')
-  process.argv[2] = pack(1)
+  const prepared = process.argv[2] === '--installed'
+  const first = pack(1)
+  if (!prepared) process.argv[2] = first
   const next = pack(2)
   const filename = '测试.dshexample'
   await runSession(
@@ -75,7 +77,8 @@ try {
     ],
     {
       beforeStart(fixture, index) {
-        if (index) fixture.run(['plugin', '--profile', 'web', 'add', next], { timeout: 240000 })
+        if (index || prepared)
+          fixture.run(['plugin', '--profile', 'web', 'add', index ? next : first], { timeout: 240000 })
       },
     },
   )

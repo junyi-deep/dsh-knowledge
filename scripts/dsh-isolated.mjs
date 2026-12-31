@@ -1,4 +1,5 @@
-// Run the macOS DSH Tauri core directly. The generated dsh shim resets DSH_HOME.
+// Run either the macOS Desktop core or the official npm DSH distribution.
+// The generated Desktop shim resets DSH_HOME and cannot isolate a test.
 import { spawn, execFileSync } from 'node:child_process'
 import { pnpmForDSH } from './dsh-pnpm.mjs'
 import {
@@ -12,8 +13,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { join, resolve } from 'node:path'
-import { homedir } from 'node:os'
+import { dirname, join, resolve, basename } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 import { evaluatePluginCompatibility } from '@deepseek-ai/dsh-app-boot'
@@ -24,16 +25,23 @@ export function isolated(
   sandbox,
   { corePath = process.env.DSH_TEST_CORE, expectedVersion = process.env.DSH_TEST_VERSION } = {},
 ) {
-  const root = sandbox ? realpathSync(sandbox) : mkdtempSync('/tmp/dsh-knowledge-')
-  assert.match(realpathSync(root), /^\/(?:private\/)?tmp\/dsh-knowledge-[a-zA-Z0-9]{6}$/)
-  assert.equal(lstatSync(root).uid, process.getuid())
-  if (sandbox) assert.ok(existsSync(join(root, 'bin/asar-native.cjs')), 'Not a DSH Knowledge fixture')
+  const windows = process.platform === 'win32'
+  const prefix = windows ? realpathSync(tmpdir()) : '/tmp'
+  const npm = process.env.DSH_TEST_NPM
   const base = join(homedir(), 'Library/Application Support/dsh-tauri/dependencies')
-  const executable =
-    process.env.DSH_TEST_RUNTIME ||
-    '/Applications/DSH Tauri.app/Contents/Resources/runtime/darwin-arm64/DSH Tauri.app/Contents/MacOS/DSH Tauri'
-  // Exercise a second packaged core without changing the Desktop installation.
-  const core = realpathSync(corePath || join(base, 'dsh/core.asar'))
+  const executable = npm
+    ? process.execPath
+    : process.env.DSH_TEST_RUNTIME ||
+      '/Applications/DSH Tauri.app/Contents/Resources/runtime/darwin-arm64/DSH Tauri.app/Contents/MacOS/DSH Tauri'
+  const core = realpathSync(npm || corePath || join(base, 'dsh/core.asar'))
+  const root = sandbox ? realpathSync(sandbox) : mkdtempSync(join(prefix, 'dsh-knowledge-'))
+  assert.equal(dirname(realpathSync(root)), realpathSync(prefix))
+  assert.match(basename(root), /^dsh-knowledge-[a-zA-Z0-9]{6}$/)
+  if (!windows) assert.equal(lstatSync(root).uid, process.getuid())
+  if (sandbox) {
+    const marker = npm ? 'workspace.yml' : 'bin/asar-native.cjs'
+    assert.ok(lstatSync(join(root, marker)).isFile(), 'Not a DSH Knowledge fixture')
+  }
   const cli = join(core, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
   const home = join(root, 'home')
   const state = join(home, '.dsh')
@@ -47,11 +55,16 @@ export function isolated(
     assert.equal(realpathSync(dir), join(realpathSync(root), dir.slice(root.length)))
   }
   if (!sandbox) {
-    copyFileSync(join(homedir(), '.local/bin/asar-native.cjs'), join(bin, 'asar-native.cjs'))
-    // An alternate pnpm is only resolved in this disposable profile.
-    const pnpm = pnpmForDSH(base)
-    symlinkSync(realpathSync(pnpm), join(bin, 'pnpm'))
-    symlinkSync(executable, join(bin, 'node'))
+    const hook = join(homedir(), '.local/bin/asar-native.cjs')
+    // Desktop volume wrappers identify their fixtures using this file.
+    // An npm host never loads the Desktop hook.
+    if (!npm || (process.env.DSH_TEST_WRAPPER && existsSync(hook)))
+      copyFileSync(hook, join(bin, 'asar-native.cjs'))
+    if (!windows) {
+      const pnpm = npm ? join(core, 'node_modules/pnpm/bin/pnpm.cjs') : pnpmForDSH(base)
+      symlinkSync(realpathSync(pnpm), join(bin, 'pnpm'))
+      symlinkSync(executable, join(bin, 'node'))
+    }
     // The macOS controller otherwise asks AppleScript for the signed-in user's
     // Documents folder, regardless of HOME or the harness working directory.
     writeFileSync(
@@ -76,6 +89,28 @@ export function isolated(
     XDG_DATA_HOME: join(home, '.local/share'),
     npm_config_userconfig: join(home, '.npmrc'),
   }
+  if (windows) {
+    const { SystemRoot, ComSpec, PATHEXT, ProgramFiles } = process.env
+    Object.assign(env, {
+      SystemRoot,
+      ComSpec,
+      PATHEXT,
+      ProgramFiles,
+      USERPROFILE: home,
+      TEMP: tmp,
+      TMP: tmp,
+      LOCALAPPDATA: join(home, 'AppData/Local'),
+      APPDATA: join(home, 'AppData/Roaming'),
+      PATH: [
+        join(core, 'node_modules/.bin'),
+        dirname(executable),
+        join(ProgramFiles, 'Git/cmd'),
+        SystemRoot,
+        join(SystemRoot, 'System32'),
+        join(SystemRoot, 'System32/WindowsPowerShell/v1.0'),
+      ].join(';'),
+    })
+  }
   if (process.env.DSH_TEST_BASE_URL) {
     const endpoint = new URL(process.env.DSH_TEST_BASE_URL)
     assert.equal(endpoint.hostname, '127.0.0.1')
@@ -83,7 +118,7 @@ export function isolated(
     env.DEEPSEEK_BASE_URL = endpoint.origin
     env.DEEPSEEK_API_KEY = 'synthetic-test'
   }
-  const pre = ['--require', join(bin, 'asar-native.cjs'), '--use-system-ca', cli]
+  const pre = [...(npm ? [] : ['--require', join(bin, 'asar-native.cjs')]), '--use-system-ca', cli]
   const command = (args) =>
     args.includes('--profile') && args[0] !== 'plugin' && !args.includes('--dump-default-config')
       ? [...pre, '--patch', workspacePatch, ...args]
