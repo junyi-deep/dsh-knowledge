@@ -125,7 +125,7 @@ await runSession(async function projects({ fixture, page, click, button, field, 
   await click('新增知识源')
   await field('来源名称').fill('独立源码')
   await field('目录或文件绝对路径').fill(fallback)
-  await page.locator('.sync-code-options summary').click()
+  await page.getByText('源码索引选项', { exact: true }).click()
   for (const name of ['使用 CodeGraph 建立代码关系', '使用本机 XERJ 索引源码'])
     await page.getByLabel(name, { exact: true }).uncheck()
   await click('检查来源范围与可读资料')
