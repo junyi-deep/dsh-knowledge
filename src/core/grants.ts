@@ -1,5 +1,5 @@
 import { accessSync, constants, statSync } from 'node:fs'
-import { documentChoices, initSelection, pickedDetails, picksFilter, recordSelection, targets, bumpSession, sessionOptions, type Picked } from './selection.ts'
+import { recentChoice,documentChoices, initSelection, pickedDetails, picksFilter, recordSelection, targets, bumpSession, sessionOptions, type Picked } from './selection.ts'
 import { prefer } from '../core/demand.ts'
 import { lifecycle } from './lifecycle.ts'
 import { z } from 'zod'
@@ -31,7 +31,8 @@ export function initGrants(s: Store) {
     DELETE FROM kb_session_retrieval WHERE NOT EXISTS (
       SELECT 1 FROM kb_grants g JOIN kb_libraries l ON g.libraryId=l.id
       LEFT JOIN kb_session_scope a ON g.session=a.session AND g.libraryId=a.libraryId
-      WHERE g.session=kb_session_retrieval.session AND l.deleted=0 AND a.scope IS NOT NULL);
+      LEFT JOIN kb_session_picks k ON g.session=k.session AND g.libraryId=k.libraryId
+      WHERE g.session=kb_session_retrieval.session AND l.deleted=0 AND (a.scope IS NOT NULL OR k.picks IS NOT NULL));
   `)
 }
 const idList = z.array(z.string().min(1).max(512))
@@ -122,7 +123,16 @@ function expand(s: Store, row: Row, describe = false): Row {
   if (picks) {
     const base=expand(s,{...grant,scope:serialized},describe)
     const items:Picked[]=JSON.parse(picks)
-    return {...base,raw:{...base.raw,picks:items},access:'read',...(describe?{picked:pickedDetails(s,grant.libraryId,items)}:{})}
+    const raw={...base.raw,picks:items}
+    const result:Row={...base,raw,access:'read'}
+    if(describe){
+      result.picked=pickedDetails(s,grant.libraryId,items).map(p=>{
+        if(p.kind!=='doc')return p
+        const other={...raw,picks:items.filter(q=>q.kind!=='doc')}
+        return {...p,covered:!!eligible(s,{libraryId:grant.libraryId,raw:other},p.id)}
+      })
+    }
+    return result
   }
   if (!serialized) return { ...grant, access: 'off' }
   const { schema, deep, ...raw } = stored.parse(JSON.parse(serialized))
@@ -676,8 +686,8 @@ function choices(s: Store, i: Row) {
     return { items, total: items.length }
   }
   const total = s.one('SELECT count(*) n ' + where, ...args)!.n
-  const order = library ? 'l.name,l.id' : 'l.name,src.name,src.id'
-  const items = s.all(`SELECT ${fields} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`, ...args, n, cursor)
+  const order = 'recent DESC,'+(library ? 'l.name,l.id' : 'l.name,src.name,src.id')
+  const items = s.all(`SELECT ${fields},${recentChoice(kind,library?'l.id':'src.id')} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`, ...args, n, cursor)
   return { items, total, ...(cursor + n < total ? { nextCursor: String(cursor + n) } : {}) }
 }
 
@@ -696,12 +706,16 @@ export function grantCall(s: Store, op: string, i: Row): Row {
   const session = required(i.sessionId, 256),
     actor = { sessionId: session }
   if (op === 'grant.pick') {
-    recordSelection(s,session,i,(libraryId,p)=>{
+    recordSelection(s,session,i,(libraryId,p,others)=>{
       const scope=s.one('SELECT scope FROM kb_session_scope WHERE session=? AND libraryId=?',session,libraryId)?.scope
-      if(!scope)return false
-      const base=expand(s,{libraryId,scope})
-      if(p.kind==='doc')return !!eligible(s,base,p.id)
-      return (!p.code||base.raw.includeCode) && (base.raw.all||base.raw.sourceIds.includes(p.sourceId||p.id))
+      const base=expand(s,{libraryId,scope,picks:JSON.stringify(others)})
+      if(p.kind==='doc'){
+        const {sql,args}=scopeFilter('p',base.raw)
+        return !!s.one(`SELECT 1 FROM kb_items p WHERE p.libraryId=? AND p.id=? AND ${sql}`,libraryId,p.id,...args)
+      }
+      const sourceId=p.sourceId||p.id
+      return ((!p.code||base.raw.includeCode)&&(base.raw.all||base.raw.sourceIds?.includes(sourceId)))||
+        others.some(q=>q.added&&(!p.code||q.code)&&(q.kind==='library'||(q.kind==='source'&&q.id===sourceId)))
     })
     turns.get(s)?.delete(session)
     return {version:sessionOptions(s,session).version}

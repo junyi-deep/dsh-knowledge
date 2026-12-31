@@ -368,9 +368,11 @@ function SessionChoices({
   }
   const base=snapshot.grants.filter((g:Row)=>g.raw.all||g.sources?.length||g.tags?.length||g.documents?.length)
   const extra=base.length>0&&!clear
+  const overlap=!clear&&initial.some(p=>p.covered&&!picks.some(q=>equals(p,q))&&
+    (extra||picks.some(q=>q.libraryId===p.libraryId&&q.kind!=='doc')))
   function option(r:Row){
     const selected=picks.find(p=>equals(p,r))
-    const detail=[r.kind==='library'?'':r.libraryName,r.source,r.kind==='doc'&&r.code?'源码':'',r.status&&r.status!=='available'?'不可用':''].filter(Boolean).join(' · ')
+    const detail=[r.kind==='library'?'':r.libraryName,r.source,!initial.length&&r.recent?'最近使用':'',r.kind==='doc'&&r.code?'源码':'',r.status&&r.status!=='available'?'不可用':''].filter(Boolean).join(' · ')
     return <div className="k-grant-upgrade" key={r.libraryId+r.kind+r.id}>
       <Option name={r.name} detail={detail} checked={!!selected} disabled={busy} change={()=>change([r],!selected)}/>
       {selected&&<Btn tip={(selected.focus?'改为背景资料':'优先参考')+'「'+r.name+'」'} aria-pressed={selected.focus}
@@ -421,7 +423,7 @@ function SessionChoices({
     {(tab==='library'||tab==='source')&&<p className="k-hint">所选范围包含后续新增资料，默认含源码，可单独关闭。</p>}
     <Option name="仅参考所选资料" checked={strict} disabled={busy} change={()=>restrict(!strict)}/>
     <p className="k-hint">{strict?'只检索标记为「优先」的资料。已有聊天内容仍会保留。':'优先参考本次选择，必要时补充其他已授权资料。'}</p>
-    {extra&&<p className="k-hint">仍有其他授权覆盖，移出选择后可开启「仅参考所选资料」限制读取。</p>}
+    {overlap?<p role="status" className="k-scope-alert">移出的资料仍可通过其他授权读取。可开启「仅参考所选资料」并设其他范围为背景。</p>:extra&&<p className="k-hint">已保留「使用权限」中的其他授权。可在读取范围中核对。</p>}
     <footer>
       <Btn tip="清空当前会话的全部知识库选择" disabled={busy||(!picks.length&&!extra)} onClick={()=>{choose([]);revoke(true);restrict(false)}}>全部撤权</Btn>
       <Btn tip="取消更改" disabled={saving} onClick={close}>取消</Btn>
@@ -446,8 +448,11 @@ export function ConversationGrant(props: ContextProps) {
       description="添加的文件会保存在库中。检索片段可能发送给会话模型。"
       close={()=>{if(!saving)props.close()}}>
       {error?<span role="alert">{error}</span>:value?<><span role="status">
-        {value.tools.includes('knowledge_search')&&value.tools.includes('knowledge_read')?value.count+' 份可用':value.grants.length?'当前会话工具不可用':'未选择资料'}
+        {value.tools.includes('knowledge_search')&&value.tools.includes('knowledge_read')?value.count+' 份可用':value.grants.length?(value.strict&&!value.grants.some((g:Row)=>g.focus)?'严格模式下未选资料':'会话工具不可用，请检查模型或工具设置'):'未选择资料'}
       </span>
+      {!!value.partial&&<small>其中 {value.partial} 份仅部分可用，不能核对全文。</small>}
+      {!!value.pending&&<small>{value.pending} 份暂不可用，请在库中查看处理进度。</small>}
+      {!!value.offline&&<small>{value.offline} 个库已离线。</small>}
       <SessionChoices {...props} snapshot={value} saving={saving} lock={lock}/></>:<p role="status">正在读取…</p>}
     </Modal>
   )

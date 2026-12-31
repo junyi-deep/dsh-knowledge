@@ -5,11 +5,15 @@ import type { Catalog } from './catalog.ts'
 
 export function initSelection(s: Store) {
   s.db.exec(`
+    CREATE TABLE IF NOT EXISTS kb_picker_recent(
+      libraryId TEXT,kind TEXT,id TEXT,used INTEGER,PRIMARY KEY(libraryId,kind,id));
     CREATE TABLE IF NOT EXISTS kb_session_picks(
       session TEXT NOT NULL,libraryId TEXT NOT NULL,picks TEXT NOT NULL,PRIMARY KEY(session,libraryId),
       FOREIGN KEY(session,libraryId) REFERENCES kb_grants(session,libraryId) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS kb_session_options(
-      session TEXT PRIMARY KEY,version INTEGER NOT NULL,strict INTEGER NOT NULL DEFAULT 0,target TEXT);`)
+      session TEXT PRIMARY KEY,version INTEGER NOT NULL,strict INTEGER NOT NULL DEFAULT 0,target TEXT);
+    CREATE TRIGGER IF NOT EXISTS kb_forget_grant AFTER DELETE ON kb_grants
+      BEGIN UPDATE kb_session_options SET version=version+1 WHERE session=OLD.session; END;`)
 }
 export function sessionOptions(s: Store, session: string) {
   return s.one('SELECT * FROM kb_session_options WHERE session=?', session) || {version:0,strict:0}
@@ -28,7 +32,7 @@ export function targets(s: Store, session: string) {
     AND NOT EXISTS(SELECT 1 FROM kb_xerj x WHERE x.libraryId=l.id AND x.enabled=1 AND x.includeRaw AND coalesce(x.credentialRef,'')<>?)
     AND NOT EXISTS(SELECT 1 FROM kb_media_policy m WHERE m.l=l.id AND m.source='manual' AND json_extract(m.config,'$.autoVision') AND json_extract(m.config,'$.vision')<>'off')
     ORDER BY l.name`,session,session,localRef)
-  const target = sessionOptions(s,session).target
+  const target = sessionOptions(s,session).target||s.one("SELECT libraryId FROM kb_picker_recent WHERE kind='target' ORDER BY used DESC LIMIT 1")?.libraryId
   const chosen = libraries.find(r=>r.id===target) || (libraries.length===1?libraries[0]:libraries.find(r=>r.name==='个人资料'))
   return {libraries, target:chosen?.id}
 }
@@ -43,6 +47,8 @@ export function uploadTarget(c: Catalog, i: Row) {
     if (!library) fail('资料库的共享或处理设置已变更，请重新选择私有库')
     if (i.explicit) {
       s.run('INSERT OR IGNORE INTO kb_session_options(session,version) VALUES(?,0)',session)
+      s.run("DELETE FROM kb_picker_recent WHERE kind='target'")
+      s.run("INSERT INTO kb_picker_recent VALUES(?,'target',?,?)",id,id,Date.now())
       s.run('UPDATE kb_session_options SET target=? WHERE session=?',id,session)
     }
     return library
@@ -113,7 +119,7 @@ const edit=z.object({libraryId:idSchema,changes:z.array(z.object({
 }))})
 // Only owners reach this operation. Never feed session choices into the MCP
 // scope parser. Both grant and focus edits commit against a single session version.
-export function recordSelection(s:Store,session:string,i:Row,covered:(l:string,p:Item)=>boolean) {
+export function recordSelection(s:Store,session:string,i:Row,covered:(l:string,p:Item,others:Picked[])=>boolean) {
   guard(sessionOptions(s,session),i)
   const changes=z.array(edit).parse(i.groups||[{libraryId:i.libraryId,changes:[{item:i.item,add:true}]}])
   const all=new Map<string,Picked[]>(s.all('SELECT libraryId,picks FROM kb_session_picks WHERE session=?',session).map(r=>[r.libraryId,JSON.parse(r.picks)]))
@@ -137,7 +143,8 @@ export function recordSelection(s:Store,session:string,i:Row,covered:(l:string,p
          (p.kind==='doc'&&(row.kind!=='doc'||row.review||!!row.code!==p.code||!['available','error'].includes(row.status))))
         fail('资料已变化，请重新选择')
       if(index>=0)picks.splice(index,1)
-      picks.push({...p,added:!covered(l,p),focus})
+      picks.push({...p,added:!covered(l,p,picks),focus})
+      s.run('INSERT OR REPLACE INTO kb_picker_recent VALUES(?,?,?,?)',l,p.kind,p.id,Date.now())
     }
     all.set(l,picks)
   }
@@ -153,9 +160,13 @@ export function recordSelection(s:Store,session:string,i:Row,covered:(l:string,p
     else s.run('INSERT OR REPLACE INTO kb_session_picks VALUES(?,?,?)',session,l,JSON.stringify(picks))
     s.touch(l,'grant.selection',session)
   }
+  s.run("DELETE FROM kb_picker_recent WHERE rowid IN (SELECT rowid FROM kb_picker_recent WHERE kind<>'target' ORDER BY used DESC LIMIT -1 OFFSET 50)")
   bumpSession(s,session)
   if(typeof i.strict==='boolean'||i.clear===true)
     s.run('UPDATE kb_session_options SET strict=? WHERE session=?',Number(i.strict===true&&!i.clear),session)
+}
+export function recentChoice(kind:string,id:string){
+  return `(SELECT used FROM kb_picker_recent h WHERE h.libraryId=l.id AND h.kind='${kind}' AND h.id=${id}) AS recent`
 }
 export function documentChoices(s:Store,i:Row){
   const offset=Math.max(0,Math.trunc(Number(i.cursor)||0))
@@ -172,9 +183,9 @@ export function documentChoices(s:Store,i:Row){
   const args=[term,term,term]
   const total=s.one('SELECT '+(project?'count(DISTINCT pr.projectId)':'count(*)')+' n '+where,...args)!.n
   const items=project?s.all(`SELECT pr.projectId id,'project' kind,p.libraryId,${projectTitle} name,p.sourceId,a.revision,
-    l.name libraryName,count(*) count,1 code ${where} GROUP BY pr.projectId ORDER BY l.name,name,pr.projectId LIMIT 25 OFFSET ?`,...args,offset)
+    l.name libraryName,${recentChoice('project','pr.projectId')},count(*) count,1 code ${where} GROUP BY pr.projectId ORDER BY recent DESC,l.name,name,pr.projectId LIMIT 25 OFFSET ?`,...args,offset)
    :s.all(`SELECT p.id,'doc' kind,p.libraryId,${title} name,p.sourceId,p.revision,p.status,
-    l.name libraryName,a.name source,EXISTS(SELECT 1 FROM kb_code_files c WHERE c.libraryId=l.id AND c.id=p.id) code
-    ${where} ORDER BY p.updated DESC,p.libraryId,p.id LIMIT 25 OFFSET ?`,...args,offset)
+    l.name libraryName,${recentChoice('doc','p.id')},a.name source,EXISTS(SELECT 1 FROM kb_code_files c WHERE c.libraryId=l.id AND c.id=p.id) code
+    ${where} ORDER BY recent DESC,p.updated DESC,p.libraryId,p.id LIMIT 25 OFFSET ?`,...args,offset)
   return {items,total,nextCursor:offset+25<total?String(offset+25):undefined}
 }
