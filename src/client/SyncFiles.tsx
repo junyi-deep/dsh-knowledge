@@ -438,6 +438,7 @@ export function SyncFiles({
         <Btn
           className="icon"
           tip="上一页文件"
+          disabledReason="已是第一页"
           disabled={page <= 1}
           onClick={() => set({ ...filters, page: page - 1 })}
         >
@@ -446,6 +447,7 @@ export function SyncFiles({
         <Btn
           className="icon"
           tip="下一页文件"
+          disabledReason="没有下一页"
           disabled={page >= last}
           onClick={() => set({ ...filters, page: page + 1 })}
         >

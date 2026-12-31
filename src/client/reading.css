@@ -326,7 +326,10 @@
 }
 
 .icon-tooltip {
-  pointer-events: none;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .k-copy-path {
   font-size: 12px;

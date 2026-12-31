@@ -112,13 +112,25 @@ function Pager({
       {error && <span role="alert">{error}</span>}
       {(page > 0 || next) && (
         <>
-          <Btn className="icon" tip="上一页" disabled={!page} onClick={() => change(page - 1)}>
+          <Btn
+            className="icon"
+            tip="上一页"
+            disabledReason="已是第一页"
+            disabled={!page}
+            onClick={() => change(page - 1)}
+          >
             <ChevronLeft />
           </Btn>
           <span aria-live="polite">
             第 {page + 1} 页{pages ? ' / 共 ' + pages + ' 页' : ''}
           </span>
-          <Btn className="icon" tip="下一页" disabled={!next} onClick={() => change(page + 1)}>
+          <Btn
+            className="icon"
+            tip="下一页"
+            disabledReason="没有下一页"
+            disabled={!next}
+            onClick={() => change(page + 1)}
+          >
             <ChevronRight />
           </Btn>
         </>
@@ -275,6 +287,7 @@ export function Save({
         tip={tip}
         className={className}
         disabled={busy || disabled}
+        disabledReason={busy ? '操作正在进行中' : undefined}
         onClick={async () => {
           if (lock.current) return
           lock.current = true

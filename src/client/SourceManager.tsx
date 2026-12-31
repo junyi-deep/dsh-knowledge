@@ -1927,6 +1927,7 @@ function Manager({
           className="icon"
           tip={'立即同步 ' + r.name}
           disabled={schedule ? !r.sourceEnabled : !r.enabled}
+          disabledReason="知识源已停用，请先启用"
           onClick={() => start(tab, r)}
         >
           <Play />
@@ -2253,6 +2254,7 @@ function Manager({
           <Btn
             className="icon"
             tip="返回上一页"
+            disabledReason="已是第一页"
             disabled={!pages.length || busy}
             onClick={() => {
               turn(pages.slice(0, -1))
@@ -2265,6 +2267,7 @@ function Manager({
           <Btn
             className="icon"
             tip="查看下一页"
+            disabledReason="没有下一页"
             disabled={!result.nextCursor || busy}
             onClick={() => {
               turn([...pages, result.nextCursor])
