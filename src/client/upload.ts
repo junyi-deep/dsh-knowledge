@@ -52,7 +52,7 @@ export async function importFile(
     signal?: AbortSignal
     onProgress?: (percent: number) => void
   },
-): Promise<{ id: string; title: string; status: string; error?: string; duplicate?: boolean }> {
+): Promise<{ id: string; revision:string; title: string; status: string; error?: string; duplicate?: boolean }> {
   const { signal, onProgress } = options || {}
   const { token } = await call('import.begin', { libraryId, name: file.name, size: file.size }, signal)
   try {

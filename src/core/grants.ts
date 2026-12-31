@@ -1,3 +1,4 @@
+import { documentChoices, initSelection, pickedDetails, picksFilter, recordSelection, targets, bumpSession, sessionOptions, type Picked } from './selection.ts'
 import { lifecycle } from './lifecycle.ts'
 import { z } from 'zod'
 import type { Catalog } from './catalog.ts'
@@ -9,6 +10,7 @@ import { type Actor, type Row, type Store, fail, guard, required, uid, pageSize 
 // Additional access is opt-in. Existing grants have no row here. Parent keys
 // cascade on revocation, library deletion and backup recovery.
 export function initGrants(s: Store) {
+  initSelection(s)
   s.db.exec(`
     CREATE TABLE IF NOT EXISTS kb_session_scope (
       session TEXT NOT NULL, libraryId TEXT NOT NULL, scope TEXT NOT NULL,
@@ -35,7 +37,7 @@ const scope = z.strictObject({
   tagIds: ids,
 })
 const stored = scope.extend({ deep: z.boolean().optional(), schema: z.literal(2).optional() })
-export type DocumentScope = Partial<z.infer<typeof scope>>
+export type DocumentScope = Partial<z.infer<typeof scope>> & {picks?:Picked[]}
 
 // Explicit full-library access is independent of the old page permission.
 // Only opaque identifiers belonging to this library may be selected.
@@ -68,7 +70,13 @@ export function rawScope(s: Store, l: string, input: unknown, previous?: string)
 
 // Include sources or tags dynamically, even after a sync. Recheck the scope for
 // every read, not only on search, including when a tag is removed from a document.
-export function scopeFilter(alias: string, raw: DocumentScope) {
+export function scopeFilter(alias: string, raw: DocumentScope):{sql:string,args:string[]} {
+  if (raw.picks?.length) {
+    const {picks,...rest}=raw
+    const base=scopeFilter(alias,rest)
+    const added=picksFilter(alias,picks.filter(p=>p.added))
+    return {sql:'(('+base.sql+') OR '+added.sql+')',args:[...base.args,...added.args]}
+  }
   const visible =
     raw.includeCode === true
       ? '1'
@@ -98,7 +106,12 @@ export function scopeFilter(alias: string, raw: DocumentScope) {
 }
 
 function expand(s: Store, row: Row, describe = false): Row {
-  const { scope: serialized, ...grant } = row
+  const { scope: serialized, picks, ...grant } = row
+  if (picks) {
+    const base=expand(s,{...grant,scope:serialized},describe)
+    const items:Picked[]=JSON.parse(picks)
+    return {...base,raw:{...base.raw,picks:items},access:'read',...(describe?{picked:pickedDetails(s,grant.libraryId,items)}:{})}
+  }
   if (!serialized) return { ...grant, access: 'off' }
   const { schema, deep, ...raw } = stored.parse(JSON.parse(serialized))
   const l = grant.libraryId
@@ -160,9 +173,10 @@ export function actorGrants(s: Store, actor: Actor): Row[] {
           actor.clientId,
         )
       : s.all(
-          `SELECT g.*,a.scope FROM kb_grants g JOIN kb_libraries l ON g.libraryId=l.id
-    JOIN kb_session_scope a ON a.libraryId=g.libraryId AND a.session=g.session
-    WHERE g.session=? AND l.deleted=0 ORDER BY g.libraryId`,
+          `SELECT g.*,a.scope,k.picks FROM kb_grants g JOIN kb_libraries l ON g.libraryId=l.id
+    LEFT JOIN kb_session_scope a ON a.libraryId=g.libraryId AND a.session=g.session
+    LEFT JOIN kb_session_picks k ON k.libraryId=g.libraryId AND k.session=g.session
+    WHERE g.session=? AND l.deleted=0 AND (a.scope IS NOT NULL OR k.picks IS NOT NULL) ORDER BY g.libraryId`,
           actor.sessionId,
         )
   return rows.map((r) => expand(s, r))
@@ -551,6 +565,7 @@ function updateGrant(s: Store, session: string, input: Row) {
   // older plugin version subsequently opens this database.
   s.run("INSERT OR REPLACE INTO kb_grants VALUES(?,?, 'off',?)", session, l, version)
   if (serialized) s.run('INSERT INTO kb_session_scope VALUES(?,?,?)', session, l, serialized)
+  bumpSession(s,session)
   s.touch(l, serialized ? 'grant.read' : 'grant.off', session)
   return expand(s, { libraryId: l, version, scope: serialized })
 }
@@ -558,6 +573,7 @@ function updateGrant(s: Store, session: string, input: Row) {
 // The ordinary page and the bulk action share one filter. Bulk selection
 // snapshots explicit IDs at click time, never a wildcard over future sources.
 function choices(s: Store, i: Row) {
+  if(i.kind==='doc')return documentChoices(s,i)
   const kind = z.enum(['source', 'library']).parse(i.kind)
   const query = String(i.query ?? '')
     .trim()
@@ -600,6 +616,14 @@ export function grantCall(s: Store, op: string, i: Row): Row {
 
   const session = required(i.sessionId, 256),
     actor = { sessionId: session }
+  if (op === 'grant.pick') {
+    const grants = actorGrants(s,actor)
+    guard(sessionOptions(s,session),i)
+    for(const change of i.groups||[i])
+      recordSelection(s,session,{...change,expectedRevision:sessionOptions(s,session).version},(l,id)=>grants.some(g=>g.libraryId===l && eligible(s,{...g,raw:{...g.raw,picks:undefined}},id)))
+    turns.get(s)?.delete(session)
+    return {version:sessionOptions(s,session).version}
+  }
   if (op === 'grant.check') {
     const grants = actorGrants(s, actor)
     return { read: !!grants.length }
@@ -635,14 +659,15 @@ export function grantCall(s: Store, op: string, i: Row): Row {
   }
   if (op === 'grant.session') {
     const rows = s.all(
-      `SELECT g.libraryId,l.name,g.version,a.scope FROM kb_grants g
+      `SELECT g.libraryId,l.name,g.version,a.scope,k.picks FROM kb_grants g
       JOIN kb_libraries l ON g.libraryId=l.id LEFT JOIN kb_session_scope a ON a.libraryId=g.libraryId AND a.session=g.session
+      LEFT JOIN kb_session_picks k ON k.libraryId=g.libraryId AND k.session=g.session
       WHERE g.session=? AND l.deleted=0 ORDER BY l.name`,
       session,
     )
     const versions = Object.fromEntries(rows.map((row) => [row.libraryId, row.version]))
     const grants: Row[] = rows
-      .filter((row) => row.scope)
+      .filter((row) => row.scope || row.picks)
       .map((row) => {
         const grant = expand(s, row, true)
         return { ...grant, visibility: visibility(s, grant) }
@@ -676,7 +701,13 @@ export function grantCall(s: Store, op: string, i: Row): Row {
           libraryId: hit.libraryId,
         })
     }
-    return { versions, grants, hits, localHits, mode: retrievalMode(s, session) }
+    let count=0
+    for(const g of grants) {
+      if(g.visibility!=='ready') continue
+      const {sql,args}=scopeFilter('p',g.raw)
+      count+=s.one(`SELECT count(*) n FROM kb_items p WHERE p.libraryId=? AND p.kind='doc' AND p.status='available' AND p.review=0 AND ${sql}`,g.libraryId,...args)!.n
+    }
+    return { ...targets(s,session),count,version:sessionOptions(s,session).version,versions, grants, hits, localHits, mode: retrievalMode(s, session) }
   }
   const l = required(i.libraryId)
   if (op === 'grant.citation') {

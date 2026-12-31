@@ -1,3 +1,4 @@
+import {SessionUpload,useTransfer} from './SessionUpload'
 import { RecentCitations } from './Lifecycle'
 import { useId, useState } from 'react'
 import { Plus, X } from 'lucide-react'
@@ -326,8 +327,12 @@ function SessionChoices({
   saving: boolean
   lock: (busy: boolean) => void
 }) {
-  const [tab, setTab] = useState<Tab>('library')
-  const [queries, update] = useState({ library: '', source: '' })
+  const [tab, setTab] = useState<Tab|'doc'>('doc')
+  const [docs, setDocs]=useState<Row[]>(()=>snapshot.grants.flatMap((g:Row)=>g.picked||[]))
+  const initialDocs:Row[]=snapshot.grants.flatMap((g:Row)=>g.picked||[])
+  const has=(docs:Row[],r:Row)=>docs.some(d=>d.libraryId===r.libraryId&&d.id===r.id)
+  const dirty=docs.some(d=>!has(initialDocs,d))||initialDocs.some(d=>!has(docs,d))
+  const [queries, update] = useState({ library: '', source: '', doc:'' })
   const [original] = useState<Draft>(() =>
     Object.fromEntries(snapshot.grants.map((g: Row) => [g.libraryId, selected(g)])),
   )
@@ -384,6 +389,19 @@ function SessionChoices({
         },
       ]
     })
+    if (dirty) {
+      const groups = new Map<string, Row[]>()
+      function append({libraryId,id,sourceId,revision}: Row, add:boolean) {
+        if(!groups.has(libraryId))groups.set(libraryId,[])
+        groups.get(libraryId)!.push({item:{id,sourceId,revision,kind:'doc'},add})
+      }
+      for(const d of docs)if(!has(initialDocs,d))append(d,true)
+      for(const d of initialDocs)if(!has(docs,d))append(d,false)
+      lock(true)
+      try {
+        await call('grant.pick',{sessionId,expectedRevision:snapshot.version,groups:[...groups].map(([libraryId,changes])=>({libraryId,changes}))})
+      }finally{lock(false)}
+    }
     if (edits.length) {
       lock(true)
       try {
@@ -396,11 +414,12 @@ function SessionChoices({
   }
   return (
     <>
+      <SessionUpload call={call} sessionId={sessionId} snapshot={snapshot} disabled={saving||dirty||Object.keys(changes).length>0}/>
       <RecentCitations call={call} sessionId={sessionId} snapshot={snapshot} />
       <div className="k-grant-tabs" role="tablist" aria-label="选择范围">
-        {(['library', 'source'] as const).map((k) => {
-          const title = k === 'library' ? '知识库' : '知识源'
-          const count = k === 'library' ? full : sources
+        {(['doc','library', 'source'] as const).map((k) => {
+          const title = k==='doc'?'资料': k === 'library' ? '知识库' : '知识源'
+          const count = k==='doc'?docs.length:k === 'library' ? full : sources
           return (
             <Btn
               key={k}
@@ -434,9 +453,9 @@ function SessionChoices({
           query={query}
           disabled={bulk || saving}
           set={(q) => update({ ...queries, [tab]: q })}
-          hint={library ? '搜索知识库' : '搜索知识源'}
+          hint={tab==='doc'?'搜索资料':library ? '搜索知识库' : '搜索知识源'}
         />
-        <AllMatches
+        {tab==='doc'?<span className="k-hint">选中资料仅关联本会话，移出后仍保存在库中。</span>:<AllMatches
           call={call}
           kind={tab}
           query={query}
@@ -444,9 +463,10 @@ function SessionChoices({
           disabled={bulk || saving}
           lock={loadingAll}
           change={changeAll}
-        />
+        />}
         <div className="k-grant-list scroll" key={tab + page + ':' + query} aria-busy={loading}>
           {items.map((r) => {
+            if(tab==='doc')return <Option key={r.libraryId+r.id} name={r.name} detail={[r.libraryName,r.source,r.code?'源码':'',r.status!=='available'?'不可用':''].filter(Boolean).join(' · ')} checked={has(docs,r)} disabled={saving} change={()=>setDocs(has(docs,r)?docs.filter(d=>!has([d],r)):[...docs,r])} />
             const l = library ? r.id : r.libraryId
             const choice = grants[l] || selected()
             const covered = !library && choice.all
@@ -494,14 +514,14 @@ function SessionChoices({
                   ? '没有匹配项'
                   : library
                     ? '还没有知识库，请先在侧栏创建。'
-                    : '暂无知识源'}
+                    : tab==='doc'?'还没有资料，请添加文件。':'暂无知识源'}
             </p>
           )}
         </div>
         {pager}
       </div>
       <p className="k-hint">
-        {library
+        {tab==='doc'?'已选资料的原文片段可能发送给会话模型。':library
           ? '全选覆盖当前匹配的库。整库含所有知识源、手动资料和今后新增内容。'
           : '全选覆盖当前匹配的知识源，含今后同步的资料。已选整库时，请先在「知识库」取消。'}
       </p>
@@ -509,8 +529,8 @@ function SessionChoices({
       <footer>
         <Btn
           tip="清空当前会话的全部知识库选择"
-          disabled={saving || bulk || (!full && !sources && !kept)}
-          onClick={() =>
+          disabled={saving || bulk || (!full && !sources && !kept && !docs.length)}
+          onClick={() => {setDocs([]);
             setChanges(
               Object.fromEntries(
                 Object.keys(grants).map((key) => [
@@ -518,7 +538,7 @@ function SessionChoices({
                   { ...selected(), includeCode: grants[key].includeCode },
                 ]),
               ),
-            )
+            )}
           }
         >
           清空选择
@@ -534,7 +554,8 @@ function SessionChoices({
   )
 }
 export function ConversationGrant(props: ContextProps) {
-  const { value, error } = useData(props.call, 'grant.session', { sessionId: props.sessionId })
+  const {tick:epoch}=useTransfer(props.call,props.sessionId)
+  const { value, error } = useData(props.call, 'grant.session', { sessionId: props.sessionId },epoch)
   const [saving, lock] = useState(false)
   return (
     <Modal
@@ -548,7 +569,11 @@ export function ConversationGrant(props: ContextProps) {
       {error ? (
         <span role="alert">{error}</span>
       ) : value ? (
+        <>
+
+        <span role="status">{value.tools.includes('knowledge_search')&&value.tools.includes('knowledge_read')?value.count+' 份可用':value.grants.length?'当前会话工具不可用':'未选择资料'}</span>
         <SessionChoices {...props} snapshot={value} saving={saving} lock={lock} />
+        </>
       ) : (
         <p role="status">正在读取…</p>
       )}

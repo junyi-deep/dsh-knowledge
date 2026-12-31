@@ -312,7 +312,7 @@ class KnowledgeHost extends TypertRemoteService {
     try {
       control.throwIfAborted()
       if (
-        (op === 'grant.set' || op === 'grant.batch' || op === 'grant.mode') &&
+        (op === 'grant.pick' || op === 'grant.set' || op === 'grant.batch' || op === 'grant.mode') &&
         this.ctx.agents
           .list()
           .some((a) => a.session.id === input.sessionId && a.session.header.origin === 'subagent')
@@ -325,9 +325,9 @@ class KnowledgeHost extends TypertRemoteService {
           : op === 'session.list'
             ? await sessions(this.ctx, input, control)
             : await this.core.call(op, input, undefined, control)
-      if (op === 'grant.set' || op === 'grant.batch' || op === 'library.delete' || op === 'backup.restore')
+      if (op === 'grant.pick' || op === 'grant.set' || op === 'grant.batch' || op === 'library.delete' || op === 'backup.restore')
         await this.bindings.refresh(
-          (op === 'grant.set' || op === 'grant.batch') && typeof input.sessionId === 'string'
+          (op === 'grant.pick' || op === 'grant.set' || op === 'grant.batch') && typeof input.sessionId === 'string'
             ? input.sessionId
             : undefined,
         )

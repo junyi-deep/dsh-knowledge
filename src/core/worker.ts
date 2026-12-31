@@ -1,3 +1,4 @@
+import { uploadTarget } from './selection.ts'
 import type { Item } from '../sync/types.ts'
 import {
   exclusions,
@@ -509,7 +510,8 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     lock.close()
     return { closed: true }
   }
-  if (op === 'grant.mode' || op === 'grant.batch') return s.tx(() => grantCall(s, op, i))
+  if(op==='grant.target') return s.tx(()=>uploadTarget(catalog,i))
+  if (op === 'grant.pick' || op === 'grant.mode' || op === 'grant.batch') return s.tx(() => grantCall(s, op, i))
   if (op === 'grant.session' || op === 'grant.sources' || op === 'grant.choices') return grantCall(s, op, i)
   if (op === 'storage.status' || op === 'storage.clean') {
     const busy = requests.size > 1 || sync.busy() || graph.busy() || processing.busy()
@@ -592,7 +594,11 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
       cleanup.room(l, i.size, requests.size === 1 && !sync.busy() && !graph.busy() && !processing.busy()),
       '磁盘空间不足。请释放空间后重新选择文件。',
     )
-  if (op.startsWith('import.')) return importCall(catalog, op, i, signal)
+  if (op.startsWith('import.')) {
+    const result=await importCall(catalog,op,i,signal)
+    if(op==='import.finish'&&'id' in result) return {...result,revision:s.row(l,result.id).revision}
+    return result
+  }
   if (op === 'item.reinclude') {
     const result = s.tx(() => reinclude(catalog, i))
     if (result.enabled)
