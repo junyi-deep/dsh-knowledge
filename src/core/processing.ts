@@ -1,3 +1,4 @@
+import { candidate, promoteCandidate } from './candidates.ts'
 import { createHash } from 'node:crypto'
 import { preferences, saveChoice } from '../sync/preferences.ts'
 import { priority } from '../core/demand.ts'
@@ -249,6 +250,8 @@ export class Processing {
     return { version: row?.version || 0, config }
   }
   private quality(l: string, id: string, rev: string): Quality | undefined {
+    const next = candidate(this.s, l, id)
+    if (next?.pendingImage) return next.quality
     return parse(
       this.s.one('SELECT meta FROM kb_extract WHERE libraryId=? AND id=? AND revision=?', l, id, rev)?.meta,
       undefined,
@@ -390,7 +393,7 @@ export class Processing {
       const file = this.s.paths.file(join('libraries', l, 'raw', 'originals', m.hash + '.' + m.format))
       return { file, hash: m.hash }
     }
-    const { file, doc } = await this.sync.checkedFile(l, { id: source, docId: id }, signal)
+    const { file, doc } = await this.sync.checkedFile(l, { id: source, docId: id }, signal, row.pending)
     check(doc.revision === row.revision, '资料已更新，请刷新')
     return { file, hash: doc.hash }
   }
@@ -434,13 +437,16 @@ export class Processing {
       id = j.doc
     this.validate(j, signal)
     check(!s.one('SELECT 1 FROM kb_media_steps WHERE token=? AND error=?', j.token, uncertain), uncertain)
-    const row = s.row(l, id),
-      format = formatOf(row.path)
+    const head = s.row(l, id)
+    const next = candidate(s, l, id)
+    check(!next || next.pendingImage, '新版尚未通过文件校验')
+    const row: Row = next ? { ...head, path: next.path, pending: next } : head
+    const format = formatOf(row.path)
     const bytes = await this.read(row, signal)
     this.validate(j, signal)
     const previous = this.quality(l, id, j.rev)
     const cfg = configSchema.parse(JSON.parse(j.config))
-    let parts: Part[] = s.version(l, id, j.rev).segments as Part[]
+    let parts: Part[] = next ? [] : (s.version(l, id, j.rev).segments as Part[])
     let q: Quality
     if (
       !previous?.pageCount ||
@@ -691,6 +697,7 @@ export class Processing {
     parts.sort((a, b) => pageOf(a) - pageOf(b))
     const text = parts.map((p) => p.text).join('\n\n')
     if (!text.trim() && isImage(format) && blanks.has(1)) {
+      if (next) fail('新版未识别出文字，已保留上次有效版本')
       const message = '图片已识别，未检测到文字。图标或插图可按需授权视觉模型解析。'
       s.tx(() => {
         s.run('UPDATE kb_items SET error=? WHERE libraryId=? AND id=? AND revision=?', message, l, id, j.rev)
@@ -740,13 +747,17 @@ export class Processing {
     q.sparsePages = (q.sparsePages || []).filter((p) => !ocrPages.has(p) && !visionPages.has(p))
     q.level = mediaLevel(q)
     if ((q.level === 'missing' && visionPages.size) || issue || quota) q.level = 'partial'
-    const changed = row.status !== 'available' || s.version(l, id, j.rev).text !== text || newParts.length > 0
+    const changed =
+      !!next || row.status !== 'available' || s.version(l, id, j.rev).text !== text || newParts.length > 0
     const revision = changed ? uid() : j.rev
     this.saving = true
     try {
       s.tx(() => {
         if (changed) {
-          if (j.source !== 'manual') {
+          if (next) {
+            promoteCandidate(s, head, revision, next)
+            this.sync.bump(l)
+          } else if (j.source !== 'manual') {
             check(
               s.run(
                 "UPDATE sync_docs SET status='available',revision=?,error='' WHERE id=? AND sourceId=? AND revision=?",
@@ -767,6 +778,15 @@ export class Processing {
             location: row.location,
             path: row.path,
             url: row.url,
+            ...(next
+              ? {
+                  title: next.title,
+                  location: next.location,
+                  url: next.url,
+                  originalBytes: next.size,
+                  parserVersion: next.parserVersion,
+                }
+              : {}),
             revision,
             text,
             segments: parts,
@@ -875,8 +895,9 @@ export class Processing {
   }
   private list(l: string, source: string, id: string): Row[] {
     const rows = this.s.all(
-      `SELECT p.id,p.libraryId,p.revision,p.sourceId,p.title,p.status,p.path,p.error,e.meta,
+      `SELECT p.id,p.libraryId,p.revision,p.sourceId,p.title,p.status,p.path,p.error,coalesce(json_extract(a.info,'$.quality'),e.meta) meta,
        j.mode,j.token,j.state,j.done,j.total,j.errors,j.message FROM kb_items p
+       LEFT JOIN kb_candidates a ON a.libraryId=p.libraryId AND a.id=p.id
        LEFT JOIN kb_extract e ON e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision
        LEFT JOIN kb_media_jobs j ON j.l=p.libraryId AND j.doc=p.id AND j.rev=p.revision
        WHERE p.libraryId=? AND p.sourceId=? AND ${currentSQL} AND (?='' OR p.id=?)

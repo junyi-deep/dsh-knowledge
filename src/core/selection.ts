@@ -188,15 +188,23 @@ export function recordSelection(
   )
   const before = new Map([...all].map(([l, items]) => [l, JSON.stringify(items)]))
   if (i.reset === true) for (const items of all.values()) for (const p of items) p.focus = false
+  // Explicit additions see surviving grants. Existing focus-only picks
+  // stay focus-only even if their covering grant is gone.
+  for (const { libraryId: l, changes: items } of changes) {
+    const picks = all.get(l)
+    if (!picks) continue
+    for (const { item, add } of items) {
+      if (add) continue
+      const index = picks.findIndex((p) => p.kind === item.kind && p.id === item.id)
+      if (index >= 0) picks.splice(index, 1)
+    }
+  }
   for (const { libraryId: l, changes: items } of changes) {
     s.lib(l)
     const picks = all.get(l) || []
     for (const { item: p, add, focus } of items) {
       const index = picks.findIndex((x) => x.kind === p.kind && x.id === p.id)
-      if (!add) {
-        if (index >= 0) picks.splice(index, 1)
-        continue
-      }
+      if (!add) continue
       if (index >= 0 && picks[index].code === p.code) {
         picks[index].focus = focus
         continue
@@ -291,6 +299,33 @@ export function documentChoices(s: Store, i: Row) {
 // Replacing the upstream location or branch must not transfer a single-file
 // exception to the new material. A rename or schedule edit keeps its identity.
 export function forgetReplacedSource(s: Store, l: string, id: string) {
+  // Remove direct grants as well as picks. Whole-library and tag scopes
+  // continue to follow their own rules. Never promote a narrowed manager.
+  const narrow = (serialized: string) => {
+    const scope = JSON.parse(serialized)
+    const sources: string[] = scope.sourceIds || []
+    const docs: string[] = scope.docIds || []
+    const sourceIds = sources.filter((source) => source !== id)
+    const docIds = docs.filter(
+      (doc) => !s.one('SELECT 1 FROM kb_items WHERE libraryId=? AND sourceId=? AND id=?', l, id, doc),
+    )
+    if (sourceIds.length === sources.length && docIds.length === docs.length) return
+    return JSON.stringify({ ...scope, sourceIds, docIds, schema: undefined })
+  }
+  for (const row of s.all('SELECT * FROM kb_session_scope WHERE libraryId=?', l)) {
+    const scope = narrow(row.scope)
+    if (!scope) continue
+    s.run('UPDATE kb_session_scope SET scope=? WHERE libraryId=? AND session=?', scope, l, row.session)
+    s.run('UPDATE kb_grants SET version=version+1 WHERE libraryId=? AND session=?', l, row.session)
+    bumpSession(s, row.session)
+  }
+  for (const row of s.all(
+    'SELECT a.clientId,a.scope FROM kb_client_scope a JOIN kb_clients c ON a.clientId=c.id WHERE c.libraryId=? AND a.scope IS NOT NULL',
+    l,
+  )) {
+    const scope = narrow(row.scope)
+    if (scope) s.run('UPDATE kb_client_scope SET scope=? WHERE clientId=?', scope, row.clientId)
+  }
   for (const row of s.all('SELECT * FROM kb_session_picks WHERE libraryId=?', l)) {
     const picks: Picked[] = JSON.parse(row.picks)
     const keep = picks.filter((p) => (p.kind === 'source' ? p.id !== id : p.sourceId !== id))

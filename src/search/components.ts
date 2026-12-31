@@ -246,18 +246,28 @@ export class Components {
     this.total = missing.reduce((n, a) => n + a.bytes, 0)
     this.bytes = 0
     if (missing.length && (!this.authorized || this.failures >= 3)) return false
-    const disk = statfsSync(this.root)
-    if (disk.bavail * disk.bsize < 3 * 1024 ** 3) throw new IndexError('空间不足，请至少保留 3 GiB 可用空间')
+    const installEngine =
+      binary !== installedBin ||
+      model.some((item) => sources.get(item) !== join(engineDir, 'model', item.name))
+    if (installEngine || !currentGraph) {
+      // Staging coexists with installed files. Reserve for missing archives,
+      // unpacking, the graph archive copy and the model only when replacing it.
+      const required =
+        this.total +
+        (installEngine ? engine.bytes * 6 + model.reduce((n, item) => n + item.bytes, 0) : 0) +
+        (!currentGraph ? graph.bytes * 10 : 0) +
+        64 * 1024 ** 2
+      const disk = statfsSync(this.root)
+      if (disk.bavail * disk.bsize < required)
+        throw new IndexError('空间不足，请为本次安装预留 ' + Math.ceil(required / 1048576) + ' MiB')
+    }
     if (missing.length) await this.download(sources, signal)
     const dir = mkdtempSync(join(this.root, '.stage-'))
     try {
       let search = engineDir
       let code = graphDir
       const updates: [string, string][] = []
-      if (
-        binary !== installedBin ||
-        model.some((item) => sources.get(item) !== join(engineDir, 'model', item.name))
-      ) {
+      if (installEngine) {
         this.phase = '安装 XERJ 和语义模型'
         search = join(dir, 'engine')
         privateDir(search)

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, type ReactNode } from 'react'
+import { Activity, useState, useEffect, useRef, type ReactNode } from 'react'
 import { Download, ArrowLeft, Square, RefreshCw, PackageOpen } from 'lucide-react'
 import { Btn, Modal } from '../ui'
 import { DownloadNetwork, NetworkSettings } from './Network'
@@ -19,6 +19,7 @@ export function Prepared({
   const picker = useRef<HTMLInputElement>(null)
   const transfer = useRef(false)
   const [state, set] = useState<Row>()
+  const [opened, markOpened] = useState(false)
   const [network, show] = useState(false)
   const [error, warn] = useState('')
   const [cycle, tick] = useState(0)
@@ -29,6 +30,7 @@ export function Prepared({
     async function check() {
       const next = await call('components.status', {}, control.signal).catch((e) => ({ error: e.message }))
       if (control.signal.aborted) return
+      if (next.ready) markOpened(true)
       set(next)
       timer = setTimeout(check, next.ready ? 1700 : 600)
     }
@@ -38,7 +40,6 @@ export function Prepared({
       clearTimeout(timer)
     }
   }, [call, active, cycle])
-  if (state?.ready) return children
   const title = '准备知识库组件'
   async function upload(file?: File) {
     if (!file || transfer.current || state?.busy) return
@@ -102,8 +103,7 @@ export function Prepared({
         <>
           <p>本机 XERJ 和 MiniLM 用于语义检索，CodeGraph 用于分析代码关系。所有知识库共用，不上传资料。</p>
           <p className="k-hint">
-            {state?.platform} {state?.total > 0 ? ' · 需下载 ' + mib(state!.total) : ''} · 请预留 3 GiB
-            可用空间
+            {state?.platform} {state?.total > 0 ? ' · 需下载 ' + mib(state!.total) : ''}
           </p>
           {failure && (
             <p role="alert" className="k-danger">
@@ -168,18 +168,24 @@ export function Prepared({
       )}
     </section>
   )
-  return close ? (
-    <Modal title={title} className="k-prep-modal" close={close}>
-      {body}
-    </Modal>
-  ) : (
-    <div className="dsk-root">
-      <main className="k-prep-page scroll">
-        <section>
-          <h2>{title}</h2>
-          {body}
-        </section>
-      </main>
-    </div>
+  return (
+    <>
+      {opened && <Activity mode={state?.ready ? 'visible' : 'hidden'}>{children}</Activity>}
+      {!state?.ready &&
+        (close ? (
+          <Modal title={title} className="k-prep-modal" close={close}>
+            {body}
+          </Modal>
+        ) : (
+          <div className="dsk-root">
+            <main className="k-prep-page scroll">
+              <section>
+                <h2>{title}</h2>
+                {body}
+              </section>
+            </main>
+          </div>
+        ))}
+    </>
   )
 }

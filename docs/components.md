@@ -4,17 +4,23 @@ DSH 在打开知识库之前检查托管组件。所有库共用本配置的组�
 
 ## 有网设备准备，离线设备安装
 
-**0.9.0 发布页仅提供插件和校验文件。** 本次未附带组件 ZIP。联网时可直接在准备页点「下载并安装」。插件使用固定版本，项目镜像不可用时从 GitHub 上游发行页和 Hugging Face 获取。安装需要系统 `tar` 和至少 3 GiB 可用空间，索引和资料另占空间。发行清单含 macOS、Windows、Linux GNU 的 x64 和 ARM64，实测环境见[验证记录](validation.md)。
+**0.9.0 发布页仅提供插件和校验文件。** 本次未附带组件 ZIP。联网时可直接在准备页点「下载并安装」。插件使用固定版本，项目镜像不可用时从 GitHub 上游发行页和 Hugging Face 获取。安装需要系统 `tar`，按待下载和替换的组件估算可用空间，已有组件通过检查后无需预留安装空间，索引和资料另占空间。发行清单含 macOS、Windows、Linux GNU 的 x64 和 ARM64，实测环境见[验证记录](validation.md)。
 
-准备离线设备时，先在**系统和处理器架构相同**的联网设备上取得本版项目源码，用 Node 24.22.3 或兼容的新版本运行以下命令。请使用空目录，脚本从固定上游下载对应的五个文件，并逐个核对内置摘要。它仅准备知识库组件，首次安装 DSH 插件仍需取得 npm 依赖。
+准备离线设备时，先在联网设备上取得本版项目源码，用 Node 24.22.3 或兼容的新版本运行以下命令。请使用空目录，脚本从固定上游下载对应的五个文件，并逐个核对内置摘要。它仅准备知识库组件，首次安装 DSH 插件仍需取得 npm 依赖。
 
 ```sh
 node scripts/dsh-components.mjs cache .cache/components
 ```
 
+跨平台时，在联网设备上运行下方命令为目标设备生成自用 ZIP。将 `win32-arm64` 换为 `win32-x64`、`darwin-arm64`、`darwin-x64`、`linux-arm64` 或 `linux-x64` 即可切换目标。省略最后一项时采用当前设备的平台。Windows 使用系统 tar，macOS 和 Linux 使用 Info-ZIP。已有五文件缓存时，可将 `DSH_KNOWLEDGE_COMPONENTS` 指向其目录，脚本会重新校验并复用其中匹配的文件。输出目录中已有同名 ZIP 时请换一个目录。
+
+```sh
+node scripts/dsh-components.mjs offline .cache/offline win32-arm64
+```
+
 可以选择任一方式带到目标设备。
 
-- **ZIP 文件**　将下载的 XERJ 归档、CodeGraph 归档、`config.json`、`tokenizer.json`、`model.safetensors` 直接放在 ZIP 根目录，保持文件名和内容不变。不要展开里面的归档。安装 Info-ZIP 后可在项目根目录运行 `zip -0 -j .cache/components.zip .cache/components/*`。在目标设备从会话或侧栏进入知识库，选择「离线安装」或拖入 ZIP。安装不会修改原包。
+- **ZIP 文件**　将下载的 XERJ 归档、CodeGraph 归档、`config.json`、`tokenizer.json`、`model.safetensors` 直接放在 ZIP 根目录，保持文件名和内容不变。不要展开里面的归档。可直接使用上述命令生成的 ZIP。在目标设备从会话或侧栏进入知识库，选择「离线安装」或拖入 ZIP。安装不会修改原包。
 - **本地目录**　将目录复制到目标设备，在启动 DSH 的环境中把 `DSH_KNOWLEDGE_COMPONENTS` 设为该目录的绝对路径。
 
 不执行 PATH 中的同名脚本，不读取用户指定服务的凭据。已安装程序的复用方式见 [XERJ](xerj.md)。退出时未完成的在线下载会保留，重新打开 DSH 后检查并续传。手动取消后需选择「继续安装」。离线包接收未完成时退出 DSH，需重新选择原包。内置摘要和版本以[发行清单](../src/search/manifest.ts)为准，包内的说明不能修改校验规则。

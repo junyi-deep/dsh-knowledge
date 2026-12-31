@@ -1,3 +1,4 @@
+import { undoWindow } from '../shared/retention.ts'
 import { intakeConfig, distinctName, coverage } from './intake.ts'
 import { onSourceSave, editPreference, readPreferences } from './preferences.ts'
 import { contentCounts } from './code.ts'
@@ -87,6 +88,21 @@ export function createSync(env: Environment) {
       !isDeepStrictEqual(execution(old.config), execution(source.config))
     )
   }
+  function saveName(old: Source, config: Source['config'], proof: string) {
+    db.run(
+      'UPDATE sync_sources SET name=?,config=?,proof=?,revision=revision+1,updated=? WHERE id=?',
+      config.name,
+      JSON.stringify(config),
+      proof,
+      Date.now(),
+      old.id,
+    )
+    db.run(
+      "UPDATE sync_runs SET configRev=? WHERE sourceId=? AND status IN ('queued','running')",
+      old.revision + 1,
+      old.id,
+    )
+  }
   function rename(l: string, x: Row) {
     const old = db.source(l, x.id)
     const name = label.parse(x.name)
@@ -98,19 +114,7 @@ export function createSync(env: Environment) {
     )
     const config = { ...old.config, name }
     const proof = old.proof && config.kind === 'git' ? digest(JSON.stringify(config)) : old.proof
-    db.run(
-      'UPDATE sync_sources SET name=?,config=?,proof=?,revision=revision+1,updated=? WHERE id=?',
-      name,
-      JSON.stringify(config),
-      proof,
-      Date.now(),
-      old.id,
-    )
-    db.run(
-      "UPDATE sync_runs SET configRev=? WHERE sourceId=? AND status IN ('queued','running')",
-      old.revision + 1,
-      old.id,
-    )
+    saveName(old, config, proof)
     db.bump(l)
     return { id: old.id, revision: old.revision + 1 }
   }
@@ -119,6 +123,8 @@ export function createSync(env: Environment) {
     const config = intake ? intakeConfig(x.intake) : configuration.parse(x.config)
     if (config.kind === 'wiki') config.content = 'docs'
     const old = x.id ? db.source(l, x.id) : undefined
+    if (old?.config.kind === 'wiki')
+      ensure(old.config.mode === config.mode, '如需更改同步模式，请添加新来源，以保留原有资料')
     if (!intake && config.kind !== 'wiki' && x.config.codeSemantic === undefined)
       config.codeSemantic = old ? old.config.codeSemantic === true : true
     if (config.kind === 'local') config.projectRules = old ? old.config.projectRules : true
@@ -290,8 +296,8 @@ export function createSync(env: Environment) {
       const old = db.source(l, id)
       guard(old, { expectedRevision: source.revision })
       if (requiresScheduleConsent(old, source)) ensure(x.allowScript === true, '请确认允许现有计划执行此脚本')
+      ensure(old.config.mode === c.mode, '如需更改同步模式，请添加新来源')
       if (old.reconnect != null) {
-        ensure(old.config.mode === c.mode, '重新连接时请保留原同步模式')
         if (c.kind === 'git')
           ensure(
             old.config.branch === c.branch && old.config.subdir === c.subdir,
@@ -311,24 +317,9 @@ export function createSync(env: Environment) {
         isDeepStrictEqual({ ...old.config, name: c.name }, c)
       if (sameAccess) {
         if (old.config.name === c.name) revision = source.revision
-        else {
-          db.run(
-            'UPDATE sync_sources SET name=?,config=?,proof=?,revision=revision+1,updated=? WHERE id=?',
-            c.name,
-            JSON.stringify(c),
-            proof,
-            now,
-            id,
-          )
-          db.run(
-            "UPDATE sync_runs SET configRev=? WHERE sourceId=? AND status IN ('queued','running')",
-            revision,
-            id,
-          )
-        }
+        else saveName(old, c, proof)
       } else {
         runner.stopSource(id)
-        const reset = old.config.mode !== c.mode
         db.run(
           `UPDATE sync_sources SET name=?,config=?,proof=?,enabled=?,revision=revision+1,lease=lease+1,
         cursor=?,updated=?,latestId=NULL,reconnect=NULL WHERE libraryId=? AND id=?`,
@@ -336,7 +327,7 @@ export function createSync(env: Environment) {
           JSON.stringify(c),
           proof,
           x.enabled === false ? 0 : 1,
-          reset ? null : old.cursor,
+          old.cursor,
           now,
           l,
           id,
@@ -650,7 +641,7 @@ export function createSync(env: Environment) {
               ? db.rows(
                   'SELECT id,name,removed FROM kb_removed_sources WHERE libraryId=? AND removed>? ORDER BY removed DESC',
                   l,
-                  Date.now() - 300000,
+                  Date.now() - undoWindow,
                 )
               : [],
           }
@@ -750,7 +741,8 @@ export function createSync(env: Environment) {
   }
   return {
     call,
-    checkedFile: (l: string, x: Row, signal: AbortSignal) => checkedDocument(db, env, l, x, signal),
+    checkedFile: (l: string, x: Row, signal: AbortSignal, candidate?: Row) =>
+      checkedDocument(db, env, l, x, signal, candidate),
     bump: (l: string) => db.bump(l),
     busy: () => requests.size > 0 || runner.busy(),
     start: () => {

@@ -184,7 +184,9 @@ async function ports() {
 function room(dir: string, writing = false) {
   const d = statfsSync(dir),
     bytes = d.bavail * d.bsize
-  if (bytes < 3 * GiB) throw new IndexError('剩余空间不足 3 GiB，请先清理磁盘或使用已有服务')
+  // A startup probe creates only a throwaway empty index. Leave the
+  // service's real disk check in force and reserve bulk capacity on writes.
+  if (writing && bytes < 3 * GiB) throw new IndexError('剩余空间不足 3 GiB，请先清理磁盘或使用已有服务')
   // Use the default 5% reserve on smaller disks. Large disks retain at least 8 GiB.
   const threshold = Math.max(95, Math.min(98, Math.floor(100 - (800 * GiB) / (d.bsize * d.blocks))))
   const reserve = (d.blocks * d.bsize * (100 - threshold)) / 100

@@ -28,6 +28,17 @@ await runSession([
     await replace(Buffer.from('新版 NOVA782'))
     await reader.getByText(/NOVA782/).waitFor()
     assert.doesNotMatch(await reader.innerText(), /NOVA701/)
+    await click('关闭详情')
+    await click('添加资料')
+    await page.getByLabel('选择本地文档').setInputFiles({
+      ...file(Buffer.from('首版 NOVA701')),
+      name: '留档.txt',
+    })
+    await click('确认加入本库')
+    await reader.getByText(/NOVA701/).waitFor()
+    await click('关闭详情')
+    await click('打开「结算.txt」')
+    await reader.getByText(/NOVA782/).waitFor()
     await click('管理资料有效性与收录')
     await page.getByRole('menuitem', { name: '恢复上一版' }).click()
     await reader.getByText(/NOVA701/).waitFor()
@@ -35,6 +46,7 @@ await runSession([
   async function restart({ page, click, button }) {
     await click('知识库')
     await button('打开「结算.txt」').waitFor({ timeout: 30000 })
+    await button('打开「留档.txt」').waitFor()
     await click('打开「结算.txt」')
     await page
       .locator('.k-reader')

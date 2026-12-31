@@ -65,6 +65,18 @@ await runSession(async function imageRevision({ page, click, button, field, fixt
     .first()
     .waitFor()
   await checkText('ORBIT')
+  const ocr = async (value) => {
+    await click('查看知识源详情 巡检表')
+    await page.getByLabel('此来源本机识别').selectOption(value)
+    await page.getByText('偏好已保存', { exact: true }).waitFor()
+    await click('返回上一级')
+  }
+  await ocr('off')
+  writeFileSync(path, await scan('PENDING 3812'))
+  await click('立即同步 巡检表')
+  await changed.waitFor()
+  await checkText('ORBIT')
+  await ocr('on')
   writeFileSync(path, await scan('SATURN 7352'))
   await click('立即同步 巡检表')
   await readable('SATURN')

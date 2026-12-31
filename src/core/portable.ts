@@ -1,4 +1,5 @@
 import { exportPreferences, portablePreferences } from './portable-preferences.ts'
+import { candidate } from './candidates.ts'
 import { basename } from 'node:path'
 import { lstatSync } from 'node:fs'
 import { z } from 'zod'
@@ -37,6 +38,19 @@ const document = z.strictObject({
   key: z.string().max(8192),
   fingerprint: z.union([digest, z.literal('')]),
   remote: z.string().max(2048),
+  pending: z
+    .strictObject({
+      ...asset.shape,
+      format: z.string().regex(/^[a-z0-9]{1,16}$/),
+      key: z.string().max(512),
+      title: z.string().max(4096),
+      remote: z.string().max(2048),
+      location: z.string().max(8192),
+      url: z.string().max(8192),
+      tags: z.array(z.string().max(100)).max(80),
+      upstreamExpired: z.boolean(),
+    })
+    .optional(),
   content: z.discriminatedUnion('kind', [
     z.strictObject({
       kind: z.literal('original'),
@@ -135,7 +149,8 @@ export function snapshot(s: Store, only?: string) {
    LEFT JOIN kb_imports f USING(libraryId,id)
    LEFT JOIN kb_versions v USING(libraryId,id,revision)
    LEFT JOIN sync_docs m ON m.sourceId=p.sourceId AND m.id=p.id
-   WHERE p.libraryId=? AND p.kind='doc' AND p.status<>'deleted' ORDER BY p.id`,
+   WHERE p.libraryId=? AND p.kind='doc' AND p.status<>'deleted'
+   AND (p.status<>'excluded' OR EXISTS(SELECT 1 FROM sync_sources src WHERE src.id=p.sourceId AND src.deleted=0)) ORDER BY p.id`,
       l,
     )
     const kept = new Set(rows.map((r) => r.id))
@@ -172,6 +187,29 @@ export function snapshot(s: Store, only?: string) {
         url: cleanURL(p.url),
       }
       if (p.ownership === 'synced') return { ...meta, content: { kind: 'external' } }
+      const update = candidate(s, l, p.id)
+      let pending
+      if (update) {
+        check(
+          !update.external && originalKey(s, l, update.path) && lstatSync(update.path).size === update.size,
+          '待提取原件缺失',
+        )
+        paths.set(update.hash, update.path)
+        files.set(update.hash, update.size)
+        const { hash, format, size, key, title, remote, location, tags, upstreamExpired } = update
+        pending = {
+          hash,
+          format,
+          size,
+          key,
+          title,
+          remote,
+          location,
+          url: cleanURL(update.url),
+          tags: tags || [],
+          upstreamExpired: !!upstreamExpired,
+        }
+      }
       const original = !!(p.path || p.hash)
       const file = original ? originalKey(s, l, p.path) : p.file
       check(file, '托管原件记录缺失，请核对「' + title + '」')
@@ -188,6 +226,7 @@ export function snapshot(s: Store, only?: string) {
       files.set(hash, info.size)
       return {
         ...meta,
+        pending,
         content: {
           kind: original ? 'original' : 'body',
           hash,
@@ -263,7 +302,8 @@ export function snapshot(s: Store, only?: string) {
           "SELECT name,rule FROM kb_rules WHERE libraryId=? AND json_extract(rule,'$.kind')='doc' ORDER BY name",
           l,
         )
-        .map(({ name, rule }) => ({ name, rule: JSON.parse(rule) })),
+        .map(({ name, rule }) => ({ name, rule: JSON.parse(rule) }))
+        .filter(({ rule }) => !rule.sourceId || included.has(rule.sourceId)),
     }
   })
   const result = archive.safeParse({
@@ -324,7 +364,6 @@ export function validate(data: Manifest) {
     for (const d of lib.decisions) check(docs.has(d.doc), invalid)
     const chain = new Map<string, string>()
     const keys: string[] = []
-    const imports: string[] = []
     for (const p of lib.documents) {
       const src = configs.get(p.sourceId),
         file = p.content
@@ -346,15 +385,19 @@ export function validate(data: Manifest) {
         else check(file.kind === 'external', invalid)
       } else {
         check(!p.key && file.kind !== 'external', invalid)
-        if (file.kind === 'original') imports.push(file.hash + '.' + file.format)
       }
       check(!p.excluded || file.kind === 'external', invalid)
+      if (p.pending) {
+        const q = p.pending
+        check(file.kind === 'original' && (!src || p.key === q.key) && cleanURL(q.url) === q.url, invalid)
+        check(!needed.has(q.hash) || needed.get(q.hash) === q.size, invalid)
+        needed.set(q.hash, q.size)
+      }
       if (file.kind === 'external') continue
       check(!needed.has(file.hash) || needed.get(file.hash) === file.size, invalid)
       needed.set(file.hash, file.size)
     }
     unique(keys)
-    unique(imports)
     const visited = new Set<string>()
     for (const id of chain.keys()) {
       let current: string | undefined = id

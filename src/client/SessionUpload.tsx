@@ -1,7 +1,7 @@
 import { useRef, useState, useSyncExternalStore } from 'react'
 import { FilePlus2 } from 'lucide-react'
 import { Btn } from '../ui'
-import { fileTypes, importFile } from './upload'
+import { fileTypes, importFile, recordBatch } from './upload'
 import type { Call, Row } from './common'
 
 type Transfer = { control?: AbortController; progress?: string; issues?: string[]; tick: number }
@@ -56,12 +56,17 @@ export function SessionUpload({
         { sessionId, expectedRevision, libraryId, explicit: !!target },
         signal,
       )
+      const ids = await recordBatch(call, library.id, files, signal, snapshot.unfinished, {
+        sessionId,
+        expectedRevision,
+      })
       let reset = true
       for (const [index, file] of files.entries()) {
         if (signal.aborted) break
         try {
           const result = await importFile(call, library.id, file, {
             signal,
+            entryId: ids[index],
             conversation: { sessionId, expectedRevision, reset },
             onProgress: (n) => publish(`${index + 1}/${files.length} · ${n}%`),
           })
@@ -137,6 +142,17 @@ export function SessionUpload({
           </>
         )}
       </div>
+      {!control && !!snapshot.unfinished?.length && (
+        <section aria-label="会话尚未接收的文件" className="scroll k-upload-issues">
+          <b>请重新选择未接收的文件</b>
+          {snapshot.unfinished.map((file: Row) => (
+            <div key={file.entryId}>
+              {file.name} · {file.size} 字节 ·{' '}
+              {snapshot.libraries.find((lib: Row) => lib.id === file.libraryId)?.name || '原保存位置已不可用'}
+            </div>
+          ))}
+        </section>
+      )}
       {!!issues?.length && (
         <div role="alert" className="scroll k-upload-issues">
           {issues.map((e, n) => (

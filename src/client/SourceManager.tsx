@@ -736,12 +736,18 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                 {field('interpreter', '解释器', 'node 或 python3')}
                 <div className="sync-field">
                   <span>同步模式</span>
-                  <Select
-                    label="同步模式"
-                    value={c.mode}
-                    options={{ full: '全量快照', delta: '增量变更' }}
-                    change={(v) => change('mode', v)}
-                  />
+                  {row.id ? (
+                    <span>
+                      {c.mode === 'delta' ? '增量变更' : '全量快照'} · 如需更改同步模式，请添加新来源
+                    </span>
+                  ) : (
+                    <Select
+                      label="同步模式"
+                      value={c.mode}
+                      options={{ full: '全量快照', delta: '增量变更' }}
+                      change={(v) => change('mode', v)}
+                    />
+                  )}
                 </div>
               </div>
               {field('cwd', '工作目录', '默认使用脚本所在目录')}

@@ -2,7 +2,7 @@
 // Repository, delta provider and availability failures are external fixtures.
 import { runSession } from './dsh-ui-test.mjs'
 import { execFileSync } from 'node:child_process'
-import { writeFileSync, renameSync, unlinkSync } from 'node:fs'
+import { writeFileSync, renameSync, unlinkSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 
@@ -57,12 +57,35 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
     .getByText(/ALTA883/)
     .waitFor()
   await click('关闭详情')
-  writeFileSync(input, JSON.stringify([{ ...doc, revision: '2', expired: true }]))
+  const broken = '<script>/* pending ALTA912 */</script>'
+  writeFileSync(
+    input,
+    JSON.stringify([{ ...doc, revision: '2', expired: true, format: 'html', content: broken }]),
+  )
   await click('查看知识源')
   await click('立即同步 变更流')
-  await result('变更流', /1 份变更|格式无效/)
+  await result('变更流', /1 份提取失败/)
   await click('打开「上游资料」')
   await page.locator('.k-reader').getByText('已过期', { exact: true }).waitFor()
+  renameSync(script, script + '.offline')
+  await click('重新提取此份资料')
+  await page.getByText(/重试后仍无法提取。.*没有可提取的文字/).waitFor()
+  renameSync(script + '.offline', script)
+  await click('关闭详情')
+  writeFileSync(input, '[]')
+  await click('查看知识源')
+  await click('立即同步 变更流')
+  await result('变更流', /无变更/)
+  await click('查看知识源')
+  await click('查看知识源详情 变更流')
+  await click('移除知识源')
+  await click('查看回收站')
+  await click('恢复「上游资料」')
+  await click('打开「上游资料」')
+  await page
+    .locator('.k-reader')
+    .getByText(/ALTA883/)
+    .waitFor()
   await click('关闭详情')
   const repo = join(fixture.cwd, '库')
   const git = (...args) =>
@@ -100,11 +123,59 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
   await result('远端分支', /检查|失败|无法|不可用/)
   await button('打开「说明.md」').waitFor()
   renameSync(repo + '离线', repo)
+  await click('打开「留存.md」')
+  await click('管理资料有效性与收录')
+  await page.getByRole('menuitem', { name: '排除此资料' }).click()
+  await button('打开「留存.md」').waitFor({ state: 'hidden' })
+  git('-C', repo, 'mv', '留存.md', '改名.md')
+  git('-C', repo, 'commit', '-m', 'rename')
+  for (let n = 0; n < 2; n++) {
+    await click('查看知识源')
+    await click('立即同步 远端分支')
+    await result('远端分支', /无变更/)
+    await button('打开「说明.md」').waitFor()
+    assert.equal(await button('打开「改名.md」').count(), 0)
+  }
+  writeFileSync(join(repo, '其他.md'), '保留一份')
+  git('-C', repo, 'add', '.')
   unlinkSync(file)
   git('-C', repo, 'commit', '-am', 'v2')
   await click('查看知识源')
   await click('立即同步 远端分支')
-  await result('远端分支', /1 份变更/)
-  await button('打开「留存.md」').waitFor()
+  await result('远端分支', /2 份变更/)
+  await button('打开「其他.md」').waitFor()
   assert.equal(await button('打开「说明.md」').count(), 0)
+  await click('查看知识源')
+  await click('查看知识源详情 远端分支')
+  await click('移除知识源')
+  await click('知识库设置')
+  await click('查看数据管理')
+  await click('导出知识库')
+  await field('导出目录').fill(fixture.cwd)
+  await click('生成迁移文件')
+  await page
+    .getByText(/已导出至/)
+    .first()
+    .waitFor()
+  const pkg = join(
+    fixture.cwd,
+    readdirSync(fixture.cwd).find((n) => n.endsWith('.dshkb')),
+  )
+  for (const content of [broken, doc.content]) assert(readFileSync(pkg).includes(content))
+  await click('导入知识库')
+  await field('迁移文件路径').fill(pkg)
+  await click('检查迁移文件')
+  await click('确认导入')
+  await page
+    .getByText(/已导入/)
+    .first()
+    .waitFor()
+  await click('切换知识库')
+  await click('上游有效性（副本）')
+  await click('打开「上游资料」')
+  await page
+    .locator('.k-reader')
+    .getByText(/ALTA883/)
+    .waitFor()
+  await page.locator('.k-reader').getByText('已过期', { exact: true }).waitFor()
 })

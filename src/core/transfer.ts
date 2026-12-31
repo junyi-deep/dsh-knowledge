@@ -163,7 +163,8 @@ function decode(fd: number) {
 // occur only once in the package but consume space on every selected tree.
 function estimate(lib: Manifest['libraries'][number]) {
   const files = new Map<string, number>()
-  for (const { content } of lib.documents) {
+  for (const { content, pending } of lib.documents) {
+    if (pending) files.set(pending.hash + '.' + pending.format, pending.size)
     if (content.kind !== 'external')
       files.set(content.hash + (content.kind === 'original' ? '.' + content.format : ''), content.size)
   }

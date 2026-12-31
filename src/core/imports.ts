@@ -1,3 +1,5 @@
+import { candidate, promoteCandidate } from './candidates.ts'
+import type { createSync } from '../sync/index.ts'
 import { grantCall } from './grants.ts'
 import { uploadTarget } from './selection.ts'
 import { fileLimitBytes } from '../shared/file-limits.ts'
@@ -9,9 +11,7 @@ import {
   lstatSync,
   type BigIntStats,
   rmdirSync,
-  renameSync,
   rmSync,
-  writeFileSync,
 } from 'node:fs'
 import { basename, join } from 'node:path'
 import { extract, formatOf, readStable } from '../sync/files.ts'
@@ -28,6 +28,7 @@ import { language } from '../sync/code.ts'
 const max = fileLimitBytes
 type Receipt = { check: () => void; connect: (id: string) => void }
 type Transfer = {
+  entryId?: string
   session?: { sessionId: string; expectedRevision: number; reset: boolean }
   s: Store
   identity?: string
@@ -69,11 +70,27 @@ function clearStage(s: Store, dir: string) {
     // A replaced or offline cache must not be traversed during cleanup.
   }
 }
+export function initIntake(s: Store) {
+  s.tx(() => {
+    const legacy =
+      s.one("SELECT 1 FROM pragma_table_info('kb_intake_pending') WHERE name='name'") &&
+      !s.one("SELECT 1 FROM pragma_table_info('kb_intake_pending') WHERE name='entryId'")
+    if (legacy)
+      s.db.exec(
+        'DROP TRIGGER IF EXISTS intake_drop; ALTER TABLE kb_intake_pending RENAME TO kb_intake_legacy;',
+      )
+    s.db.exec(`CREATE TABLE IF NOT EXISTS kb_intake_stage(path TEXT PRIMARY KEY,identity TEXT);
+      CREATE TABLE IF NOT EXISTS kb_intake_pending(entryId TEXT PRIMARY KEY,l TEXT,name TEXT,size INTEGER,added INTEGER,session TEXT);
+      CREATE INDEX IF NOT EXISTS kb_intake_session ON kb_intake_pending(session,l,added);
+      CREATE TRIGGER IF NOT EXISTS intake_drop AFTER UPDATE OF deleted ON kb_libraries WHEN NEW.deleted=1
+        BEGIN DELETE FROM kb_intake_pending WHERE l=NEW.id; END;`)
+    if (legacy)
+      s.db
+        .exec(`INSERT INTO kb_intake_pending SELECT lower(hex(randomblob(16))),l,name,size,added,'' FROM kb_intake_legacy;
+      DROP TABLE kb_intake_legacy;`)
+  })
+}
 export function sweepUploads(s: Store) {
-  s.db.exec(`CREATE TABLE IF NOT EXISTS kb_intake_stage(path TEXT PRIMARY KEY,identity TEXT);
-    CREATE TABLE IF NOT EXISTS kb_intake_pending(l TEXT,name TEXT,size INTEGER,added INTEGER, PRIMARY KEY(l,name,size));
-    CREATE TRIGGER IF NOT EXISTS intake_drop AFTER UPDATE OF deleted ON kb_libraries WHEN NEW.deleted=1
-      BEGIN DELETE FROM kb_intake_pending WHERE l=NEW.id; END;`)
   for (const row of s.all('SELECT path FROM kb_intake_stage')) clearStage(s, row.path)
 }
 function temp(s: Store) {
@@ -94,10 +111,10 @@ function original(s: Store, l: string, hash: string, format: string) {
 }
 function duplicate(s: Store, l: string, hash: string, format: string) {
   return s.one(
-    `SELECT p.id,p.title,p.status,p.error,json_extract(e.meta,'$.parserVersion') parserVersion, json_extract(e.meta,'$.level')='partial' partial,1 AS duplicate
+    `SELECT p.id,p.title,p.status,p.error,json_extract(e.meta,'$.parserVersion') parserVersion, json_extract(e.meta,'$.level') IN ('partial','sparse') partial,1 AS duplicate
     FROM kb_imports f JOIN kb_items p ON f.libraryId=p.libraryId AND f.id=p.id
     LEFT JOIN kb_extract e ON e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision
-    WHERE f.libraryId=? AND f.hash=? AND f.format=?`,
+    WHERE f.libraryId=? AND f.hash=? AND f.format=? ORDER BY (p.status='deleted'),p.updated DESC,p.id LIMIT 1`,
     l,
     hash,
     format,
@@ -106,7 +123,7 @@ function duplicate(s: Store, l: string, hash: string, format: string) {
 async function collect(
   catalog: Catalog,
   l: string,
-  t: { name: string; dir: string },
+  t: { name: string; dir: string; entryId?: string },
   file: string,
   signal: AbortSignal,
   previous?: Row,
@@ -127,6 +144,8 @@ async function collect(
     location: '托管副本 · ' + t.name,
     title: t.name,
     revision: uid(),
+    restoring: previous?.restoring,
+    upstreamExpired: previous?.expired,
     parserVersion: parserVersion(format),
     requestOCR: ocr,
     path,
@@ -166,17 +185,8 @@ async function collect(
     return { ...prior, duplicate: true }
   }
   function storeOriginal() {
-    const target = original(s, l, hash, format)
-    if (!existsSync(target)) {
-      mkdirSync(join(target, '..'), { recursive: true, mode: 0o700 })
-      const tmp = target + '.' + uid()
-      try {
-        writeFileSync(tmp, bytes, { flag: 'wx', mode: 0o600, flush: true })
-        renameSync(tmp, target)
-      } finally {
-        rmSync(tmp, { force: true })
-      }
-    } else check(hashData(target) === hash, '已有托管副本内容改变，请检查存储')
+    s.publishFile(join('libraries', l, 'raw', 'originals', hash + '.' + format), bytes, hash)
+    s.write(l, id, item.revision, 'doc', item.text)
   }
   if (!previous && !update && !prior) {
     // Commit the verified original and a durable parser intent together.
@@ -195,7 +205,7 @@ async function collect(
         status: 'error',
         error: '原件已接收，正在提取正文',
       })
-      s.run('DELETE FROM kb_intake_pending WHERE l=? AND name=? AND size=?', l, t.name, bytes.length)
+      if (t.entryId) s.run('DELETE FROM kb_intake_pending WHERE l=? AND entryId=?', l, t.entryId)
       receipt?.connect(id)
       return { ...s.row(l, id), format, hash }
     })
@@ -251,7 +261,98 @@ async function collect(
     }
   })
 }
-export async function importCall(catalog: Catalog, op: string, i: Row, signal: AbortSignal) {
+// This path never schedules a scan or executes a provider script. A pending
+// delta is durable even on a disconnected machine with no provider installed.
+export async function retryOne(c: Catalog, sync: ReturnType<typeof createSync>, i: Row, signal: AbortSignal) {
+  const s = c.s,
+    l = i.libraryId,
+    id = required(i.id)
+  const row = s.row(l, id)
+  const { sourceId } = row
+  const pending = candidate(s, l, id)
+  check(
+    row.version === i.expectedRevision &&
+      row.revision === i.revision &&
+      !['deleted', 'excluded', 'missing'].includes(row.status),
+    '资料已更新，请刷新后重试',
+  )
+  const head = s.one('SELECT * FROM sync_docs WHERE sourceId=? AND id=?', sourceId, id)
+  const input = pending || head
+  check(input && !input.pendingImage, '请在图片识别中处理此文件')
+  const src =
+    sourceId === 'manual'
+      ? undefined
+      : s.one(
+          'SELECT revision,enabled,kind FROM sync_sources WHERE libraryId=? AND id=? AND deleted=0',
+          l,
+          sourceId,
+        )
+  check(sourceId === 'manual' || src, '知识源已移除')
+  const verify = () => {
+    signal.throwIfAborted()
+    s.lib(l)
+    check(
+      s.row(l, id).version === row.version &&
+        (!src ||
+          s.one(
+            'SELECT 1 FROM sync_sources WHERE id=? AND revision=? AND deleted=0',
+            sourceId,
+            src.revision,
+          )),
+      '资料或来源已更改，请刷新后再试',
+    )
+    check(!s.one("SELECT 1 FROM sync_runs WHERE sourceId=? AND status='running'", sourceId), '请等待同步完成')
+  }
+  verify()
+  const managed = s.one(
+    "SELECT 1 FROM kb_lifecycle WHERE libraryId=? AND id=? AND ownership='managed'",
+    l,
+    id,
+  )
+  if (!managed) {
+    check(src?.enabled, '知识源已停用')
+    await sync.checkedFile(l, { id: sourceId, docId: id }, signal, pending)
+  }
+  const format = formatOf(input.path)
+  if (managed) check(input.path === original(s, l, input.hash, format), '托管原件位置异常')
+  const stable = await readStable(input.path, max, signal)
+  check(stable.hash === input.hash, '原件发生变化，请在来源中同步新版')
+  const dir = temp(s)
+  try {
+    const result = await extract(
+      { key: input.key, title: input.title, location: input.location, hash: input.hash, format },
+      stable.bytes,
+      dir,
+      signal,
+    )
+    verify()
+    const revision = uid()
+    const metadata = JSON.parse(head?.metadata || '[]')
+    const next = {
+      ...input,
+      format,
+      size: stable.bytes.length,
+      tags: input.tags ?? (Array.isArray(metadata) ? metadata : metadata.tags),
+      upstreamExpired: pending ? pending.upstreamExpired : !!metadata.expired,
+      parserVersion: parserVersion(format),
+    }
+    s.tx(() => {
+      const data = promoteCandidate(s, row, revision, next)
+      c.ingest({ ...data, libraryId: l, sourceId, id, revision, ...result })
+      if (src) sync.bump(l)
+    })
+    return { id, status: 'available' }
+  } finally {
+    clearStage(s, dir)
+  }
+}
+export async function importCall(
+  catalog: Catalog,
+  op: string,
+  i: Row,
+  signal: AbortSignal,
+  restore?: { expired: boolean },
+) {
   const s = catalog.s,
     l = i.libraryId
   s.paths.require('library', l)
@@ -279,21 +380,39 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
       )
     const dir = temp(s)
     try {
-      return await collect(catalog, l, { name: row.title, dir }, path, signal, { ...row, ...meta }, ocr)
+      return await collect(
+        catalog,
+        l,
+        { name: row.title, dir },
+        path,
+        signal,
+        { ...row, ...meta, restoring: !!restore, expired: restore?.expired },
+        ocr,
+      )
     } finally {
       clearStage(s, dir)
     }
   }
   if (op === 'import.pending')
-    return { items: s.all('SELECT name,size FROM kb_intake_pending WHERE l=? ORDER BY added LIMIT 100', l) }
+    return {
+      items: s.all(
+        "SELECT entryId,name,size,session<>'' AS conversation FROM kb_intake_pending WHERE l=? ORDER BY added,rowid LIMIT 500",
+        l,
+      ),
+    }
   if (op === 'import.dismiss') {
-    s.run('DELETE FROM kb_intake_pending WHERE l=? AND name=? AND size=?', l, required(i.name, 256), i.size)
+    s.run('DELETE FROM kb_intake_pending WHERE l=? AND entryId=?', l, required(i.entryId))
     return { ok: true }
   }
   if (op === 'import.batch') {
     check(Array.isArray(i.files) && i.files.length <= 500, '单次最多记录 500 份文件')
     return s.tx(() => {
+      const session = i.sessionId === undefined ? '' : required(i.sessionId, 256)
+      if (session)
+        uploadTarget(catalog, { libraryId: l, sessionId: session, expectedRevision: i.expectedRevision })
+      const ids: (string | null)[] = []
       for (const entry of i.files) {
+        ids.push(null)
         if (
           typeof entry?.name !== 'string' ||
           !entry.name.trim() ||
@@ -305,15 +424,30 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
           language(entry.name)
         )
           continue
-        s.run(
-          'INSERT OR IGNORE INTO kb_intake_pending VALUES(?,?,?,?)',
-          l,
-          entry.name.trim(),
-          entry.size,
-          Date.now(),
-        )
+        const existing =
+          entry.entryId &&
+          s.one(
+            'SELECT entryId FROM kb_intake_pending WHERE entryId=? AND l=? AND name=? AND size=? AND session=?',
+            entry.entryId,
+            l,
+            entry.name.trim(),
+            entry.size,
+            session,
+          )
+        const id = existing?.entryId || uid()
+        if (!existing)
+          s.run(
+            'INSERT INTO kb_intake_pending VALUES(?,?,?,?,?,?)',
+            id,
+            l,
+            entry.name.trim(),
+            entry.size,
+            Date.now(),
+            session,
+          )
+        ids[ids.length - 1] = id
       }
-      return { ok: true }
+      return { ids }
     })
   }
   if (op === 'import.begin') {
@@ -334,7 +468,20 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
           }
     if (session) uploadTarget(catalog, { libraryId: l, ...session })
     const token = uid()
+    if (i.entryId)
+      check(
+        s.one(
+          'SELECT 1 FROM kb_intake_pending WHERE entryId=? AND l=? AND name=? AND size=? AND session=?',
+          i.entryId,
+          l,
+          name,
+          i.size,
+          session?.sessionId || '',
+        ),
+        '接收清单已更改，请重新选择',
+      )
     uploads.set(token, {
+      entryId: i.entryId,
       session,
       s,
       libraryId: l,
@@ -422,7 +569,7 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
       })
     }
     if (selectionVersion != null) result.selectionVersion = selectionVersion
-    if (!row) s.run('DELETE FROM kb_intake_pending WHERE l=? AND name=? AND size=?', l, t.name, t.size)
+    if (!row && t.entryId) s.run('DELETE FROM kb_intake_pending WHERE l=? AND entryId=?', l, t.entryId)
     return result
   } finally {
     clearStage(t.s, t.dir)

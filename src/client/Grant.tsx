@@ -343,6 +343,7 @@ function SessionChoices({
 }: ContextProps & { snapshot: Row; saving: boolean; lock: (busy: boolean) => void }) {
   const [tab, setTab] = useState<(typeof tabs)[number]>('doc')
   const [queries, update] = useState({ library: '', source: '', doc: '', project: '' })
+  const [baseVersion] = useState(snapshot.version)
   const [initial] = useState<Row[]>(() => snapshot.grants.flatMap((g: Row) => g.picked || []))
   const [picks, choose] = useState(initial)
   const [clear, revoke] = useState(false)
@@ -399,7 +400,7 @@ function SessionChoices({
       try {
         await call('grant.pick', {
           sessionId,
-          expectedRevision: snapshot.version,
+          expectedRevision: baseVersion,
           strict,
           clear,
           groups: [...groups].map(([libraryId, changes]) => ({ libraryId, changes })),
