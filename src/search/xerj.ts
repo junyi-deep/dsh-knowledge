@@ -142,6 +142,11 @@ export function xerj(url: string, key: string, signal: AbortSignal, timeout = 30
         throw new IndexError('服务未返回 XERJ 版本信息')
       return version
     },
+    async remove(index: string) {
+      if (!/^dshkb-[a-f0-9]{24}-doc$/.test(index)) throw new IndexError('无效的本机索引标识')
+      const result = await request('/' + index, 'DELETE', undefined, true)
+      if (result && !result.acknowledged) throw new IndexError('未能确认本机索引清理')
+    },
     async create(index: string) {
       const response = await request('/' + index, 'PUT', {
         mappings: {

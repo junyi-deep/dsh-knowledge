@@ -11,7 +11,7 @@ import { pullGit, pullWiki } from './remote.ts'
 import { upcoming, type Timing } from './time.ts'
 import { ensure, SyncFailure } from './process.ts'
 import { digest, type Environment, type RecordData, type Source } from './types.ts'
-import { clearStage, libraryRoot, storage } from './storage.ts'
+import { clearStage, stageFor, libraryRoot, storage } from './storage.ts'
 
 const storageColumns = [
   'id',
@@ -405,8 +405,10 @@ export class Runner {
               )
             : undefined,
       }
+      if (config.kind !== 'local')
+        ensure(this.env.hasRoom?.(l, this.active.size <= 1) !== false, '磁盘空间不足')
       phase = '拉取'
-      if (config.kind !== 'local') stage = paths.cachePath('staging', row.id)
+      if (config.kind !== 'local') stage = stageFor(this.env, row.id, paths.cachePath('staging', row.id))
       let snapshot = await (config.kind === 'local'
         ? scan(ctx, revisionInspector(this.env, source, previous))
         : config.kind === 'wiki'
@@ -453,7 +455,9 @@ export class Runner {
       this.db.run("UPDATE sync_runs SET phase='提取' WHERE id=?", row.id)
       phase = '提取'
       checkLibrary()
-      stage = paths.cachePath('staging', row.id)
+      stage = stageFor(this.env, row.id, paths.cachePath('staging', row.id))
+      if (config.kind === 'local' && result.changes.some((c) => c.newRevision))
+        ensure(this.env.hasRoom?.(l, this.active.size <= 1) !== false, '磁盘空间不足')
       const docs = await prepare(
         source,
         result.changes,
@@ -463,6 +467,7 @@ export class Runner {
         signal,
         details,
         this.env.prepareVersion,
+        this.env.publishedOriginal,
       )
       uncommitted = docs
       phase = '提交'

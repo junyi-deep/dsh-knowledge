@@ -245,7 +245,13 @@ export async function pullGit({
   checkGit(c)
   const origin = isAbsolute(c.location) ? await externalPath(privateRoots, c.location) : undefined
   const repo = cachePath('repos', source.id)
-  await mkdir(repo, { recursive: true, mode: 0o700 })
+  await mkdir(dirname(repo), { recursive: true, mode: 0o700 })
+  try {
+    await mkdir(repo, { mode: 0o700 })
+    await writeFile(join(repo, '.dsh-managed'), source.id, { mode: 0o600, flag: 'wx', flush: true })
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+  }
   const git = (args: string[], maxBytes?: number, auth = false, input?: string) => {
     const env: Record<string, string> = {
       GIT_TERMINAL_PROMPT: '0',

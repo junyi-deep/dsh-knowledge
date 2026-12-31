@@ -618,7 +618,7 @@ function Engine({ call, epoch, refresh, notify }: Shared) {
               )}
               <p className="k-hint">
                 {managed ? '服务仅监听本机，首次检索或建索引时启动。' : '启用后将发送本库原文和查询词。'}
-                停用或切换服务不会删除已有索引副本。
+                切换后自动清理本机托管的旧索引，外部服务中的索引由服务方保管。
               </p>
               <div className="k-inline">
                 <Save tip="保存并连接索引服务" run={() => save('index.config')}>

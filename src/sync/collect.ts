@@ -373,15 +373,20 @@ export function compare(
 async function publishOriginal(entry: string, dest: string, size: number, hash: string, signal: AbortSignal) {
   try {
     await link(entry, dest)
-    return
+    return true
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code
     // A library can be on another device or a filesystem without hard links.
     // Never overwrite an existing revision or publish its path before commit.
     if (['EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP'].includes(code || '')) {
-      await copyFile(entry, dest, constants.COPYFILE_EXCL).catch((error) => {
-        if (error.code !== 'EEXIST') throw error
-      })
+      try {
+        await copyFile(entry, dest, constants.COPYFILE_EXCL)
+        const copy = await readStable(dest, size, signal)
+        ensure(copy.hash === hash, '原文版本无法校验')
+        return true
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      }
     } else if (code !== 'EEXIST') throw err
   }
   const existing = await readStable(dest, size, signal)
@@ -397,6 +402,7 @@ export async function prepare(
   signal: AbortSignal,
   details: Detail[] = diff.examples,
   prepareVersion?: Environment['prepareVersion'],
+  publishedOriginal?: Environment['publishedOriginal'],
 ) {
   const out: Array<{ mapping: Mapping; item: Item; body?: string; inline?: string; checksum?: string }> = []
   let remaining = 4 * 1024 * 1024
@@ -469,7 +475,8 @@ export async function prepare(
         const dest = join(raw, file.hash + '.' + file.format)
         const entry = file.staged?.path ?? join(stage, id)
         if (!file.staged) await writeFile(entry, bytes, { mode: 0o600 })
-        await publishOriginal(entry, dest, bytes.length, file.hash, signal)
+        if (await publishOriginal(entry, dest, bytes.length, file.hash, signal))
+          publishedOriginal?.(source.libraryId, dest)
         item.path = mapping.path = dest
       }
       item.originalBytes = bytes.length

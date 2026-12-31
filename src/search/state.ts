@@ -120,6 +120,9 @@ export function state(db: DatabaseSync) {
       const gen =
         old?.gen &&
         old.owner === owner(cfg) &&
+        (cfg.credentialRef !== localRef ||
+          db.prepare('SELECT libraryId FROM kb_managed_indices WHERE gen=?').get(old.gen)?.libraryId ===
+            id) &&
         /^dshkb-[a-f0-9]{24}$/.test(old.gen) &&
         !db
           .prepare(

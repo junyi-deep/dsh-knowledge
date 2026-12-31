@@ -1,4 +1,4 @@
-import { lstatSync } from 'node:fs'
+import { lstatSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
 import { realpath, rm } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { ensure, SyncFailure } from './process.ts'
@@ -28,10 +28,37 @@ function cachePath(env: Environment, area: 'staging' | 'repos', id?: string, exp
   return dir
 }
 
+// A directory name alone never proves ownership. A private marker ties a
+// disposable staging directory to a run in this writer's catalog.
+function owns(dir: string, id: string) {
+  const file = join(dir, '.dsh-run')
+  return lstatSync(file, { throwIfNoEntry: false })?.isFile() && readFileSync(file, 'utf8') === id
+}
+export function stageFor(env: Environment, id: string, expected: string) {
+  const dir = cachePath(env, 'staging', id)
+  ensure(dir === expected, '缓存位置已更改')
+  if (!lstatSync(dir, { throwIfNoEntry: false })) {
+    mkdirSync(dirname(dir), { recursive: true, mode: 0o700 })
+    mkdirSync(dir, { mode: 0o700 })
+    writeFileSync(join(dir, '.dsh-run'), id, { mode: 0o600, flag: 'wx', flush: true })
+  }
+  ensure(owns(dir, id), '无法确认同步暂存归属，已保留现有文件')
+  return dir
+}
 export async function clearStage(env: Environment, id?: string, original?: string) {
   const dir = cachePath(env, 'staging', id)
   ensure(!original || dir === original, '缓存位置已更改，已跳过清理')
-  await rm(dir, { recursive: true, force: true })
+  if (!lstatSync(dir, { throwIfNoEntry: false })) return
+  if (!id) {
+    for (const entry of readdirSync(dir, { withFileTypes: true }))
+      if (
+        entry.isDirectory() &&
+        /^[a-f0-9-]{36}$/.test(entry.name) &&
+        env.db.prepare('SELECT 1 FROM sync_runs WHERE id=?').get(entry.name)
+      ) {
+        await clearStage(env, entry.name, join(dir, entry.name)).catch(() => {})
+      }
+  } else if (owns(dir, id)) await rm(dir, { recursive: true, force: true })
 }
 
 // The host validates the mount when resolving a library. Never reinterpret a
