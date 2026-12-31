@@ -117,6 +117,7 @@ export async function pullWiki({
   privateRoots,
   cachePath,
   runId,
+  beforeScript,
 }: FetchContext): Promise<Snapshot> {
   const c = source.config
   const { proof, command, cwd } = await wikiProof(c, signal, privateRoots)
@@ -127,6 +128,8 @@ export async function pullWiki({
   let end: z.infer<typeof footer> | undefined
   const invalid = '拉取脚本 NDJSON 不完整或格式无效，请检查 schemaVersion、稳定 ID 和结束标记'
   if (runId) await mkdir(cachePath('staging', runId), { recursive: true, mode: 0o700 })
+  signal.throwIfAborted()
+  beforeScript?.()
   await execute(command, [c.location, ...c.args], {
     signal,
     cwd,

@@ -134,6 +134,7 @@ export type Snapshot = {
 }
 export type FetchContext = {
   runId?: string
+  beforeScript?: () => void
   cachePath: (area: 'staging' | 'repos', id: string) => string
   privateRoots: Set<string>
   signal: AbortSignal

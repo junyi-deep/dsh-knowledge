@@ -35,6 +35,7 @@ const upsert =
   storageColumns.map(() => '?').join(',') +
   ') ON CONFLICT(sourceId,id) DO UPDATE SET ' +
   storageColumns.map((c) => c + '=excluded.' + c).join(',')
+const unknownScript = '脚本执行结果不明，请核对外部记录后再同步'
 const day = 86400000
 export function describeFailure(err: unknown) {
   if (err instanceof SyncFailure) return err.message
@@ -59,6 +60,26 @@ export class Runner {
     this.env = env
     this.db = store
   }
+  private held(sourceId: string) {
+    return this.db.one('SELECT runId FROM sync_holds WHERE sourceId=?', sourceId)?.runId
+  }
+  private hold(row: Row) {
+    this.db.run('INSERT OR REPLACE INTO sync_holds VALUES(?,?)', row.sourceId, row.id)
+    this.db.run(
+      "UPDATE sync_runs SET status=CASE WHEN status='canceled' THEN status ELSE 'failed' END,message=?,ended=? WHERE id=?",
+      unknownScript,
+      Date.now(),
+      row.id,
+    )
+    this.db.run(
+      "UPDATE sync_runs SET status='canceled',message=?,ended=? WHERE sourceId=? AND status='queued'",
+      unknownScript,
+      Date.now(),
+      row.sourceId,
+    )
+    this.db.run('UPDATE sync_sources SET latestId=? WHERE id=?', row.id, row.sourceId)
+    this.db.bump(row.libraryId)
+  }
   start() {
     if (this.running) return
     this.running = true
@@ -66,13 +87,17 @@ export class Runner {
     // writer are now stale. Do not replay arbitrary scripts before revalidation.
     this.db.tx(() => {
       for (const row of this.db.rows("SELECT id,sourceId,libraryId FROM sync_runs WHERE status='running'")) {
+        if (this.db.one("SELECT 1 FROM sync_sources WHERE id=? AND kind='wiki'", row.sourceId)) {
+          this.hold(row)
+          continue
+        }
         const queued = this.db.one(
           "SELECT id FROM sync_runs WHERE status='queued' AND sourceId=?",
           row.sourceId,
         )
         this.db.run('UPDATE sync_sources SET lease=lease+1 WHERE id=?', row.sourceId)
         this.db.run(
-          "UPDATE sync_runs SET status=?,readyAt=?,reason='recovery',message=?,ended=? WHERE id=?",
+          'UPDATE sync_runs SET status=?,readyAt=?,message=?,ended=? WHERE id=?',
           queued ? 'canceled' : 'queued',
           Date.now(),
           queued ? '已合并后续同步' : '宿主恢复后重新领取',
@@ -82,6 +107,7 @@ export class Runner {
         this.db.bump(row.libraryId)
       }
     })
+    this.withdrawPaused()
     this.starting = clearStage(this.env)
       .catch(() => {})
       .then(() => {
@@ -128,9 +154,20 @@ export class Runner {
     this.wake()
     return { id }
   }
-  enqueue(source: Source, reason: string, plan?: Row, due?: number, decision?: Decision) {
+  enqueue(source: Source, reason: string, plan?: Row, due?: number, decision?: Decision, reviewed?: string) {
     ensure(source.enabled && source.proof, '来源已停用或需要重新确认')
     const now = Date.now()
+    const held = this.held(source.id)
+    if (held) {
+      if (this.active.has(held)) return { id: held, merged: true }
+      ensure(held === reviewed && reason === 'manual' && !this.active.has(held), unknownScript)
+      this.db.run('DELETE FROM sync_holds WHERE sourceId=?', source.id)
+    }
+    // Repeated clicks on the same run do not queue a second script or full scan.
+    if (!due && !decision && (reason === 'manual' || reason === 'initial')) {
+      const active = this.db.one("SELECT id FROM sync_runs WHERE sourceId=? AND status='running'", source.id)
+      if (active) return { id: active.id, merged: true }
+    }
     if (plan && due) {
       const old = this.db.one(
         'SELECT runId FROM sync_triggers WHERE scheduleId=? AND scheduledAt=?',
@@ -158,7 +195,14 @@ export class Runner {
         plan?.rule.retries ?? 3,
         decision ? JSON.stringify(decision) : null,
       )
-    } else this.db.run('UPDATE sync_runs SET readyAt=? WHERE id=?', now, id)
+    } else if (!due) {
+      this.db.run(
+        "UPDATE sync_runs SET readyAt=CASE WHEN message LIKE '%限流%' THEN readyAt ELSE ? END,reason=? WHERE id=?",
+        now,
+        reason,
+        id,
+      )
+    }
     if (plan) {
       if (due) this.db.run('INSERT INTO sync_triggers VALUES(?,?,?)', plan.id, due, id)
       if (queued) this.db.run('INSERT OR IGNORE INTO sync_merged_plans VALUES(?,?)', plan.id, id)
@@ -169,10 +213,26 @@ export class Runner {
     this.wake()
     return { id, merged: !!queued }
   }
+  // A merged manual request survives a pause. A run triggered solely by
+  // schedules is withdrawn only when none of its original schedules remain.
+  withdrawPaused() {
+    const rows = this.db.rows(`SELECT id,libraryId FROM sync_runs r
+      WHERE status='queued' AND reason IN ('schedule','catchup')
+      AND NOT EXISTS(SELECT 1 FROM sync_schedules p WHERE p.sourceId=r.sourceId AND p.enabled=1
+        AND (p.id=r.scheduleId OR p.id IN (SELECT scheduleId FROM sync_merged_plans WHERE runId=r.id)))`)
+    for (const row of rows) {
+      this.db.run(
+        "UPDATE sync_runs SET status='canceled',ended=?,message='计划已暂停或移除' WHERE id=?",
+        Date.now(),
+        row.id,
+      )
+      this.db.bump(row.libraryId)
+    }
+  }
   private due(now: number) {
     const list = this.db.rows(
       `SELECT p.* FROM sync_schedules p JOIN sync_sources s ON p.sourceId=s.id
-     WHERE p.enabled=1 AND s.enabled=1 AND s.deleted=0 AND p.nextAt<=? ORDER BY p.nextAt,p.id LIMIT 64`,
+     WHERE p.enabled=1 AND s.enabled=1 AND s.deleted=0 AND NOT EXISTS(SELECT 1 FROM sync_holds WHERE sourceId=s.id) AND p.nextAt<=? ORDER BY p.nextAt,p.id LIMIT 64`,
       now,
     )
     for (const plan of list) {
@@ -256,7 +316,7 @@ export class Runner {
         this.lastCleanup = now
       }
       const next = this.db.one(`SELECT p.nextAt FROM sync_schedules p JOIN sync_sources s ON s.id=p.sourceId
-        WHERE p.enabled=1 AND s.enabled=1 AND s.deleted=0 ORDER BY p.nextAt,p.id LIMIT 1`)
+        WHERE p.enabled=1 AND s.enabled=1 AND s.deleted=0 AND NOT EXISTS(SELECT 1 FROM sync_holds WHERE sourceId=s.id) ORDER BY p.nextAt,p.id LIMIT 1`)
       const queued = this.db.one(
         "SELECT readyAt FROM sync_runs WHERE status='queued' AND readyAt>? ORDER BY readyAt LIMIT 1",
         now,
@@ -344,7 +404,13 @@ export class Runner {
       let snapshot = await (config.kind === 'local'
         ? scan(ctx, revisionInspector(this.env, source, previous))
         : config.kind === 'wiki'
-          ? pullWiki({ ...ctx, runId: row.id })
+          ? pullWiki({
+              ...ctx,
+              runId: row.id,
+              beforeScript: () => {
+                this.db.run('INSERT INTO sync_holds VALUES(?,?)', source.id, row.id)
+              },
+            })
           : pullGit({ ...ctx, runId: row.id }))
       if (config.kind === 'local') {
         const present = new Set(snapshot.rows.map((r) => r.key))
@@ -407,7 +473,7 @@ export class Runner {
           this.db.run('INSERT OR IGNORE INTO sync_devices VALUES(?,?)', source.id, snapshot.device)
         ensure(
           actual.lease === source.lease &&
-            actual.revision === source.revision &&
+            actual.revision === this.db.job(l, row.id).configRev &&
             actual.enabled &&
             this.env.hasLibrary(l),
           '来源已更改，已阻止旧任务提交',
@@ -440,7 +506,10 @@ export class Runner {
             '资料版本、标签、说明或授权已变化，请重新同步',
           )
         }
-        if (config.kind === 'wiki') this.commitWikiVersions(source.id, snapshot.rows)
+        if (config.kind === 'wiki') {
+          this.commitWikiVersions(source.id, snapshot.rows)
+          this.db.run('DELETE FROM sync_holds WHERE sourceId=? AND runId=?', source.id, row.id)
+        }
         const statement = this.db.db.prepare(upsert)
         for (const { mapping, item, body, inline, checksum } of docs) {
           const encoded = body ? readFileSync(body, 'utf8') : inline
@@ -494,6 +563,12 @@ export class Runner {
       uncommitted = undefined
     } catch (err) {
       const job = this.db.one('SELECT status,attempt,retries FROM sync_runs WHERE id=?', row.id)
+      if (this.held(source.id) === row.id && !diff?.confirmation) {
+        this.db.tx(() => this.hold(row))
+        return
+      }
+      if (diff?.confirmation)
+        this.db.run('DELETE FROM sync_holds WHERE sourceId=? AND runId=?', source.id, row.id)
       if (job?.status !== 'running') return
       // On shutdown leave the durable lease for recovery. User cancellation
       // changes the row before aborting so it never enters this branch.
@@ -501,7 +576,8 @@ export class Runner {
       const reason = describeFailure(err)
       const unavailable = /不可用|设备已变化|空间不足|没有访问权限|凭据未配置|认证失败/.test(reason)
       const transient =
-        (err instanceof SyncFailure && err.retry) || /准备期间文件已更新|排除范围已变化/.test(reason)
+        (err instanceof SyncFailure && err.retry) ||
+        /准备期间文件已更新|排除范围已变化|扫描期间根目录发生变化/.test(reason)
       const retry =
         (unavailable || (transient && job.attempt <= job.retries)) &&
         !this.db.one("SELECT id FROM sync_runs WHERE sourceId=? AND status='queued'", source.id)
@@ -509,7 +585,9 @@ export class Runner {
       const state = retry ? 'queued' : 'failed'
       const msg = retry ? '自动等待 · ' + reason : reason
       const delay = job.attempt <= job.retries ? 2000 * 2 ** (job.attempt - 1) : 60000
-      const next = now + Math.trunc(delay * (1 + Math.random() / 3))
+      const next =
+        now +
+        Math.trunc(Math.max(delay, err instanceof SyncFailure ? err.retryAfter : 0) * (1 + Math.random() / 3))
       this.db.tx(() => {
         if (diff)
           this.db.saveDetails(
@@ -527,6 +605,7 @@ export class Runner {
           diff ? JSON.stringify(diff) : null,
           row.id,
         )
+        if (retry) this.withdrawPaused()
         this.db.bump(l)
       })
     } finally {

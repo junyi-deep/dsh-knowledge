@@ -649,7 +649,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
       title={row.id ? '配置知识源' : '新增知识源'}
       description={
         row.id
-          ? '更换根地址请新建来源。保存将停止该来源尚未结束的同步。'
+          ? '更换根地址请新建来源。只改名称会保留同步和识别进度。'
           : '检查可访问范围后再保存。定时任务可在来源保存后单独添加。'
       }
       close={close}
@@ -1399,6 +1399,21 @@ function Manager({
     }
   }
   function start(view: Tab, r: Row) {
+    if (r.held) {
+      confirm({
+        title: '核对脚本执行结果',
+        body: '上次执行结果不明，重新执行可能重复写入。请先核对外部记录，确认可以安全再执行一次。',
+        ok: '已核对，重新执行',
+        run: async () => {
+          await action(
+            'run.start',
+            { sourceId: r.id, expectedRevision: r.revision, reviewed: r.held },
+            '已加入队列',
+          )
+        },
+      })
+      return
+    }
     return action(
       'run.start',
       { [view === 'source' ? 'sourceId' : 'scheduleId']: r.id, expectedRevision: r.revision },
