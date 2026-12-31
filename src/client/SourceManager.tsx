@@ -1,3 +1,4 @@
+import { fileLimitMiB } from '../shared/file-limits'
 import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
 import {
   CalendarClock,
@@ -521,7 +522,7 @@ const baseConfig: Row = {
   gitignore: true,
   keep: false,
   trustTextPath: true,
-  maxMB: 10,
+  maxMB: fileLimitMiB,
   timeout: 60,
   mode: 'full',
   credential: '',

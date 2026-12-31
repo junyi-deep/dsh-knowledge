@@ -1,4 +1,4 @@
-import { waitingForImage, mediaNotice } from './upload'
+import { formatInfo, waitingForImage, mediaNotice } from './upload'
 import { useEffect, useRef, useState, useMemo } from 'react'
 import { ArrowLeft, ArrowRight, ExternalLink, RefreshCw, ScanText, Search, Copy } from 'lucide-react'
 import { Btn, Input, Modal } from '../ui'
@@ -318,8 +318,9 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
   }, [part, position])
   const old = d.revision !== d.selectedRevision
   const manual = !!d.managed
-  const media = /\.(png|jpe?g|webp|pdf)$/i.test(d.path || d.title)
-  const image = media && !/\.pdf$/i.test(d.path || d.title)
+  const format = formatInfo(d.path || d.title)
+  const media = format?.media
+  const image = format?.image
   const usable = d.status === 'available' && !old
   const input = { id: d.sourceId, docId: d.id, revision: d.revision }
   const partial = d.extraction?.emptyPages || []
@@ -358,7 +359,7 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
               问本文
             </Btn>
           )}
-          {(manual || d.sourceId !== 'manual') && !!d.path && (
+          {(manual || d.sourceId !== 'manual') && !!d.path && d.canOpen && (
             <Save
               className=""
               tip="使用系统默认应用打开原件"
@@ -436,6 +437,11 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
           />
           {processing && <Processing call={call} sourceId={d.sourceId} docId={d.id} refresh={refresh} />}
         </>
+      )}
+      {d.extraction?.warning && (
+        <p role="status" className="k-hint">
+          {d.extraction.warning}
+        </p>
       )}
       {d.error && !old && (
         <p

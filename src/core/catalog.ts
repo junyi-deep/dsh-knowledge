@@ -1,3 +1,6 @@
+import { formatOf } from '../sync/files.ts'
+import { isImage } from '../sync/media.ts'
+import { canLaunch } from '../sync/details.ts'
 import { relevance, retrievalSettings, saveRetrieval, rerank, type Ranker } from './relevance.ts'
 import type { SearchArgs } from '../search/index.ts'
 import { recordCode, codeMeta, candidates, codePassage, blend } from './code-search.ts'
@@ -89,7 +92,7 @@ export class Catalog {
           id,
         )
         for (const row of rows) {
-          const image = /\.(png|jpe?g|webp)$/i.test(row.path)
+          const image = isImage(formatOf(row.path || ''))
           if (
             !changed &&
             (row.code
@@ -176,13 +179,26 @@ export class Catalog {
         s.putVersion(l, id, revision, 'doc', title, item.text, item)
       } else s.index.enqueue(l, id)
       if (item.tags) s.setTags(l, id, item.tags, sourceId === 'manual' ? 'user' : 'upstream')
-      if (item.quality || item.emptyPages?.length || item.ocrPages?.length)
+      if (
+        item.parserVersion ||
+        item.warning ||
+        item.quality ||
+        item.emptyPages?.length ||
+        item.ocrPages?.length
+      )
         s.run(
           'INSERT OR REPLACE INTO kb_extract VALUES(?,?,?,?)',
           l,
           id,
           revision,
-          JSON.stringify({ emptyPages: item.emptyPages, ocrPages: item.ocrPages, ...item.quality }),
+          JSON.stringify({
+            parserVersion: item.parserVersion,
+            warning: item.warning,
+            level: item.partial ? 'partial' : undefined,
+            emptyPages: item.emptyPages,
+            ocrPages: item.ocrPages,
+            ...item.quality,
+          }),
         )
       const code = item.code || codeMeta(s, l, id, revision)
       if (item.code) recordCode(s, item, same)
@@ -593,6 +609,7 @@ export class Catalog {
     const { folderId, star, ...doc } = p
     return {
       ...doc,
+      canOpen: !!p.path && canLaunch(p.path),
       ...this.mediaInfo(l, p),
       code: codeMeta(s, l, id, v.revision),
       error: explainOldWordError(p.error),

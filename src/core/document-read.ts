@@ -20,6 +20,15 @@ const chapterNumber = /^(?:第\s*[零〇一二三四五六七八九十百千万\
 // occur on the same physical PDF page. Never invent a heading or page.
 function section(parts: Row[], chapter: string): Range {
   const target = fold(chapter.replace(/^#{1,6}\s+/, ''))
+  const topics = parts.flatMap((p, part) => {
+    const labels = String(p.location).split(' · ')
+    if (!/^主题 \d+$/.test(labels[0])) return []
+    const names = [p.location, ...labels, ...(labels[1] || '').split(' › ')]
+    return names.some((n) => fold(n) === target) ? [part] : []
+  })
+  if (topics.length > 1) fail('有多个同名主题，请按主题编号或文件名阅读', 'READ_CHAPTER')
+  if (topics.length)
+    return { start: { part: topics[0], offset: 0 }, stop: { part: topics[0] + 1, offset: 0 } }
   let start: Position | undefined
   let level = 0
   for (const [part, p] of parts.entries()) {

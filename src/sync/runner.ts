@@ -1,6 +1,7 @@
+import { needsParser } from './formats.ts'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { scan } from './files.ts'
+import { scan, formatOf } from './files.ts'
 import { revisionInspector } from './continuity.ts'
 import { compare, prepare, type Decision, type Diff, type Mapping, type Detail } from './collect.ts'
 import { SyncStore, type Row } from './store.ts'
@@ -23,6 +24,7 @@ const storageColumns = [
   'url',
   'status',
   'metadata',
+  'parserVersion',
   'error',
 ] as const
 const upsert =
@@ -328,7 +330,7 @@ export class Runner {
           config.kind === 'git'
             ? new Map(
                 previous
-                  .filter((p) => p.status === 'available')
+                  .filter((p) => p.status === 'available' && !needsParser(formatOf(p.key), p.parserVersion))
                   .map((p) => [p.key + '\0' + p.identity, p.hash]),
               )
             : undefined,

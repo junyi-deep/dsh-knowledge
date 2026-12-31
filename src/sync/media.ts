@@ -1,3 +1,4 @@
+import { parserFor } from './formats.ts'
 import { fileURLToPath } from 'node:url'
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { ensure, SyncFailure } from './process.ts'
@@ -27,7 +28,7 @@ export type MediaScan = {
 }
 export type MediaImage = { mimeType: 'image/jpeg'; data: string }
 
-export const isImage = (format: string) => /^(png|jpe?g|webp)$/i.test(format)
+export const isImage = (format: string) => parserFor(format)?.kind === 'image'
 const maxPixels = 128_000_000
 const restrictedMessage = 'PDF 限制复制，请使用有权提取文字的版本'
 const invalidImage = '图片格式与扩展名不符或文件损坏，请重新导出 PNG、JPEG 或 WebP 图片'

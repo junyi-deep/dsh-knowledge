@@ -102,6 +102,8 @@ export class SyncStore {
             "UPDATE sync_docs SET error=coalesce((SELECT k.error FROM kb_items k JOIN sync_sources s ON s.libraryId=k.libraryId AND s.id=k.sourceId WHERE k.sourceId=sync_docs.sourceId AND k.id=sync_docs.id),'') WHERE status='error'",
           )
       }
+      if (!this.one("SELECT 1 FROM pragma_table_info('sync_docs') WHERE name='parserVersion'"))
+        this.db.exec("ALTER TABLE sync_docs ADD COLUMN parserVersion TEXT NOT NULL DEFAULT ''")
       ensure(this.one('SELECT version FROM sync_version')?.version === 1, '同步数据库版本不兼容')
     })
   }

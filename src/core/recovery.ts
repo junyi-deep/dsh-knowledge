@@ -26,9 +26,7 @@ function manifest(dir: string, id: string, check = false) {
         !/^libraries[\\/][a-f0-9-]{36}[\\/](wiki|excerpts)[\\/][a-f0-9]{64}[\\/][a-f0-9]{64}\.md$/.test(
           file,
         ) &&
-        !/^libraries\/[a-f0-9-]{36}\/raw\/originals\/[a-f0-9]{64}\.(pdf|docx?|txt|mdx?|markdown|csv|rst|html?|png|jpe?g|webp)$/.test(
-          file,
-        )
+        !/^libraries\/[a-f0-9-]{36}\/raw\/originals\/[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(file)
       )
         fail('备份文件名异常')
       if (hashData(safeFile(root, file)) !== digest) fail('备份校验失败，未更改当前数据')

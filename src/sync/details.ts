@@ -1,3 +1,4 @@
+import { parserFor } from './formats.ts'
 import { language } from './code.ts'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -72,13 +73,13 @@ export function sourceFiles(db: SyncStore, l: string, x: Row) {
         row.mediaMessage ||
         (['running', 'queued', 'paused'].includes(row.displayStatus) ? '' : explainOldWordError(row.error)),
       code: !!language(row.key),
-      canOpen: canOpen({ ...row, path }),
+      canOpen: !!path && canLaunch(path) && canOpen({ ...row, path }),
       ocr:
         (!row.mediaState && ocr) ||
         (row.status === 'error' &&
           !row.mediaState &&
           row.displayStatus !== 'blank' &&
-          /\.(png|jpe?g|webp)$/i.test(path || '')),
+          parserFor(formatOf(path || ''))?.kind === 'image'),
       level,
       pageCount,
       textPages,
@@ -118,7 +119,7 @@ export function runFiles(db: SyncStore, l: string, x: Row) {
         ...row,
         reason: explainOldWordError(row.reason, true),
         docId: doc?.id,
-        canOpen: !!doc && canOpen(doc),
+        canOpen: !!doc && !!doc.path && canLaunch(doc.path) && canOpen(doc),
       }
     })
     return { items, total: entries.length, page, limit, legacy }
@@ -154,7 +155,7 @@ export function runFiles(db: SyncStore, l: string, x: Row) {
         ? { note: row.reason, reason: undefined }
         : { reason: explainOldWordError(row.reason, true) }),
       code: !!language(row.to),
-      canOpen: canOpen({ path, status, key: row.to }),
+      canOpen: !!path && canLaunch(path) && canOpen({ path, status, key: row.to }),
     })),
     total,
     page,
@@ -184,7 +185,15 @@ export async function inspectLocal(db: SyncStore, env: Environment, l: string, x
 }
 
 const exec = promisify(execFile)
+// Being able to extract an archive never authorizes launching active content.
+export function canLaunch(file: string) {
+  return (
+    /\.(?:pdf|docx?|txt|mdx?|markdown|rst|csv|html?|png|jpe?g|webp)$/i.test(file) ||
+    /^readme$/i.test(basename(file))
+  )
+}
 export async function systemOpen(file: string, signal: AbortSignal) {
+  ensure(canLaunch(file), '请在资料页核对原文，此格式不使用系统默认应用打开')
   const [command, ...args] =
     process.platform === 'darwin'
       ? ['/usr/bin/open', file]
@@ -257,6 +266,7 @@ export async function checkedDocument(
 }
 export async function openDocument(db: SyncStore, env: Environment, l: string, x: Row, signal: AbortSignal) {
   const { file } = await checkedDocument(db, env, l, x, signal)
+  ensure(canLaunch(file), '此格式仅在资料页显示正文')
   await (env.openFile || systemOpen)(file, signal)
   return { ok: true }
 }

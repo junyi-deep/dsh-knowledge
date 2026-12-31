@@ -1,0 +1,50 @@
+// Only the isolated DSH main conversation and its reachable knowledge panel.
+// node scripts/test-live-format-recovery.mjs /path/to/dsh-knowledge.tgz
+import assert from 'node:assert/strict'
+import { runSession } from './dsh-ui-test.mjs'
+
+const filename = (name) => '打开「' + name + '」'
+const raw = '<p>紫杉手册</p><script>onlyInText</script>'
+await runSession([
+  async function add({ page, click, button, field }) {
+    await click('知识库')
+    await button('新建知识库').waitFor({ timeout: 30000 })
+    await click('新建知识库')
+    await field('新建知识库').fill('格式兼容')
+    await click('创建')
+    await click('添加资料')
+    const input = page.locator('input[aria-label="选择本地文档"]')
+    await input.setInputFiles(
+      ['raw.txt', 'web.html', 'broken.chm'].map((name) => ({
+        name,
+        mimeType: 'application/octet-stream',
+        buffer: Buffer.from(raw),
+      })),
+    )
+    await click('确认加入本库')
+    await page.getByText('已收录 3 份 · 可提问 2 份').waitFor()
+    await page.getByText(/broken.chm.*CHM 文件头/).waitFor()
+    await click('查看已添加的资料')
+    await button(filename('web.html')).waitFor()
+  },
+  async function reopen({ page, click, button, fixture }) {
+    console.log('Restarted DSH', fixture.version)
+    await click('知识库')
+    await button(filename('raw.txt')).waitFor({ timeout: 30000 })
+    const reader = page.locator('pre.k-original:visible')
+    await click(filename('raw.txt'))
+    await reader.filter({ hasText: 'onlyInText' }).waitFor()
+    await click(filename('web.html'))
+    await page.locator('.k-reader').getByText('web.html', { exact: true }).first().waitFor()
+    assert.equal((await reader.innerText()).trim(), '紫杉手册')
+    await click(filename('broken.chm'))
+    const retry = button('重新提取此份资料')
+    await retry.waitFor()
+    assert.equal(await button('使用系统默认应用打开原件').count(), 0)
+    await retry.click()
+    await page
+      .getByText(/CHM 文件头无效/)
+      .first()
+      .waitFor()
+  },
+])
