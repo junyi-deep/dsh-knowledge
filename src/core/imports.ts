@@ -123,6 +123,7 @@ async function collect(
     title: t.name,
     revision: uid(),
     parserVersion: parserVersion(format),
+    requestOCR: ocr,
     path,
     text: '',
     status: 'available',
@@ -140,7 +141,7 @@ async function collect(
         ((parserFor(format)?.kind === 'word' && prior.error?.startsWith('本机没有可用的 Word 提取器')) ||
           (plainFormat(format) && prior.error?.startsWith('正文超过 400 万字符')) ||
           (format === 'pdf' && prior.error?.startsWith('没有可提取的文字')) ||
-          (isImage(format) && ocr)))
+          (isImage(format) && ocr && !s.one('SELECT 1 FROM kb_media_jobs WHERE l=? AND doc=?', l, prior.id))))
     ) {
       const row = s.row(l, prior.id)
       return collect(
@@ -193,9 +194,7 @@ async function collect(
   try {
     Object.assign(
       item,
-      await extract({ key: t.name, title: t.name, location: t.name, hash, format }, bytes, t.dir, signal, {
-        ocr,
-      }),
+      await extract({ key: t.name, title: t.name, location: t.name, hash, format }, bytes, t.dir, signal),
     )
   } catch (e) {
     signal.throwIfAborted()

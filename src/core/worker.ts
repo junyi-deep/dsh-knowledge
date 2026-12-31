@@ -161,7 +161,10 @@ function open() {
       updateProjects(s, source, rows)
       catalog.sourceSettings(source, cursor)
     },
-    sourceEdited: (source, previous) => catalog.sourceSettings(source, undefined, previous),
+    sourceEdited(source, previous) {
+      processing.scopeChanged(source, previous)
+      catalog.sourceSettings(source, undefined, previous)
+    },
     prepareVersion: s.prepareVersion.bind(s),
     hasRoom(l, alone): boolean {
       return cleanup.room(l, 0, alone && !requests.size && !graph.busy() && !processing.busy())
@@ -553,31 +556,18 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   }
   if (op === 'source.ocr' || (op === 'import.retry' && i.ocr === true)) {
     const doc = s.row(l, op === 'source.ocr' ? i.docId : i.id)
-    const q = JSON.parse(
-      s.one('SELECT meta FROM kb_extract WHERE libraryId=? AND id=? AND revision=?', l, doc.id, doc.revision)
-        ?.meta || '{}',
+    return processing.call(
+      'media.start',
+      {
+        libraryId: l,
+        sourceId: op === 'source.ocr' ? i.id : 'manual',
+        docId: doc.id,
+        mode: 'ocr',
+        revision: op === 'source.ocr' ? i.revision : doc.revision,
+        confirmed: i.confirmed,
+      },
+      signal,
     )
-    if (
-      !q.pageCount ||
-      q.emptyPages?.length > 32 ||
-      q.ocrPages?.length ||
-      q.visionPages?.length ||
-      q.sparsePages?.length ||
-      !doc.path.toLowerCase().endsWith('.pdf')
-    ) {
-      return processing.call(
-        'media.start',
-        {
-          libraryId: l,
-          sourceId: op === 'source.ocr' ? i.id : 'manual',
-          docId: doc.id,
-          mode: 'ocr',
-          revision: op === 'source.ocr' ? i.revision : doc.revision,
-          confirmed: i.confirmed,
-        },
-        signal,
-      )
-    }
   }
   if (/^(source|schedule|run)\./.test(op)) return sync.call(op, i, signal)
   if (op === 'project.list') return projects(s, l, i.sourceId)

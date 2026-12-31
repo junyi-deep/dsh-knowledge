@@ -197,17 +197,7 @@ export function SyncFiles({
         controller.signal,
       )
       if (!controller.signal.aborted) {
-        inform(
-          result.queued
-            ? '已加入识别队列，可在「提取与图片」查看进度'
-            : '「' +
-                selected.key +
-                '」已识别 ' +
-                result.pages +
-                ' 页' +
-                (result.emptyPages ? '，仍有 ' + result.emptyPages + ' 页没有文字' : '') +
-                '。请对照原件核实内容。',
-        )
+        inform(result.queued ? '已加入识别队列，可在「提取与图片」查看进度' : '没有待识别的页面')
         choose(undefined)
         onChange()
       }

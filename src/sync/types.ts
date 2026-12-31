@@ -54,6 +54,7 @@ export type Item = {
   revision: string
   upstreamExpired?: boolean
   originalBytes?: number
+  requestOCR?: boolean
   description?: string
   tags?: string[]
   url?: string

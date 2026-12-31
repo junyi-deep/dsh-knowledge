@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { type Store, type Row, fail, uid, required, parse } from './store.ts'
 import type { Catalog } from './catalog.ts'
-import type { Item } from '../sync/types.ts'
+import type { Item, Source } from '../sync/types.ts'
 import type { createSync } from '../sync/index.ts'
 import { readStable, formatOf } from '../sync/files.ts'
 import { mediaLevel, scanMedia, renderMedia, isImage, type MediaQuality } from '../sync/media.ts'
@@ -162,6 +162,27 @@ export class Processing {
     this.clock.unref()
     this.wake()
   }
+  scopeChanged(source: Source, previous: Source) {
+    // A source authorization covers only its selected content. Keep the
+    // model preference but ask again before sending newly included images.
+    const scope = ({
+      name,
+      keep,
+      codeSemantic,
+      codeGraph,
+      timeout,
+      trustTextPath,
+      ...rest
+    }: Source['config']) => JSON.stringify(rest)
+    if (scope(source.config) === scope(previous.config)) return
+    const { id, libraryId } = source
+    this.s.run(
+      `UPDATE kb_media_policy SET config=json_set(config,'$.autoVision',json('false')),version=version+1
+      WHERE l=? AND source=? AND json_extract(config,'$.autoVision')=1`,
+      libraryId,
+      id,
+    )
+  }
   reconcile() {
     for (const job of this.running.values())
       if (
@@ -258,6 +279,8 @@ export class Processing {
     let count = 0
     for (const row of this.list(l, source, '')) {
       if (row.state === 'failed' && row.status === 'error') {
+        if (this.s.one('SELECT 1 FROM kb_media_steps WHERE token=? AND error=?', row.token, uncertain))
+          continue
         this.resumeFailed(row.token)
         count++
       } else if (
@@ -282,8 +305,9 @@ export class Processing {
     this.s.run('DELETE FROM kb_media_jobs WHERE l=? AND doc=?', item.libraryId, item.id)
     if (!item.path || !mediaFile(item.path) || !item.quality || item.quality.restricted) return
     const { config } = this.policy(item.libraryId, item.sourceId)
-    if (this.plan(item.quality, config, 'auto', 0, formatOf(item.path)).length) {
-      this.queue(item, 'auto')
+    const mode = item.requestOCR && !config.ocr ? 'ocr' : 'auto'
+    if (this.plan(item.quality, config, mode, 0, formatOf(item.path)).length) {
+      this.queue(item, mode)
       if (old?.state === 'paused')
         this.s.run(
           "UPDATE kb_media_jobs SET state='paused',message='手动暂停' WHERE l=? AND doc=?",
@@ -354,7 +378,11 @@ export class Processing {
     if (
       !savingStep &&
       j.source !== 'manual' &&
-      this.s.one("SELECT 1 FROM sync_runs WHERE sourceId=? AND status IN ('running','queued')", j.source)
+      this.s.one(
+        "SELECT 1 FROM sync_runs WHERE sourceId=? AND (status='running' OR (status='queued' AND readyAt<=?))",
+        j.source,
+        Date.now(),
+      )
     ) {
       this.s.run("UPDATE kb_media_jobs SET state='queued' WHERE token=?", j.token)
       fail('等待来源同步完成')
@@ -749,7 +777,7 @@ export class Processing {
           `SELECT j.* FROM kb_media_jobs j JOIN kb_items p ON p.libraryId=j.l AND p.id=j.doc AND p.revision=j.rev
         WHERE j.state='queued' AND (lower(p.path) LIKE '%.pdf')=? AND ${currentSQL}
         AND (j.source='manual' OR EXISTS (SELECT 1 FROM sync_sources WHERE id=j.source AND enabled=1 AND deleted=0))
-        AND NOT EXISTS(SELECT 1 FROM sync_runs r WHERE r.sourceId=j.source AND r.status IN ('running','queued'))
+        AND NOT EXISTS(SELECT 1 FROM sync_runs r WHERE r.sourceId=j.source AND (r.status='running' OR (r.status='queued' AND r.readyAt<=unixepoch()*1000+999)))
         ORDER BY (j.at<?) DESC,${priority('j.l', 'j.source', 'j.doc')} DESC,(j.l=?),(p.status='error') DESC,(j.mode='audit'),j.at,j.rowid LIMIT 1`,
           Number(lane === 'pdf'),
           Date.now() - 60000,
@@ -785,7 +813,7 @@ export class Processing {
       }
       if (
         this.s.one(
-          "SELECT 1 FROM kb_media_jobs j JOIN sync_runs r ON r.sourceId=j.source WHERE j.state='queued' AND r.status IN ('running','queued')",
+          "SELECT 1 FROM kb_media_jobs j JOIN sync_runs r ON r.sourceId=j.source WHERE j.state='queued' AND (r.status='running' OR (r.status='queued' AND r.readyAt<=unixepoch()*1000+999))",
         )
       )
         this.timer = setTimeout(() => {
@@ -1091,6 +1119,13 @@ export class Processing {
             row.error?.startsWith('图片已识别'))
         )
           continue
+        if (
+          row.token &&
+          s.one('SELECT 1 FROM kb_media_steps WHERE token=? AND error=?', row.token, uncertain)
+        ) {
+          if (doc) fail(uncertain)
+          continue
+        }
         if (row.restricted) {
           if (doc) fail('PDF 限制复制，请使用有权提取的版本')
           continue
