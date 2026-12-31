@@ -1,3 +1,4 @@
+import { ProjectFilter } from './ProjectFilter'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowUp,
@@ -48,7 +49,7 @@ export function Lookup({
   focusKey,
   save,
 }: Props) {
-  const { local } = state
+  const { local, projectId } = state
   const rerank = lib.retrieval?.rerank && lib.retrieval?.mode !== 'local'
   // Draft edits never become queries until the composer is submitted.
   const [draft, type] = useState<string>(state.query)
@@ -66,10 +67,12 @@ export function Lookup({
     query.trim() ? 'search' : '',
     {
       query: query.trim(),
+      projectId,
       raw: true,
       localOnly: !!local,
     },
-    rerank ? submission : epoch + submission,
+    // Refresh project choices on sync without repeating an external submission.
+    rerank || (!local && lib.searchEndpoint && !lib.searchEndpoint.managed) ? submission : epoch + submission,
   )
   useEffect(() => {
     ask('')
@@ -89,12 +92,12 @@ export function Lookup({
     value?.mode === 'xerj' ? 'XERJ 与本地检索' : lib.codeCount ? '本地文档与代码检索' : '本地关键词检索'
   const enabled = lib.searchEndpoint?.includeRaw
   const level = levels[(lib.retrieval?.level || 'balanced') as Level]
-  function resetResults(nextLocal = local) {
+  function resetResults(nextLocal = local, nextProject = projectId) {
     ask('')
     open()
     choose('all')
     expand(new Set())
-    keep({ query: '', local: nextLocal, scroll: 0 })
+    keep({ query: '', local: nextLocal, scroll: 0, projectId: nextProject || undefined })
     input.current?.focus()
   }
   return (
@@ -104,7 +107,7 @@ export function Lookup({
           inline
           call={call}
           lib={lib}
-          seed={{ question, localOnly: !!local }}
+          seed={{ question, localOnly: !!local, projectId }}
           edit={edit}
           open={open}
           close={() => {
@@ -250,6 +253,7 @@ export function Lookup({
                       )}
                       <span className="k-hit-source">
                         <span className="k-truncate">{source}</span>
+                        {p.code?.via && <span className="k-truncate">{p.code.via}</span>}
                         <span className="k-truncate">{p.locator}</span>
                       </span>
                     </span>
@@ -311,6 +315,12 @@ export function Lookup({
       )}
       {!question && (
         <div className="k-search-options">
+          <ProjectFilter
+            call={call}
+            epoch={epoch}
+            projectId={projectId}
+            choose={(id) => resetResults(local, id || '')}
+          />
           {rerank && !local && <span>AI 重排已开启 · 将发送问题与候选片段给 DSH 模型</span>}
           {enabled && !local && lib.retrieval?.mode !== 'local' && (
             <span className="k-truncate">
@@ -346,7 +356,7 @@ export function Lookup({
           type(text)
           choose('all')
           expand(new Set())
-          keep({ query: text, local, scroll: 0 })
+          keep({ query: text, local, projectId, scroll: 0 })
           submit((n) => n + 1)
         }}
       >
