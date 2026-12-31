@@ -119,6 +119,17 @@ export function usage(s: Store, busy: boolean) {
       refs.set(key, ref)
     }
   }
+  for (const r of s.all(
+    `SELECT a.libraryId,a.hash,a.format,p.sourceId,p.status FROM kb_candidates a JOIN kb_items p USING(libraryId,id) WHERE a.external=''`,
+  )) {
+    const key = join('libraries', r.libraryId, 'raw', 'originals', r.hash + '.' + r.format)
+    const ref = refs.get(key) ?? { sources: new Set<string>(), refs: 0, trash: true, rollback: false }
+    ref.sources.add(sources.get(r.sourceId)?.name || '手动资料')
+    ref.refs++
+    ref.trash &&= r.status === 'deleted'
+    ref.rollback = false
+    refs.set(key, ref)
+  }
   for (const l of libraries) {
     const title = names.get(l.id)!
     l.offline = true

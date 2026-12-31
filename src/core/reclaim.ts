@@ -1,3 +1,4 @@
+import { undoWindow, trashRetention, unknownRemoval } from '../shared/retention.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { retiredCaches } from './owned-cache.ts'
 import { existsSync, lstatSync, readFileSync, rmdirSync, unlinkSync, statfsSync } from 'node:fs'
@@ -33,6 +34,12 @@ export function originalKey(s: Store, l: string, path: string) {
   const sub = join('raw', 'originals', basename(path))
   if (join(s.paths.library(l), sub) === path) return join('libraries', l, sub)
 }
+export function discardCandidate(s: Store, l: string, id: string) {
+  const old = s.one('SELECT hash,format,external FROM kb_candidates WHERE libraryId=? AND id=?', l, id)
+  if (!old) return
+  if (!old.external) track(s, join('libraries', l, 'raw', 'originals', old.hash + '.' + old.format))
+  s.run('DELETE FROM kb_candidates WHERE libraryId=? AND id=?', l, id)
+}
 export function retained(s: Store, file: string) {
   const [, l, kind] = file.split(/[\\/]/)
   if (kind === 'raw') {
@@ -41,6 +48,7 @@ export function retained(s: Store, file: string) {
     return !!(
       s.one("SELECT 1 FROM kb_versions WHERE path<>'' AND path=? LIMIT 1", s.paths.file(file)) ||
       s.one('SELECT 1 FROM kb_imports WHERE libraryId=? AND hash=? AND format=?', l, digest, format) ||
+      s.one('SELECT 1 FROM kb_candidates WHERE libraryId=? AND hash=? AND format=?', l, digest, format) ||
       s.one('SELECT 1 FROM kb_rollback WHERE libraryId=? AND hash=? AND format=?', l, digest, format)
     )
   }
@@ -81,19 +89,19 @@ function candidates(s: Store, now: number, limit: number) {
     `WITH revisions AS (
  SELECT v.libraryId,v.id,v.revision,v.file,v.path,p.revision head,r.revision rollback,
   (a.ownership='synced' AND p.status='excluded' OR
-   p.status='deleted' AND a.removed>0 AND
+   p.status='deleted' AND a.removed>${unknownRemoval} AND
    (a.ownership='managed' AND a.removed<=? OR a.ownership='synced' AND a.removed<=?)) purge
  FROM kb_versions v JOIN kb_items p USING(libraryId,id)
  JOIN kb_lifecycle a USING(libraryId,id)
  LEFT JOIN kb_rollback r USING(libraryId,id)
- WHERE p.kind='doc' AND NOT (p.status='deleted' AND a.removed=0)
+ WHERE p.kind='doc' AND NOT (p.status='deleted' AND a.removed=${unknownRemoval})
  AND NOT EXISTS(SELECT 1 FROM kb_media_jobs j WHERE j.l=v.libraryId AND j.doc=v.id AND j.state<>'done' AND j.rev=v.revision)
  )
  SELECT * FROM revisions WHERE purge OR
  (revision<>head AND revision IS NOT rollback AND EXISTS (SELECT 1 FROM kb_versions h WHERE
  h.libraryId=revisions.libraryId AND h.id=revisions.id AND h.revision=head)) LIMIT ?`,
-    now - 30 * 86400000,
-    now - 300000,
+    now - trashRetention,
+    now - undoWindow,
     limit,
   )
 }
@@ -115,6 +123,7 @@ function detach(s: Store, r: Row) {
   s.run('DELETE FROM kb_concept_failures WHERE libraryId=? AND doc=? AND rev=?', l, id, revision)
   s.run('DELETE FROM kb_versions WHERE libraryId=? AND id=? AND revision=?', l, id, revision)
   if (r.purge && r.head === revision) {
+    discardCandidate(s, l, id)
     s.run('DELETE FROM kb_imports WHERE libraryId=? AND id=?', l, id)
     s.run('DELETE FROM kb_rollback WHERE libraryId=? AND id=?', l, id)
     s.run('DELETE FROM kb_code_files WHERE libraryId=? AND id=?', l, id)

@@ -4,6 +4,9 @@ import { Paths, check } from './paths.ts'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import {
+  openSync,
+  closeSync,
+  fsyncSync,
   mkdirSync,
   lstatSync,
   type BigIntStats,
@@ -326,12 +329,18 @@ export class Store {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     const stage = file + '.' + uid()
     const tmp = this.paths.file(stage)
-    writeFileSync(tmp, data, { mode: 0o600, flag: 'wx', flush: true })
+    const fd = openSync(tmp, 'wx', 0o600)
     try {
-      this.tx(() => {
-        track(this, stage)
-        track(this, file, '', stage)
-      })
+      try {
+        this.tx(() => {
+          track(this, stage)
+          track(this, file, '', stage)
+        })
+        writeFileSync(fd, data)
+        fsyncSync(fd)
+      } finally {
+        closeSync(fd)
+      }
       renameSync(tmp, path)
     } catch (error) {
       unlinkSync(tmp)

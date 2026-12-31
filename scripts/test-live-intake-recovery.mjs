@@ -4,6 +4,7 @@ import { runSession } from './dsh-ui-test.mjs'
 import assert from 'node:assert/strict'
 const receipt = { name: '收讫.txt', mimeType: 'text/plain', buffer: Buffer.from('ORBIT 7199') }
 const large = { name: '续交.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(16 * 1024 * 1024, 32) }
+const other = { ...receipt, buffer: Buffer.from('COMET 0229') }
 const remaining = { name: '末项.md', mimeType: 'text/markdown', buffer: Buffer.from('ALTA 7331') }
 await runSession([
   async function partialBatch({ click, button, field, page }) {
@@ -13,7 +14,7 @@ await runSession([
     await field('新建知识库').fill('中断接收')
     await click('创建')
     await click('添加资料')
-    await page.getByLabel('选择本地文档').setInputFiles([receipt, large, remaining])
+    await page.getByLabel('选择本地文档').setInputFiles([receipt, large, other, remaining])
     await click('确认加入本库')
     await page
       .getByRole('status')
@@ -33,7 +34,7 @@ await runSession([
     await click('添加资料')
     const missing = page.getByLabel('尚未接收的文件')
     await missing.getByText('末项.md', { exact: true }).waitFor()
-    assert.doesNotMatch(await missing.innerText(), /收讫.txt/)
+    assert.equal(await missing.getByText('收讫.txt', { exact: true }).count(), 1)
     await page.getByLabel('选择本地文档').setInputFiles(remaining)
     await click('确认加入本库')
     await page

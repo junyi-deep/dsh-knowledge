@@ -1,3 +1,7 @@
+import { discardNow } from '../shared/retention.ts'
+import { discardCandidate } from './reclaim.ts'
+import { stageCandidate } from './candidates.ts'
+import { publish } from './lifecycle.ts'
 import { intakeExposure } from './selection.ts'
 import { extname } from 'node:path'
 import { hash } from './store.ts'
@@ -184,25 +188,39 @@ export class Catalog {
       if (existing && (existing.kind !== 'doc' || existing.sourceId !== sourceId)) fail('资料标识冲突')
       if (existing && item.status === 'deleted') {
         const managed = lifecycle(s, l, id).ownership === 'managed'
-        removeDocument(this, existing, managed ? Date.now() : 1)
+        removeDocument(this, existing, managed ? Date.now() : discardNow)
         return
       }
       if (existing?.status === 'excluded') fail('已排除此资料，旧任务已停止')
       if (
         existing &&
+        !item.restoring &&
         item.status === 'error' &&
-        !item.pendingImage &&
-        lifecycle(s, l, id).base === 'available'
+        ['available', 'expired'].includes(lifecycle(s, l, id).base)
       ) {
+        if (item.failedMapping) {
+          stageCandidate(s, item, item.failedMapping)
+          this.media?.record({
+            ...item,
+            revision: existing.revision,
+            quality: item.pendingImage ? item.quality : undefined,
+          })
+        }
+        if (item.upstreamExpired) {
+          s.run("UPDATE kb_lifecycle SET base='expired' WHERE libraryId=? AND id=?", l, id)
+          publish(this, existing, 'expired')
+        }
         s.run(
           'UPDATE kb_items SET error=?,version=version+1 WHERE libraryId=? AND id=?',
-          '新版提取失败，暂用上次有效版本。' + (item.error || ''),
+          (item.pendingImage ? '新版待识别，暂用上次有效版本。' : '新版提取失败，保留上版供核对。') +
+            (item.error || ''),
           l,
           id,
         )
         s.touch(l, 'source.failedUpdate', id)
         return
       }
+      if (existing && !item.restoring && existing.revision !== revision) discardCandidate(s, l, id)
       const status = recordStatus(
         s,
         l,
@@ -703,6 +721,7 @@ export class Catalog {
     const { folderId, star, ...doc } = p
     return {
       ...doc,
+      pending: !!s.one('SELECT 1 FROM kb_candidates WHERE libraryId=? AND id=?', l, id),
       lifecycle: lifecycle(s, l, id),
       rollback: !!s.one('SELECT 1 FROM kb_rollback WHERE libraryId=? AND id=?', l, id),
       canOpen: !!p.path && canLaunch(p.path),
@@ -941,7 +960,7 @@ export class Catalog {
           name: p.title,
           revision: p.revision,
           needsReview: !!p.review,
-          partial: p.quality === 'partial',
+          partial: p.quality === 'partial' || p.quality === 'sparse',
           tags: p.tags.map((m: Row) => m.label),
         })
       }

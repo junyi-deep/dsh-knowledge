@@ -76,7 +76,9 @@ await runSession(
     await click(access)
     await picker.getByText('2 份可用', { exact: true }).waitFor()
     // Replace the entire library by a single explicit choice in one commit.
+    await picker.getByRole('tab', { name: '知识库' }).click()
     await click('从会话移除「个人资料」')
+    await picker.getByRole('tab', { name: '资料', exact: true }).click()
     await box(/手册.md/).check()
     await click('保存选择')
     await ask('缩小范围后查 SyntheticOrbit', /来自 手册.md .*〔资料/)

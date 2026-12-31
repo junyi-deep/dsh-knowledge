@@ -398,6 +398,29 @@ function remember(s: Store, actor: Actor, g: Row, r: Row, kind: string, quote: s
   if (records.size > 500) records.delete(records.keys().next().value!)
   return ticket
 }
+function coverageDetails(s: Store, l: string, id: string, revision: string) {
+  const meta = s.one(
+    'SELECT meta FROM kb_extract WHERE libraryId=? AND id=? AND revision=?',
+    l,
+    id,
+    revision,
+  )?.meta
+  if (!meta) return {}
+  const quality = JSON.parse(meta)
+  if (!['sparse', 'partial'].includes(quality.level)) return {}
+  const missing: number[] = quality.emptyPages || []
+  const sparse: number[] = quality.sparsePages || []
+  const pages = (values: number[]) => values.slice(0, 32).join('、') + (values.length > 32 ? '…' : '')
+  const coverage = [
+    '仅部分正文可用，不能据此判断全文',
+    quality.pageCount ? '有文字 ' + quality.textPages + '/' + quality.pageCount + ' 页' : '',
+    missing.length ? '缺少正文页 ' + pages(missing) : '',
+    sparse.length ? '文字稀少页 ' + pages(sparse) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  return { partial: true, coverage }
+}
 export function agentHit(s: Store, actor: Actor, g: Row, r: Row, kind: string) {
   const item = eligible(s, g, r.id, r.revision)
   if (!item || item.kind !== kind) return
@@ -428,7 +451,7 @@ export function agentHit(s: Store, actor: Actor, g: Row, r: Row, kind: string) {
     segment: r.segment,
     offset: r.offset,
     deepRead: true,
-    ...(r.partial ? { partial: true, coverage: '仅部分正文可用，不能据此判断全文' } : {}),
+    ...coverageDetails(s, g.libraryId, item.id, item.revision),
     quote,
     excerpt: quote,
   }
@@ -472,7 +495,7 @@ export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string, inpu
     revision,
   )
   const origin = publicOrigin(s, libraryId, id, revision, hit.sourceId)
-  const metadata = code ? { ...origin, code } : origin
+  const metadata = { ...origin, ...(code ? { code } : {}), ...coverageDetails(s, libraryId, id, revision) }
   if (positionRequested(input)) {
     const { chunks, ...navigation } = readWindow(
       s,
@@ -692,14 +715,16 @@ export async function sessionPreflight(
     mode !== retrievalMode(s, session)
   )
     fail('访问权限已变更', 'REVOKED')
-  let hits = 0
+  let hits = 0,
+    partial = 0
   for (const { g, row, term } of [...candidates.values()].reverse()) {
     if (!eligible(s, g, row.id, row.revision)) continue
     remember(s, actor, g, row, row.kind, row.quote, true)
     turn.anchor = term
+    if (row.partial) partial++
     hits++
   }
-  return status(hits ? 'matched' : failed ? 'failed' : 'empty', hits)
+  return { ...status(hits ? 'matched' : failed ? 'failed' : 'empty', hits), partial }
 }
 
 function updateGrant(s: Store, session: string, input: Row) {
@@ -932,6 +957,10 @@ export function grantCall(s: Store, op: string, i: Row): Row {
     }
     return {
       ...targets(s, session),
+      unfinished: s.all(
+        'SELECT l AS libraryId,entryId,name,size FROM kb_intake_pending WHERE session=? ORDER BY added,rowid LIMIT 500',
+        session,
+      ),
       ...availability(s, grants),
       strict: !!options.strict,
       version: options.version,
@@ -1024,7 +1053,7 @@ function availability(s: Store, grants: Row[]) {
           continue
         }
         count++
-        if (row.quality === 'partial') partial++
+        if (row.quality === 'partial' || row.quality === 'sparse') partial++
       } catch {
         pending++
       }

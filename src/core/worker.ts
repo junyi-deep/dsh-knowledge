@@ -20,6 +20,7 @@ import { Processing } from './processing.ts'
 import { KnowledgeMap } from './knowledge-map.ts'
 import { actorGrants, eligible, grantCall, initGrants, sessionPreflight } from './grants.ts'
 import {
+  retryOne,
   refreshParsers,
   restorePrevious,
   editable,
@@ -27,6 +28,7 @@ import {
   importCall,
   closeUploads,
   sweepUploads,
+  initIntake,
 } from './imports.ts'
 import { unsupported } from './passages.ts'
 import { Reclaimer, track, originalKey } from './reclaim.ts'
@@ -172,7 +174,10 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
     ingest: (item) => catalog.ingest(item),
     retryMedia: (l, source) => processing.retrySource(l, source),
     exclusions: (l, id) => exclusions(s, l, id),
-    removeSource: (l, id) => removeSource(catalog, l, id),
+    removeSource: (l, id) => {
+      forgetReplacedSource(s, l, id)
+      removeSource(catalog, l, id)
+    },
     undoSource: (i) => undoSource(catalog, i),
     sourceCommitted: (source, cursor, rows) => {
       updateProjects(s, source, rows)
@@ -212,6 +217,7 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
   const graph: CodeGraphIndex = new CodeGraphIndex(s, tool, (l, id, rev) => catalog.enqueueCode(l, id, rev))
   catalog.graph = graph
   initLifecycle(s)
+  initIntake(s)
   expireDue(catalog)
   initGrants(s)
   function modelRequest(kind: 'vision' | 'rerank', value: unknown, signal: AbortSignal): Promise<string> {
@@ -601,6 +607,11 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     check(i.revision === s.row(l, i.id).revision, '资料已更新，请刷新后重试')
   if (op === 'import.retry' && i.ocr !== true) {
     const doc = s.row(l, i.id)
+    if (
+      doc.sourceId !== 'manual' ||
+      s.one('SELECT 1 FROM kb_candidates WHERE libraryId=? AND id=?', l, doc.id)
+    )
+      return retryOne(catalog, sync, i, signal)
     if (doc.sourceId === 'manual' && isImage(formatOf(doc.path || '')) && doc.status === 'error') {
       check(i.confirmed === true, '请确认在本机识别图片')
       return processing.call(

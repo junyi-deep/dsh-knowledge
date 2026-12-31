@@ -217,6 +217,24 @@ function install(c: Catalog, l: string, lib: PortableLibrary, read: Read) {
           .filter((r) => r.text.trim()),
       })
     }
+    if (p.pending) {
+      const { hash, format, size, ...metadata } = p.pending
+      const raw = s.paths.file(join('libraries', l, 'raw', 'originals', hash + '.' + format))
+      if (!existsSync(raw)) {
+        writeFileSync(raw, read(p.pending), { flag: 'wx', mode: 0o600, flush: true })
+        syncDirectory(dirname(raw))
+      }
+      check(hashData(raw) === hash, '待提取原件校验失败')
+      s.run(
+        "INSERT INTO kb_candidates VALUES(?,?,?,?,?,'',?)",
+        l,
+        id,
+        hash,
+        format,
+        size,
+        JSON.stringify(metadata),
+      )
+    }
     if (p.review) s.run('UPDATE kb_items SET review=1 WHERE libraryId=? AND id=?', l, id)
   }
   for (const t of lib.tags)
@@ -278,7 +296,8 @@ export async function processImports(c: Catalog, signal: AbortSignal) {
     signal.throwIfAborted()
     try {
       if (s.row(l, id).revision !== revision) continue
-      if (sourceId === 'manual') await importCall(c, 'import.retry', { libraryId: l, id }, signal)
+      if (sourceId === 'manual')
+        await importCall(c, 'import.retry', { libraryId: l, id }, signal, { expired: !!row.expired })
       else {
         const { bytes, hash } = await readStable(row.path, fileLimitBytes, signal)
         check(hash === row.digest, '托管原件已变化')
@@ -304,6 +323,7 @@ export async function processImports(c: Catalog, signal: AbortSignal) {
             location: row.location,
             parserVersion: parserVersion(format),
             originalBytes: bytes.length,
+            restoring: true,
             upstreamExpired: !!row.expired,
             ...parsed,
           })
@@ -317,6 +337,13 @@ export async function processImports(c: Catalog, signal: AbortSignal) {
         })
       }
       s.run('DELETE FROM kb_import_parse WHERE libraryId=? AND id=?', l, id)
+      s.run(
+        "UPDATE kb_items SET error='新版提取失败，保留上版供核对。' WHERE libraryId=? AND id=? AND EXISTS(SELECT 1 FROM kb_candidates WHERE libraryId=? AND id=?)",
+        l,
+        id,
+        l,
+        id,
+      )
     } catch {
       signal.throwIfAborted()
       s.run(

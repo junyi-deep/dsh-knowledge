@@ -1,3 +1,4 @@
+import { undoWindow } from '../shared/retention.ts'
 import { intakeConfig, distinctName, coverage } from './intake.ts'
 import { onSourceSave, editPreference, readPreferences } from './preferences.ts'
 import { contentCounts } from './code.ts'
@@ -640,7 +641,7 @@ export function createSync(env: Environment) {
               ? db.rows(
                   'SELECT id,name,removed FROM kb_removed_sources WHERE libraryId=? AND removed>? ORDER BY removed DESC',
                   l,
-                  Date.now() - 300000,
+                  Date.now() - undoWindow,
                 )
               : [],
           }
@@ -740,7 +741,8 @@ export function createSync(env: Environment) {
   }
   return {
     call,
-    checkedFile: (l: string, x: Row, signal: AbortSignal) => checkedDocument(db, env, l, x, signal),
+    checkedFile: (l: string, x: Row, signal: AbortSignal, candidate?: Row) =>
+      checkedDocument(db, env, l, x, signal, candidate),
     bump: (l: string) => db.bump(l),
     busy: () => requests.size > 0 || runner.busy(),
     start: () => {

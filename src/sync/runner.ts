@@ -128,7 +128,10 @@ export class Runner {
       !!this.active.size ||
       // Match the partial sync_one_writer index so migration checks don't
       // traverse a large history of finished jobs.
-      !!this.db.one("SELECT 1 FROM sync_runs WHERE status IN ('running','queued') LIMIT 1")
+      !!this.db.one(
+        "SELECT 1 FROM sync_runs WHERE status IN ('running','queued') AND (status='running' OR readyAt<=?) LIMIT 1",
+        Date.now(),
+      )
     )
   }
   async close() {
@@ -444,6 +447,22 @@ export class Runner {
         const device = this.db.one('SELECT device FROM sync_devices WHERE sourceId=?', source.id)
         ensure(!device || device.device === snapshot.device, '来源设备已变化，请重新连接原设备或添加新来源')
       }
+      const moves = new Map<string, string>()
+      if (config.kind === 'git' && blocked.length) {
+        const present = new Set(snapshot.rows.map((r) => r.key))
+        for (const r of snapshot.rows) {
+          if (
+            r.previous &&
+            !r.uncertain &&
+            keys.has(r.previous) &&
+            !keys.has(r.key) &&
+            !present.has(r.previous)
+          ) {
+            moves.set(r.previous, r.key)
+            keys.add(r.key)
+          }
+        }
+      }
       if (blocked.length)
         snapshot.rows = snapshot.rows.filter(
           (r) => !keys.has(r.key) && !(config.kind === 'local' && r.identity && identities.has(r.identity)),
@@ -492,6 +511,17 @@ export class Runner {
           JSON.stringify(this.env.exclusions?.(l, source.id) || []) === JSON.stringify(blocked),
           '排除范围已变化，请重新同步',
         )
+        for (const [from, to] of moves) {
+          ensure(
+            this.db.run(
+              "UPDATE sync_docs SET key=? WHERE sourceId=? AND key=? AND status='deleted'",
+              to,
+              source.id,
+              from,
+            ).changes === 1,
+            '排除范围已变化，请重新同步',
+          )
+        }
         if (snapshot.device)
           this.db.run('INSERT OR IGNORE INTO sync_devices VALUES(?,?)', source.id, snapshot.device)
         ensure(
@@ -537,9 +567,10 @@ export class Runner {
         for (const { mapping, item, body, inline, checksum } of docs) {
           const encoded = body ? readFileSync(body, 'utf8') : inline
           if (body) ensure(encoded && digest(encoded) === checksum, '同步期间暂存文件发生变化，请重试')
+          if (mapping.failed) item.failedMapping = mapping
           ingest(encoded ? { ...item, ...JSON.parse(encoded), runId: row.id } : item)
           if (mapping.status === 'deleted' && config.kind !== 'wiki') mapping.key = '.retired/' + mapping.id
-          if (mapping.status === 'error' && !item.pendingImage) {
+          if (mapping.status === 'error') {
             const prior = this.db.one(
               "SELECT 1 FROM sync_docs WHERE sourceId=? AND id=? AND status='available'",
               source.id,
