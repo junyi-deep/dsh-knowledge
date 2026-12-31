@@ -65,6 +65,11 @@ await runSession([
     assert.match(await ocr.locator('option:checked').innerText(), /本库.*开启/)
     await click('查看提取质量、处理图片和补建图谱')
     await page.getByText(/来源设置 · 自动识别/).waitFor()
+    await page.getByRole('checkbox', { name: /在本机自动识别/ }).uncheck()
+    await click('应用此来源的识别与图片设置')
+    await page.getByText(/来源设置 · 按需识别/).waitFor()
+    await click('返回上一级')
+    await ui.until(async () => (await ocr.inputValue()) === 'off', '返回详情时显示的识别例外未更新')
   },
   async function reuse(ui) {
     await create(ui, '项目二')
@@ -73,5 +78,21 @@ await runSession([
     await option.filter({ hasText: '跟随同类来源' }).waitFor({ state: 'attached' })
     assert.match(await option.innerText(), /关闭/)
     await submit(ui, '再次接入')
+    await add(ui, '第二个来源')
+    await submit(ui, '第二个来源')
+    await ui.click('查看知识源详情 第二个来源')
+    const name = ui.field('修改来源名称')
+    await name.fill('再次接入')
+    await name.blur()
+    await ui.page
+      .getByText(/同名来源/)
+      .first()
+      .waitFor()
+    assert.equal(await name.inputValue(), '再次接入')
+    await ui.button('重试保存来源名称').waitFor()
+    await name.fill('修正后')
+    await ui.page.getByText('名称已保存', { exact: true }).waitFor()
+    await ui.click('返回上一级')
+    await ui.button('查看知识源详情 修正后').waitFor()
   },
 ])

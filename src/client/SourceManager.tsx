@@ -1735,7 +1735,7 @@ function Manager({
               name={context.config.name}
               refresh={load}
             />
-            <Preferences call={call} kind={context.config.kind} sourceId={context.id} />
+            <Preferences call={call} version={version} kind={context.config.kind} sourceId={context.id} />
             {context.config.kind !== 'wiki' &&
               context.config.content &&
               ['auto', 'code'].includes(context.config.content) && (
