@@ -55,6 +55,8 @@ export type Diff = {
   detailsVersion: 1
   confirmation?: { signature: string; reasons: string[]; canLink: boolean; total: number }
 }
+const upstreamMetadata = (file: RecordData) =>
+  JSON.stringify(file.upstreamExpired ? { expired: true, tags: file.tags || [] } : file.tags || [])
 export function compare(
   source: Source,
   previous: Mapping[],
@@ -101,6 +103,18 @@ export function compare(
     if (displaced?.moved.has(file)) continue
     const { key, removed } = file
     let old = byKey.get(key)
+    // A confirmed disappearance ends the document identity. The same
+    // filename returning later never inherits a previous reader's grant.
+    if (old?.status === 'deleted' && !removed) {
+      changes.push({
+        old,
+        file: { ...file, key: '.retired/' + old.id },
+        kind: '换件',
+        status: 'deleted',
+        newRevision: false,
+      })
+      old = undefined
+    }
     if (displaced && file.continues && old && seen.has(old.id)) {
       matches.push({ file })
       continue
@@ -146,7 +160,7 @@ export function compare(
   }
   const before = previous.filter((p) => p.status === 'available').length
   const massLoss = (lost: number) => full && lost > 0 && (!present.size || (lost >= 3 && lost * 2 >= before))
-  const missing = source.config.kind === 'local' ? 'missing' : 'deleted'
+  const missing: Mapping['status'] = 'deleted'
   const losses = full
     ? absent.filter((p) => !seen.has(p.id) && p.status !== missing && !p.key.startsWith('.retired/'))
     : []
@@ -233,7 +247,7 @@ export function compare(
       (renamed && (!!language(file.key) || !!language(old.key))) ||
       (source.config.kind === 'local' && source.config.keep && old.path === file.path) ||
       (source.config.kind === 'wiki' &&
-        (old.remote !== file.remote || old.metadata !== JSON.stringify(file.tags || [])))
+        (old.remote !== file.remote || old.metadata !== upstreamMetadata(file)))
     if (
       !changed &&
       !renamed &&
@@ -272,7 +286,7 @@ export function compare(
     changes.push({
       file,
       old,
-      newRevision: changed || old?.status === 'error',
+      newRevision: changed || old?.status !== 'available',
       status: 'available',
       kind: !old
         ? '新增'
@@ -296,7 +310,7 @@ export function compare(
       )
         changes.push({
           old,
-          kind: status === 'missing' ? '失联' : '移除',
+          kind: '移除',
           status,
           newRevision: false,
           file: { ...old, format: '' },
@@ -384,7 +398,7 @@ export async function prepare(
             status,
             path: source.config.kind === 'local' && !source.config.keep ? file.path! : old?.path || '',
             parserVersion: parserVersion(file.format),
-            metadata: JSON.stringify(file.tags || []),
+            metadata: upstreamMetadata(file),
             error: '',
           }
     const item: Item = {
@@ -400,6 +414,7 @@ export async function prepare(
       url: mapping.url || undefined,
       path: mapping.path || undefined,
       tags: file.tags,
+      upstreamExpired: file.upstreamExpired,
       ...(source.config.kind !== 'wiki' && language(mapping.key)
         ? {
             code: {
@@ -431,6 +446,7 @@ export async function prepare(
         await publishOriginal(entry, dest, bytes.length, file.hash, signal)
         item.path = mapping.path = dest
       }
+      item.originalBytes = bytes.length
       let result
       try {
         result = await extract(file, bytes, stage, signal)
@@ -461,7 +477,7 @@ export async function prepare(
           await writeFile(body, serialized, { mode: 0o600, signal })
         }
       }
-      if (prepareVersion)
+      if (prepareVersion && !(item.status === 'error' && old?.status === 'available'))
         item.preparedVersion = await prepareVersion({ ...item, text: result?.text || '' }, signal)
     }
     mapping.error = item.error || ''

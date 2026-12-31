@@ -183,6 +183,12 @@ export function createSync(env: Environment) {
   }
 
   function sourceChange(l: string, x: Row) {
+    if (x.action === 'undo' && env.undoSource) {
+      env.undoSource(x)
+      db.bump(l)
+      runner.wake()
+      return { id: x.id }
+    }
     const old = db.source(l, x.id)
     guard(old, x)
     const del = x.action === 'delete'
@@ -190,23 +196,26 @@ export function createSync(env: Environment) {
     ensure(x.action !== 'enable' || old.proof, '请先重新检查并保存该来源')
     if (del) {
       ensure(x.confirmed === true, '请确认移除来源')
-      for (const doc of db.rows(
-        "SELECT * FROM sync_docs WHERE sourceId=? AND status<>'deleted'",
-        x.id,
-      ) as Mapping[]) {
-        env.ingest({
-          libraryId: l,
-          sourceId: x.id,
-          id: doc.id,
-          title: doc.title,
-          location: doc.location,
-          text: '',
-          revision: doc.revision,
-          status: 'deleted',
-        })
+      if (env.removeSource) env.removeSource(l, x.id)
+      else {
+        for (const doc of db.rows(
+          "SELECT * FROM sync_docs WHERE sourceId=? AND status<>'deleted'",
+          x.id,
+        ) as Mapping[]) {
+          env.ingest({
+            libraryId: l,
+            sourceId: x.id,
+            id: doc.id,
+            title: doc.title,
+            location: doc.location,
+            text: '',
+            revision: doc.revision,
+            status: 'deleted',
+          })
+        }
+        db.run("UPDATE sync_docs SET status='deleted' WHERE sourceId=?", x.id)
+        db.run('DELETE FROM sync_schedules WHERE sourceId=?', x.id)
       }
-      db.run("UPDATE sync_docs SET status='deleted' WHERE sourceId=?", x.id)
-      db.run('DELETE FROM sync_schedules WHERE sourceId=?', x.id)
     }
     runner.stopSource(x.id)
     db.run(
@@ -435,6 +444,16 @@ export function createSync(env: Environment) {
         })
       }
       switch (op) {
+        case 'source.removed':
+          return {
+            items: env.undoSource
+              ? db.rows(
+                  'SELECT id,name,removed FROM kb_removed_sources WHERE libraryId=? AND removed>? ORDER BY removed DESC',
+                  l,
+                  Date.now() - 300000,
+                )
+              : [],
+          }
         case 'source.list':
         case 'schedule.list':
         case 'run.list':

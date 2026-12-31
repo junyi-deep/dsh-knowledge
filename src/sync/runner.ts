@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { needsParser } from './formats.ts'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -314,10 +315,13 @@ export class Runner {
       const checkLibrary = () =>
         ensure(libraryRoot(this.env, l) === paths.libraryDir, '知识库目录已变更，请重新同步')
       signal.throwIfAborted()
-      const previous = this.db.rows(
-        'SELECT * FROM ' + this.db.mediaDocs() + ' WHERE sourceId=?',
-        source.id,
-      ) as Mapping[]
+      const blocked = this.env.exclusions?.(l, source.id) || []
+      const blockedIds = new Set(blocked.map((p) => p.id)),
+        keys = new Set(blocked.map((p) => p.key))
+      const identities = new Set(blocked.map((p) => p.identity).filter(Boolean))
+      const previous = (
+        this.db.rows('SELECT * FROM ' + this.db.mediaDocs() + ' WHERE sourceId=?', source.id) as Mapping[]
+      ).filter((p) => !blockedIds.has(p.id))
       const credential = config.credential ? await this.env.resolveCredential(config.credential) : undefined
       ensure(!config.credential || credential, '凭据未配置，请检查凭据引用')
       signal.throwIfAborted()
@@ -337,11 +341,29 @@ export class Runner {
       }
       phase = '拉取'
       if (config.kind !== 'local') stage = paths.cachePath('staging', row.id)
-      const snapshot = await (config.kind === 'local'
+      let snapshot = await (config.kind === 'local'
         ? scan(ctx, revisionInspector(this.env, source, previous))
         : config.kind === 'wiki'
           ? pullWiki({ ...ctx, runId: row.id })
           : pullGit({ ...ctx, runId: row.id }))
+      if (config.kind === 'local') {
+        const present = new Set(snapshot.rows.map((r) => r.key))
+        const absent = previous.filter((p) => p.status !== 'deleted' && !present.has(p.key))
+        if (absent.length) {
+          // A rename or editor's replace can transiently remove a file.
+          // Re-scan the full authorized scope after the save has settled.
+          await delay(350, undefined, { signal })
+          const stable = await scan(ctx, revisionInspector(this.env, source, previous))
+          ensure(stable.device === snapshot.device, '扫描期间来源设备变化，请重新连接')
+          snapshot = stable
+        }
+        const device = this.db.one('SELECT device FROM sync_devices WHERE sourceId=?', source.id)
+        ensure(!device || device.device === snapshot.device, '来源设备已变化，请重新连接原设备或添加新来源')
+      }
+      if (blocked.length)
+        snapshot.rows = snapshot.rows.filter(
+          (r) => !keys.has(r.key) && !(config.kind === 'local' && r.identity && identities.has(r.identity)),
+        )
       phase = '核对'
       const guard = this.env.continuityGuards?.bind(this.env, l)
       const result = compare(
@@ -377,6 +399,12 @@ export class Runner {
       paths.cachePath('staging', row.id)
       this.db.tx(() => {
         const actual = this.db.source(l, source.id)
+        ensure(
+          JSON.stringify(this.env.exclusions?.(l, source.id) || []) === JSON.stringify(blocked),
+          '排除范围已变化，请重新同步',
+        )
+        if (snapshot.device)
+          this.db.run('INSERT OR IGNORE INTO sync_devices VALUES(?,?)', source.id, snapshot.device)
         ensure(
           actual.lease === source.lease &&
             actual.revision === source.revision &&
@@ -418,6 +446,23 @@ export class Runner {
           const encoded = body ? readFileSync(body, 'utf8') : inline
           if (body) ensure(encoded && digest(encoded) === checksum, '同步期间暂存文件发生变化，请重试')
           ingest(encoded ? { ...item, ...JSON.parse(encoded), runId: row.id } : item)
+          if (mapping.status === 'deleted' && config.kind !== 'wiki') mapping.key = '.retired/' + mapping.id
+          if (mapping.status === 'error') {
+            const prior = this.db.one(
+              "SELECT 1 FROM sync_docs WHERE sourceId=? AND id=? AND status='available'",
+              source.id,
+              mapping.id,
+            )
+            if (prior) {
+              this.db.run(
+                'UPDATE sync_docs SET error=? WHERE sourceId=? AND id=?',
+                '新版提取失败，暂用上次有效版本。' + mapping.error,
+                source.id,
+                mapping.id,
+              )
+              continue
+            }
+          }
           statement.run(source.id, ...storageColumns.map((c) => mapping[c]))
         }
         this.db.run('UPDATE sync_sources SET cursor=? WHERE id=?', snapshot.cursor ?? null, source.id)

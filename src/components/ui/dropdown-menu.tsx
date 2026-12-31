@@ -33,6 +33,7 @@ function DropdownMenuContent({
   return (
     <MenuPrimitive.Portal className="dsk-root dsk-portal">
       <MenuPrimitive.Positioner
+        data-slot="dropdown-menu-positioner"
         className="isolate z-50 outline-none"
         align={align}
         alignOffset={alignOffset}

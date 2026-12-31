@@ -79,13 +79,14 @@ async function collect(
   signal: AbortSignal,
   previous?: Row,
   ocr = false,
+  update?: Row,
 ): Promise<Row> {
   const s = catalog.s
   const { bytes, hash } = await readStable(file, max, signal)
   const format = previous?.format || formatOf(t.name)
   const path = original(s, l, hash, format)
   if (previous) check(previous.hash === hash && path === file, '原件内容已变化，不能覆盖已有资料')
-  const id = previous?.id || uid()
+  const id = update?.id || previous?.id || uid()
   const item: Item = {
     id,
     libraryId: l,
@@ -99,6 +100,8 @@ async function collect(
     status: 'available',
   }
   const prior = duplicate(s, l, hash, format)
+  if (!previous && prior?.status === 'deleted') fail('同一托管原件已移除，请先在回收站恢复')
+  if (update && prior && prior.id !== id) fail('这份原件已在库中，可直接指定为新版')
   if (!previous && prior && existsSync(path) && hashData(path) === hash) {
     // Older Windows builds stored the original, but a duplicate upload used to
     // return the same extraction error indefinitely. Reuse its identity and tags.
@@ -137,7 +140,7 @@ async function collect(
   } catch (e) {
     signal.throwIfAborted()
     const message = e instanceof SyncFailure ? e.message : '无法解析文件，请检查格式、密码或文件是否完整'
-    if (previous?.status === 'available') fail(message)
+    if (update || previous?.status === 'available') fail(message)
     if (e instanceof SyncFailure && 'quality' in e) {
       item.quality = e.quality as MediaQuality
       item.emptyPages = item.quality.emptyPages
@@ -147,6 +150,7 @@ async function collect(
   }
   signal.throwIfAborted()
   s.lib(l)
+  if (update) check(s.row(l, id).version === update.version, '资料已更新，请重新核对')
   if (previous) check(s.row(l, id).version === previous.version, '资料已更改，请刷新后重试')
   const target = original(s, l, hash, format)
   if (!existsSync(target)) {
@@ -167,7 +171,17 @@ async function collect(
       if (item.text === version.text && JSON.stringify(item.segments) === JSON.stringify(version.segments))
         return { id, title: t.name, status: 'available', duplicate: true }
     }
-    if (!previous) s.run('INSERT INTO kb_imports VALUES(?,?,?,?,?)', l, id, hash, format, bytes.length)
+    if (update) {
+      rememberPrevious(s, update)
+      s.run(
+        'UPDATE kb_imports SET hash=?,format=?,size=? WHERE libraryId=? AND id=?',
+        hash,
+        format,
+        bytes.length,
+        l,
+        id,
+      )
+    } else if (!previous) s.run('INSERT INTO kb_imports VALUES(?,?,?,?,?)', l, id, hash, format, bytes.length)
     catalog.ingest(item)
     return {
       id,
@@ -185,6 +199,7 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
   s.paths.require('library', l)
   if (op === 'import.retry' || op === 'import.open') {
     const row = s.row(l, required(i.id))
+    check(!['deleted', 'excluded'].includes(row.status), '原文已移除')
     const meta =
       s.one('SELECT hash,format FROM kb_imports WHERE libraryId=? AND id=?', l, row.id) ||
       fail('该资料没有托管原件，请在知识源中重试')
@@ -256,10 +271,71 @@ export async function importCall(catalog: Catalog, op: string, i: Row, signal: A
   try {
     const ocr = i.ocr === true
     if (ocr) check(i.confirmed === true && isImage(formatOf(t.name)), '请确认在本机对图片识别文字')
-    return await collect(catalog, l, t, path, signal, undefined, ocr)
+    const row = i.update ? editable(s, l, i.update) : undefined
+    if (row) check(s.one('SELECT 1 FROM kb_imports WHERE libraryId=? AND id=?', l, row.id), '请选择托管原件')
+    return await collect(catalog, l, t, path, signal, undefined, ocr, row)
   } finally {
     rmSync(t.dir, { recursive: true, force: true })
   }
+}
+
+// Only explicit manual updates retain one recoverable revision. The original
+// remains in the managed store and is re-verified before switching back.
+export function editable(s: Store, l: string, input: Row) {
+  const p = s.row(l, input.id)
+  check(
+    p.kind === 'doc' &&
+      p.sourceId === 'manual' &&
+      p.version === input.expectedRevision &&
+      !['deleted', 'excluded', 'missing'].includes(p.status),
+    '托管资料已变更，请刷新后再试',
+  )
+  return p
+}
+export function rememberPrevious(s: Store, p: Row) {
+  const { libraryId: l, id } = p
+  s.run('DELETE FROM kb_rollback WHERE libraryId=? AND id=?', l, id)
+  s.run(
+    `INSERT INTO kb_rollback SELECT a.libraryId,a.id,?,f.hash,f.format,f.size
+    FROM kb_lifecycle a LEFT JOIN kb_imports f USING(libraryId,id)
+    WHERE a.libraryId=? AND a.id=? AND a.base='available'`,
+    p.revision,
+    l,
+    id,
+  )
+}
+export function restorePrevious(c: Catalog, i: Row) {
+  const s = c.s,
+    l = i.libraryId,
+    p = editable(s, l, i)
+  const prior = s.one('SELECT * FROM kb_rollback WHERE libraryId=? AND id=?', l, p.id)
+  if (!prior) fail('没有可恢复的版本')
+  const v = s.version(l, p.id, prior.revision)
+  if (prior.hash) {
+    const path = original(s, l, prior.hash, prior.format)
+    check(path === v.path && hashData(path) === prior.hash, '上一版原件缺失或已更改')
+    s.run(
+      'UPDATE kb_imports SET hash=?,format=?,size=? WHERE libraryId=? AND id=?',
+      prior.hash,
+      prior.format,
+      prior.size,
+      l,
+      p.id,
+    )
+  }
+  s.run('DELETE FROM kb_rollback WHERE libraryId=? AND id=?', l, p.id)
+  c.ingest({
+    libraryId: l,
+    id: p.id,
+    sourceId: 'manual',
+    title: v.title,
+    location: v.location,
+    path: v.path,
+    text: v.text,
+    segments: v.segments as Item['segments'],
+    revision: v.revision,
+  })
+  return { id: p.id }
 }
 
 // Run after component readiness. A missing reader leaves its managed bytes

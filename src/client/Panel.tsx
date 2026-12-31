@@ -1,3 +1,4 @@
+import { Trash, LifecycleFilters, lifecycleLabels } from './Lifecycle'
 import { waitingForImage, mediaLabels, mediaNotice } from './upload'
 import { useState, useCallback, useEffect, useRef, type ReactNode } from 'react'
 import {
@@ -27,6 +28,7 @@ import {
   Search,
   Settings2,
   SlidersHorizontal,
+  Trash2,
   Tags,
   X,
 } from 'lucide-react'
@@ -73,7 +75,7 @@ const states: Row = {
   recent: '最近 7 天',
   untagged: '无标签',
 }
-const status: Row = { error: '解析失败', missing: '已缺失' }
+const status: Row = { ...lifecycleLabels, error: '解析失败', missing: '已缺失' }
 const contents: Row = { all: '全部', docs: '文档', code: '代码' }
 function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   const [expanded, set] = useState(true)
@@ -203,6 +205,7 @@ function Workspace(
     id: string
     change: (id: string) => void
     switcher: () => void
+    trash: () => void
     notify: (s: string) => void
     initial?: Row
     small: boolean
@@ -436,6 +439,17 @@ function Workspace(
       <div className="k-bottom">
         {nav('source', <Database />)}
         {nav('access', <Boxes />)}
+        <Btn
+          tip="查看回收站"
+          className="nav"
+          onClick={() => {
+            expand(false)
+            props.trash()
+          }}
+        >
+          <Trash2 />
+          回收站
+        </Btn>
         {nav('settings', <Settings2 />)}
       </div>
     </div>
@@ -497,6 +511,11 @@ function Workspace(
                   >
                     {graph ? <List /> : <Network />}
                   </Btn>
+                  {!graph && (
+                    <Btn className="icon" tip="筛选与批量管理资料" onClick={() => modal('lifecycle')}>
+                      <Settings2 />
+                    </Btn>
+                  )}
                   {!graph && (
                     <Btn
                       className="icon"
@@ -634,7 +653,7 @@ function Workspace(
                         {rule.sourceId || rule.content || rule.query || tags.length || rule.state
                           ? '全库 '
                           : ''}
-                        {lib.docs - lib.issues} 份可用
+                        {lib.available} 份可用
                         {lib.pendingIndex ? ' · ' + lib.pendingIndex + ' 份建索引中' : ''}
                       </span>
                       {rule.issue && items.length > 0 ? (
@@ -681,7 +700,8 @@ function Workspace(
                           rule.sourceId ||
                           rule.state ||
                           rule.content ||
-                          rule.query) && (
+                          rule.query ||
+                          Object.keys(rule).some((k) => k !== 'kind' && rule[k])) && (
                           <Btn tip="清除所有筛选" className="icon" onClick={() => reset(view)}>
                             <X />
                           </Btn>
@@ -757,7 +777,7 @@ function Workspace(
                                       : r.quality === 'sparse'
                                         ? '正文覆盖率过低'
                                         : '可提问'
-                                    : '原文不可用')
+                                    : lifecycleLabels[r.status] || '原文不可用')
                               )}
                             </span>
                           </span>
@@ -862,6 +882,19 @@ function Workspace(
           source={() => {
             close()
             reset('source')
+          }}
+        />
+      )}
+      {dialog === 'lifecycle' && (
+        <LifecycleFilters
+          call={call}
+          itemsOnPage={items}
+          refresh={refresh}
+          rule={rule}
+          close={close}
+          apply={(r) => {
+            reset('doc', r)
+            close()
           }}
         />
       )}
@@ -1110,7 +1143,8 @@ export default function Panel(props: PanelProps) {
     >
       {id ? (
         <Workspace
-          key={id}
+          key={id + epoch}
+          trash={() => modal('trash')}
           {...props}
           initial={initial}
           id={id}
@@ -1160,6 +1194,10 @@ export default function Panel(props: PanelProps) {
                   <Plus />
                   新建知识库
                 </Btn>
+                <Btn tip="查看回收站" onClick={() => modal('trash')}>
+                  <Trash2 />
+                  回收站
+                </Btn>
                 <Btn tip="管理全局存储" onClick={() => modal('storage')}>
                   <HardDrive />
                   存储管理
@@ -1184,6 +1222,7 @@ export default function Panel(props: PanelProps) {
           }}
         />
       )}
+      {dialog === 'trash' && <Trash call={call} close={close} done={change} />}
       {dialog === 'switch' && (
         <Choose
           title="切换知识库"
