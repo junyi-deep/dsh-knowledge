@@ -14,10 +14,10 @@ function privateDirectory(path: string) {
 
 // Never pass a local source, git checkout, repository config or symlink to
 // CodeGraph. A marker outside the checkout distinguishes our disposable cache.
-function checkout(s: Store, libraryId: string, sourceId: string) {
+function checkout(s: Store, libraryId: string, projectId: string) {
   const cache = privateDirectory(s.paths.require('cache'))
   const dir = privateDirectory(join(cache, 'codegraph'))
-  const key = hash(JSON.stringify([libraryId, sourceId]))
+  const key = hash(JSON.stringify([libraryId, projectId]))
   const root = join(dir, key)
   const marker = join(root, '.dsh-managed')
   if (!lstatSync(root, { throwIfNoEntry: false })) {
@@ -32,8 +32,8 @@ function checkout(s: Store, libraryId: string, sourceId: string) {
   return root
 }
 
-export function clearCheckout(s: Store, l: string, source: string) {
-  rmSync(checkout(s, l, source), { recursive: true, force: true })
+export function clearCheckout(s: Store, l: string, project: string) {
+  rmSync(checkout(s, l, project), { recursive: true, force: true })
 }
 
 function validatePath(path: string) {
@@ -77,11 +77,11 @@ export async function codeSnapshot(
   s: Store,
   tool: CodeGraphTool,
   l: string,
-  source: string,
+  project: string,
   files: Row[],
   signal: AbortSignal,
 ): Promise<Snapshot> {
-  const dir = privateDirectory(join(checkout(s, l, source), 'project'))
+  const dir = privateDirectory(join(checkout(s, l, project), 'project'))
   const allowed = new Set<string>()
   const distinct = new Set<string>()
   for (const { path } of files) {

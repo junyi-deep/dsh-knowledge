@@ -45,19 +45,19 @@ function hint(n: Row, score: number, via?: string): Hint {
 }
 
 export class CodeGraphQuery {
-  protected active?: { libraryId: string; sourceId: string }
+  protected active?: { libraryId: string; sourceId: string; projectId: string }
   constructor(protected s: Store) {}
 
-  status(libraryId: string, sourceId = ''): Status {
-    const args = [libraryId, sourceId, sourceId]
+  status(libraryId: string, sourceId = '', projectId = ''): Status {
+    const args = [libraryId, sourceId, sourceId, projectId, projectId]
     const { files, total, indexed, skipped } = this.s.one(
       `SELECT count(*) files,count(*) FILTER(WHERE c.graph=1) total,
         count(f.id) FILTER(WHERE c.graph=1 AND d.epoch=d.built) AS "indexed",
         count(*) FILTER(WHERE c.graph=1 AND d.epoch=d.built AND f.id IS NULL) skipped
       FROM kb_cg_available c
-      LEFT JOIN kb_cg_state d ON c.libraryId=d.libraryId AND c.sourceId=d.sourceId
-      LEFT JOIN kb_cg_files f ON f.libraryId=c.libraryId AND f.id=c.id AND f.revision=c.revision AND f.sourceId=c.sourceId
-      WHERE c.libraryId=? AND (?='' OR c.sourceId=?)`,
+      LEFT JOIN kb_cg_state d ON c.libraryId=d.libraryId AND c.projectId=d.projectId
+      LEFT JOIN kb_cg_files f ON f.libraryId=c.libraryId AND f.id=c.id AND f.revision=c.revision AND f.projectId=c.projectId
+      WHERE c.libraryId=? AND (?='' OR c.sourceId=?) AND (?='' OR c.projectId=?)`,
       ...args,
     )!
     const { symbols, edges, error, updated } = this.s.one(
@@ -66,10 +66,13 @@ export class CodeGraphQuery {
       coalesce(max(d.error),'') error,coalesce(max(d.updated),0) updated
       FROM kb_cg_state d JOIN sync_sources a ON a.id=d.sourceId AND a.libraryId=d.libraryId
       JOIN kb_libraries b ON b.id=d.libraryId
-      WHERE d.libraryId=? AND (?='' OR d.sourceId=?) AND a.deleted=0 AND b.deleted=0`,
+      WHERE d.libraryId=? AND (?='' OR d.sourceId=?) AND (?='' OR d.projectId=?) AND a.deleted=0 AND b.deleted=0`,
       ...args,
     )!
-    const busy = this.active?.libraryId === libraryId && (!sourceId || sourceId === this.active.sourceId)
+    const busy =
+      this.active?.libraryId === libraryId &&
+      (!sourceId || sourceId === this.active.sourceId) &&
+      (!projectId || projectId === this.active.projectId)
     return {
       files,
       total,
@@ -94,7 +97,7 @@ export class CodeGraphQuery {
     )
   }
 
-  private find(l: string, query: string, limit: number, sourceId = '', allowed?: string) {
+  private find(l: string, query: string, limit: number, sourceId = '', allowed?: string, projectId = '') {
     const groups = codeTerms(query)
     const exact = (query.match(/[a-zA-Z_$][\w$]*/g) ?? []).slice(0, 20).map((t) => t.toLowerCase())
     if (!groups.length && !exact.length) return []
@@ -103,11 +106,13 @@ export class CodeGraphQuery {
         `SELECT n.*,1 hits,1 exact FROM kb_cg_terms t CROSS JOIN kb_cg_visible n
         ON n.libraryId=t.libraryId AND n.id=t.id AND lower(n.name)=t.term
         WHERE t.libraryId=? AND t.term IN(SELECT value FROM json_each(?))
-        AND (?='' OR n.sourceId=?)${allowed ? restricted : ''} LIMIT ?`,
+        AND (?='' OR n.sourceId=?) AND (?='' OR n.projectId=?)${allowed ? restricted : ''} LIMIT ?`,
         l,
         JSON.stringify(exact),
         sourceId,
         sourceId,
+        projectId,
+        projectId,
         ...(allowed ? [allowed] : []),
         limit,
       )
@@ -121,13 +126,15 @@ export class CodeGraphQuery {
           WHERE t.libraryId=? AND t.term=json_extract(q.value,'$[1]') GROUP BY t.id
         ) SELECT n.*,matches.hits,0 exact FROM matches
         JOIN kb_cg_visible n ON n.libraryId=? AND n.id=matches.id
-        WHERE (?='' OR n.sourceId=?)${allowed ? restricted : ''}
+        WHERE (?='' OR n.sourceId=?) AND (?='' OR n.projectId=?)${allowed ? restricted : ''}
         ORDER BY hits DESC,n.kind='file',length(n.name),n.path,n.start LIMIT ?`,
       JSON.stringify(words),
       l,
       l,
       sourceId,
       sourceId,
+      projectId,
+      projectId,
       ...(allowed ? [allowed] : []),
       limit,
     )
@@ -141,7 +148,7 @@ export class CodeGraphQuery {
     // Walk both edge indexes once per displayed neighbourhood. Keeping the
     // seed list as the outer loop avoids a scan of every edge for each node.
     const select = (from: string, to: string) =>
-      `SELECT x.id anchor,e.${to} peer,e.source,e.target,e.kind,e.line,e.sourceId
+      `SELECT x.id anchor,e.${to} peer,e.source,e.target,e.kind,e.line,e.projectId
          FROM seeds x CROSS JOIN kb_cg_edges e ${from === 'target' ? 'INDEXED BY kb_cg_target' : ''}
          WHERE e.libraryId=(SELECT lib FROM params) AND e.${from}=x.id AND e.target<>e.source`
     const walks = []
@@ -160,7 +167,7 @@ export class CodeGraphQuery {
         }
       )
       SELECT n.*,e.anchor,e.kind relation,e.line,e.source,e.target FROM ranked e
-      CROSS JOIN kb_cg_visible n ON n.libraryId=(SELECT lib FROM params) AND n.id=e.peer AND n.sourceId=e.sourceId
+      CROSS JOIN kb_cg_visible n ON n.libraryId=(SELECT lib FROM params) AND n.id=e.peer AND n.projectId=e.projectId
       WHERE e.rank<=? ORDER BY e.rank`,
       l,
       JSON.stringify(seeds.map((n) => n.id)),
@@ -222,7 +229,7 @@ export class CodeGraphQuery {
   }
 
   // The document index is authoritative for references. Match an explicit
-  // symbol/path in the same source, never just a shared topic or a translated
+  // symbol/path in the same project, never just a shared topic or a translated
   // guess. A document edit therefore needs no CodeGraph re-index.
   private references(l: string, seeds: Row[], max: number) {
     const out: Neighbour[] = []
@@ -244,14 +251,15 @@ export class CodeGraphQuery {
       const probe = this.s.db.prepare(`SELECT i.id,i.revision,i.title,i.sourceId,
           substr(x.body,max(1,instr(x.body,?)-1),length(?)+2) context
         FROM ${table} x JOIN kb_items i ON i.id=x.id AND i.libraryId=?
-        WHERE i.kind='doc' AND i.status='available' AND i.review=0 AND i.sourceId=?
+        LEFT JOIN kb_projects pr ON pr.libraryId=i.libraryId AND pr.id=i.id AND pr.sourceId=i.sourceId
+        WHERE i.kind='doc' AND i.status='available' AND i.review=0 AND coalesce(pr.projectId,i.sourceId)=?
           AND NOT EXISTS (SELECT 1 FROM kb_code_files f WHERE f.libraryId=i.libraryId AND f.id=i.id)
           AND ${fts ? 'x.body MATCH ? AND ' : ''}instr(x.body,?)>0 LIMIT 4`)
       for (const seed of seeds.slice(0, 64)) {
         const token: string = seed.kind === 'file' ? seed.path : seed.name
         if (token.length < 4 || token.length > 240 || !/[A-Za-z]/.test(token)) continue
         const pattern = '"' + token.replaceAll('"', '""') + '"'
-        const rows = probe.all(token, token, l, seed.sourceId, ...(fts ? [pattern] : []), token)
+        const rows = probe.all(token, token, l, seed.projectId, ...(fts ? [pattern] : []), token)
         for (const r of rows) {
           const context = String(r.context)
           const at = context.indexOf(token)
@@ -291,9 +299,10 @@ export class CodeGraphQuery {
       .replaceAll('\\', '/')
       .slice(0, 512)
     const limit = pageSize(input.limit ?? 120, input.docId ? 500 : 200)
-    const status = this.status(l, source)
-    const args = [l, source, source]
-    const visible = `SELECT * FROM kb_cg_visible WHERE libraryId=? AND (?='' OR sourceId=?)`
+    const project = String(input.projectId || '')
+    const status = this.status(l, source, project)
+    const args = [l, source, source, project, project]
+    const visible = `SELECT * FROM kb_cg_visible WHERE libraryId=? AND (?='' OR sourceId=?) AND (?='' OR projectId=?)`
     if (input.docId) {
       const nodes = this.s.all(
         visible + " AND docId=? AND kind<>'file' ORDER BY start,end DESC LIMIT ?",
@@ -311,7 +320,7 @@ export class CodeGraphQuery {
       // A complete path must not return every similarly named file sharing
       // its suffix. For partially typed identifiers keep literal matching.
       const path = query.includes('/') || /\.[a-z\d]{1,12}$/i.test(query)
-      seeds = path ? [] : this.find(l, query, limit + 1, source)
+      seeds = path ? [] : this.find(l, query, limit + 1, source, undefined, project)
       if (!seeds.length)
         seeds = this.s.all(
           visible +
@@ -326,8 +335,8 @@ export class CodeGraphQuery {
     // for extensions the installed parser did not index.
     if (!focus && seeds.length < limit) {
       const files = this.s.all(
-        `SELECT c.id docId,c.revision,c.sourceId,c.path FROM kb_cg_live c
-        WHERE c.libraryId=? AND (?='' OR c.sourceId=?) AND instr(lower(c.path),lower(?))>0
+        `SELECT c.id docId,c.revision,c.sourceId,c.projectId,c.path FROM kb_cg_live c
+        WHERE c.libraryId=? AND (?='' OR c.sourceId=?) AND (?='' OR c.projectId=?) AND instr(lower(c.path),lower(?))>0
         AND NOT EXISTS(SELECT 1 FROM kb_cg_visible n WHERE n.libraryId=c.libraryId
           AND n.docId=c.id AND n.kind='file') ORDER BY c.path LIMIT ?`,
         ...args,

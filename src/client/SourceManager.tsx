@@ -533,7 +533,7 @@ const baseConfig: Row = {
   args: [],
   content: 'auto',
   codeGraph: true,
-  codeSemantic: false,
+  codeSemantic: true,
 }
 const defaultRule: Row = {
   kind: 'interval',
@@ -812,9 +812,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                   >
                     使用本机 XERJ 索引源码
                   </CheckBox>
-                  <p className="hint">
-                    全文检索始终可用。语义检索需在库设置中启用本机 XERJ，源码不会用于远程索引。
-                  </p>
+                  <p className="hint">本机 XERJ 可用时按需建立语义索引。源码不会发送到自填检索地址。</p>
                 </details>
               )}
             </>

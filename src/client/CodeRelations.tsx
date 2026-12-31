@@ -1,3 +1,4 @@
+import { ProjectFilter } from './ProjectFilter'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -215,11 +216,13 @@ function Inspector({
 export default function CodeRelations(props: Props) {
   const { call, sourceId, combined, active, reading, full, focus, epoch, clearSource, settings, sources } =
     props
+  const [projectId, setProject] = useState<string>()
   const [query, type] = useState('')
   const [center, setCenter] = useState('')
   const [selected, choose] = useState('')
   const [cycle, tick] = useState(0)
   const params = {
+    projectId,
     sourceId: sourceId || undefined,
     query: query.trim(),
     focus: center || undefined,
@@ -268,11 +271,23 @@ export default function CodeRelations(props: Props) {
             }}
           />
         )}
+        <ProjectFilter
+          call={call}
+          epoch={epoch}
+          sourceId={sourceId}
+          projectId={projectId}
+          choose={(id) => {
+            setProject(id)
+            choose('')
+            setCenter('')
+          }}
+        />
         {!!sourceId && (
           <Btn
             tip="清除知识源筛选"
             onClick={() => {
               reset()
+              setProject(undefined)
               clearSource()
             }}
           >

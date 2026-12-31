@@ -11,6 +11,7 @@ import {
 } from './lifecycle.ts'
 import { formatOf } from '../sync/files.ts'
 import { isImage } from '../sync/media.ts'
+import { projects, updateProjects } from './projects.ts'
 import { CodeGraphIndex } from './code-graph.ts'
 import { semanticSegments } from './code-search.ts'
 import { CodeGraphTool } from '../search/codegraph-tool.ts'
@@ -156,7 +157,10 @@ function open() {
     exclusions: (l, id) => exclusions(s, l, id),
     removeSource: (l, id) => removeSource(catalog, l, id),
     undoSource: (i) => undoSource(catalog, i),
-    sourceCommitted: (source, cursor) => catalog.sourceSettings(source, cursor),
+    sourceCommitted: (source, cursor, rows) => {
+      updateProjects(s, source, rows)
+      catalog.sourceSettings(source, cursor)
+    },
     sourceEdited: (source, previous) => catalog.sourceSettings(source, undefined, previous),
     prepareVersion: s.prepareVersion.bind(s),
     hasRoom(l, alone): boolean {
@@ -286,7 +290,7 @@ async function ask(i: Row, parent: string, signal: AbortSignal) {
     docId && /概括|总结|摘要|大意|主要内容|提炼|梳理|概述|讲了什么|summari[sz]e/i.test(question)
   const hits: { items: Row[]; warning: string; mode: string } = overview
     ? { items: [], warning: '', mode: 'local' }
-    : await catalog.lookup(l, question.slice(0, 256), 8, signal, docId, !!i.localOnly)
+    : await catalog.lookup(l, question.slice(0, 256), 8, signal, docId, !!i.localOnly, i.projectId)
   if (overview && docId) {
     const p = s.row(l, docId)
     if (p.kind !== 'doc' || p.status !== 'available') fail('这份资料还没有可用正文')
@@ -576,7 +580,8 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     }
   }
   if (/^(source|schedule|run)\./.test(op)) return sync.call(op, i, signal)
-  if (op === 'code.status') return graph.status(l, i.sourceId)
+  if (op === 'project.list') return projects(s, l, i.sourceId)
+  if (op === 'code.status') return graph.status(l, i.sourceId, i.projectId)
   if (op === 'code.relations') return graph.relations(l, i)
   if (op === 'codegraph.status') return tool.status()
   if (op === 'network.set')
@@ -600,7 +605,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   if (op === 'search') {
     const query = required(i.query, 256),
       n = pageSize(i.limit, 50)
-    return catalog.lookup(l, query, n, signal, undefined, !!i.localOnly)
+    return catalog.lookup(l, query, n, signal, undefined, !!i.localOnly, i.projectId)
   }
   if (op.startsWith('concept.')) return catalog.map!.call(op, i)
   if (op === 'snapshot') return catalog.export(l)
