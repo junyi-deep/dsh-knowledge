@@ -85,8 +85,11 @@ export function install(scope = '') {
     const margin = 8
     const gap = 4
     const fitsAbove = top >= bubbleHeight + gap + margin
+    // 资料筛选栏紧贴主工具栏，优先向下显示，留出上方的添加入口。
+    const preferBelow =
+      bottom + gap + bubbleHeight + margin <= viewportHeight && visibleFor.closest('[data-tip-side="bottom"]')
     let x = left + (width - bubbleWidth) / 2
-    let y = fitsAbove ? top - bubbleHeight - gap : bottom + gap
+    let y = fitsAbove && !preferBelow ? top - bubbleHeight - gap : bottom + gap
     const menu = visibleFor.closest('[role="menu"], [role="listbox"]')?.getBoundingClientRect()
     if (menu) {
       // 有空间时靠近菜单侧边显示，避免遮住相邻选项。

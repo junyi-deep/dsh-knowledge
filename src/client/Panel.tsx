@@ -642,7 +642,7 @@ function Workspace(
                     />
                   )}
                   {view === 'doc' && !!lib.docs && (
-                    <div className="k-docbar">
+                    <div className="k-docbar" data-tip-side="bottom">
                       <ProjectFilter
                         call={call}
                         epoch={epoch}
