@@ -390,7 +390,8 @@ function SessionChoices({
       <Btn tip="查看当前会话的读取范围" onClick={()=>show(true)}>已关联 {picks.length} 项</Btn>
       <RecentCitations call={call} sessionId={sessionId} snapshot={snapshot}/>
     </div>
-    <div className="k-grant-tabs" role="tablist" aria-label="选择范围">
+    {snapshot.stale?.length>0&&<p className="k-hint">{snapshot.stale.join('。')}</p>}
+    <div className="k-grant-tabs"  role="tablist" aria-label="选择范围">
       {tabs.map((k,n)=>{
         const count=picks.filter(p=>p.kind===k).length
         return <Btn key={k} role="tab" id={id+k} aria-controls={id+'panel'} aria-selected={tab===k}

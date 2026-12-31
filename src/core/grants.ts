@@ -7,13 +7,18 @@ import type { Catalog } from './catalog.ts'
 import { relevance, retrievalSettings } from './relevance.ts'
 import { retrievalTerms } from './retrieval.ts'
 import { positionRequested, readWindow } from './document-read.ts'
-import { type Actor, type Row, type Store, fail, guard, required, uid, pageSize } from './store.ts'
+import { type Actor, type Row, type Store, fail, guard, required, uid, pageSize, hash } from './store.ts'
 
 // Additional access is opt-in. Existing grants have no row here. Parent keys
 // cascade on revocation, library deletion and backup recovery.
 export function initGrants(s: Store) {
   initSelection(s)
   s.db.exec(`
+    CREATE TABLE IF NOT EXISTS kb_session_evidence(
+      session TEXT NOT NULL,ticket TEXT PRIMARY KEY,libraryId TEXT NOT NULL,version INTEGER NOT NULL,
+      id TEXT NOT NULL,revision TEXT NOT NULL,segment INTEGER,offset INTEGER NOT NULL,length INTEGER NOT NULL,
+      digest TEXT NOT NULL,locator TEXT,label TEXT);
+    CREATE INDEX IF NOT EXISTS kb_session_evidence_session ON kb_session_evidence(session);
     CREATE TABLE IF NOT EXISTS kb_session_scope (
       session TEXT NOT NULL, libraryId TEXT NOT NULL, scope TEXT NOT NULL,
       PRIMARY KEY(session,libraryId),
@@ -297,6 +302,7 @@ type Ticket = {
   segment?: number
   offset?: number
   kind: string
+  label?:string
   local?: boolean
   turn?: string
 }
@@ -308,8 +314,18 @@ function remember(s: Store, actor: Actor, g: Row, r: Row, kind: string, quote: s
   if (!quote) return
   const records = recent.get(s) ?? new Map<string, Ticket>()
   recent.set(s, records)
-  const ticket = uid()
+  const ticket=uid()
+  let label:string|undefined
+  if(!local&&'sessionId' in actor && Number.isSafeInteger(r.offset)){
+    const session=actor.sessionId
+    const last=s.one('SELECT rowid,label FROM kb_session_evidence WHERE session=? ORDER BY rowid DESC LIMIT 1',session)
+    label='〔资料'+(Number(last?.label?.match(/\d+/)?.[0]||0)+1)+'〕'
+    s.run('INSERT INTO kb_session_evidence VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      session,ticket,g.libraryId,g.version,r.id,r.revision,r.segment??null,r.offset,quote.length,hash(quote),publicLocator(r.locator)??null,label)
+    s.run('DELETE FROM kb_session_evidence WHERE rowid IN (SELECT rowid FROM kb_session_evidence WHERE session=? ORDER BY rowid DESC LIMIT -1 OFFSET 80)',session)
+  }
   records.set(ticket, {
+    label,
     actor: key(actor),
     libraryId: g.libraryId,
     version: g.version,
@@ -346,6 +362,7 @@ export function agentHit(s: Store, actor: Actor, g: Row, r: Row, kind: string) {
     docId: item.id,
     ...(r.hops ? { hops: r.hops } : {}),
     pageId: ticket,
+    citation:ticket&&recent.get(s)?.get(ticket)?.label,
     ...(origins?.length > 1 ? { origins } : {}),
     revision: item.revision,
     name: item.title,
@@ -360,7 +377,22 @@ export function agentHit(s: Store, actor: Actor, g: Row, r: Row, kind: string) {
   }
 }
 function resolveTicket(s: Store, actor: Actor, g: Row, ticket: string) {
-  const t = recent.get(s)?.get(ticket)
+  let t = recent.get(s)?.get(ticket)
+  if(!t&&'sessionId' in actor){
+    const r=s.one('SELECT * FROM kb_session_evidence WHERE session=? AND ticket=? AND libraryId=? AND version=?',actor.sessionId,ticket,g.libraryId,g.version)
+    if(r&&eligible(s,g,r.id,r.revision)){
+      const v=s.version(g.libraryId,r.id,r.revision)
+      const text=r.segment==null?v.text:v.segments[r.segment]?.text
+      const quote=text?.slice(r.offset,r.offset+r.length)
+      if(quote&&hash(quote)===r.digest){
+        t={...r,actor:key(actor),kind:'doc',quote,segment:r.segment??undefined} as Ticket
+        const records=recent.get(s)??new Map<string,Ticket>()
+        records.set(ticket,t)
+        if(records.size>500)records.delete(records.keys().next().value!)
+        recent.set(s,records)
+      }
+    }
+  }
   if (!t || t.actor !== key(actor) || t.libraryId !== g.libraryId || t.version !== g.version) return
   s.paths.require('library', g.libraryId)
   const row = eligible(s, g, t.id, t.revision)
@@ -392,7 +424,7 @@ export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string, inpu
     const anchor = records.get(ticket)!
     records.delete(ticket)
     records.set(ticket, anchor)
-    const sources = chunks.map((c) => ({
+    const sources:Row[] = chunks.map((c) => ({
       doc: id,
       title,
       ...origin,
@@ -410,7 +442,10 @@ export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string, inpu
     }
     if ('sessionId' in actor)
       for (const r of [...sources].reverse())
-        if (r.quote.trim()) remember(s, actor, g, { ...r, id, revision }, 'doc', r.quote)
+        if (r.quote.trim()) {
+          const ticket=remember(s, actor, g, { ...r, id, revision }, 'doc', r.quote)
+          if(ticket)r.citation=recent.get(s)?.get(ticket)?.label
+        }
     return {
       page: {
         kind: 'doc',
@@ -449,6 +484,7 @@ export function readExcerpt(s: Store, actor: Actor, g: Row, ticket: string, inpu
         segment: hit.segment,
         offset: hit.offset,
         sourceRev: revision,
+        citation:hit.label,
         quote,
         stale: false,
       },
@@ -494,6 +530,7 @@ export async function sessionPreflight(
   const mode = retrievalMode(s, session)
   const records = turns.get(s) ?? new Map<string, Turn>()
   turns.set(s, records)
+  s.run('DELETE FROM kb_session_evidence WHERE session=?',session)
   const previous = records.get(session)
   const turn: Turn = { id: uid(), scope: JSON.stringify(grants) }
   records.delete(session)
@@ -725,34 +762,29 @@ export function grantCall(s: Store, op: string, i: Row): Row {
     const hits: Row[] = []
     const localHits: Row[] = []
     const turn = turns.get(s)?.get(session)
-    for (const [ticket, t] of [...(recent.get(s) ?? [])].reverse()) {
-      if (t.actor !== key(actor) || t.turn !== turn?.id) continue
-      const list = t.local ? localHits : hits
-      if (list.length >= 40) continue
-      const grant = grants.find((g) => g.libraryId === t.libraryId)
-      if (
-        !grant ||
-        grant.visibility !== 'ready' ||
-        list.some(
-          (r) =>
-            r.libraryId === t.libraryId && r.id === t.id && r.segment === t.segment && r.offset===t.offset && r.quote === t.quote,
-        )
-      )
-        continue
-      const hit = resolveTicket(s, actor, grant, ticket)
-      if (hit)
-        list.push({
-          id: hit.id,
-          ticket,
-          title: hit.title,
-          locator: hit.locator,
-          segment: hit.segment,
-          offset:hit.offset,
-          quote: hit.quote,
-          libraryId: hit.libraryId,
-        })
+    // The last turn survives a restart as offsets and a digest, never as
+    // another copy of the original. Expiry exposes no title or document text.
+    const stale=new Set<string>()
+    for(const r of s.all('SELECT * FROM kb_session_evidence WHERE session=? ORDER BY rowid DESC LIMIT 40',session)){
+      const grant=grants.find(g=>g.libraryId===r.libraryId)
+      if(!grant||grant.version!==r.version){stale.add('本轮引用的授权已失效，请重新检索');continue}
+      const now=s.one('SELECT revision,status FROM kb_items WHERE libraryId=? AND id=?',r.libraryId,r.id)
+      if(!now||['excluded','deleted'].includes(now.status)){stale.add('引用原文已移除');continue}
+      if(now.revision!==r.revision){stale.add('版本已更新，无法核对原文');continue}
+      try{
+        const hit=resolveTicket(s,actor,grant,r.ticket)
+        if(!hit){stale.add('本轮引用已不可用或授权已失效');continue}
+        hits.push({id:hit.id,ticket:r.ticket,title:hit.title,locator:hit.locator,libraryId:hit.libraryId,label:r.label})
+      }catch{stale.add('引用原文暂不可读，请检查存储')}
     }
-    return { ...targets(s,session),...availability(s,grants),strict:!!options.strict,version:options.version,versions, grants, hits, localHits, mode: retrievalMode(s, session) }
+    for(const [ticket,t] of [...(recent.get(s)??[])].reverse()){
+      if(!t.local||!turn||t.actor!==key(actor)||t.turn!==turn.id)continue
+      const grant=grants.find(g=>g.libraryId===t.libraryId)
+      if(!grant||grant.visibility!=='ready')continue
+      const hit=resolveTicket(s,actor,grant,ticket)
+      if(hit)localHits.push({id:hit.id,ticket,title:hit.title,locator:hit.locator,libraryId:hit.libraryId})
+    }
+    return { ...targets(s,session),...availability(s,grants),strict:!!options.strict,version:options.version,versions, grants, hits, localHits, stale:[...stale], mode: retrievalMode(s, session) }
   }
   const l = required(i.libraryId)
   if (op === 'grant.citation') {

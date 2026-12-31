@@ -73,6 +73,8 @@ type Binding = {
   removePrompt?: () => void
   removeStep?: () => void
   removeClaim?: () => void
+  removeStream?:()=>void
+  cited?:string[]
   preflight?: Preflight
   visible?: () => string[]
   lastSearch?: SearchStatus
@@ -84,6 +86,7 @@ function bindTools(ctx: Context, core: Service, lifetime: AbortSignal) {
     live.delete(agent)
     binding?.abort.abort()
     binding?.removeClaim?.()
+    binding?.removeStream?.()
     binding?.removeStep?.()
     binding?.removePrompt?.()
     binding?.remove?.()
@@ -150,8 +153,20 @@ function bindTools(ctx: Context, core: Service, lifetime: AbortSignal) {
       // claimed human text in the same step's prompt assembly, never queued text,
       // documents, tool continuations, child messages or an existing transcript.
       let claimed: string | undefined
+      // Only explicit labels in a committed assistant text block count as
+      // answer citations. Ignore tool input, reasoning and abandoned attempts.
+      let labels=new Set<string>()
+      binding.removeStream=agent.ctx.on('agent/assistant-stream',({agent:source,frame})=>{
+        if(source!==agent||!current())return
+        if(frame.type==='start')labels=new Set()
+        if(frame.type==='chunk'&&frame.chunk.type==='block-end'&&frame.chunk.block.type==='text'){
+          for(const label of frame.chunk.block.text.match(/〔资料\d+〕/g)||[])labels.add(label)
+        }
+        if(frame.type==='end'&&frame.outcome.kind==='committed'&&frame.outcome.eventType==='assistant/message')binding.cited=[...labels]
+      })
       binding.removeClaim = agent.ctx.on('agent/inbox/claimed', ({ agent: source, message }) => {
         if (source !== agent || message.source.kind !== 'user' || !current()) return
+        binding.cited=[]
         const question = message.content.map((b) => (b.type === 'text' ? b.text : '')).join(' ')
         claimed = ((claimed ?? '') + ' ' + question).trim().slice(-2048)
       })
@@ -215,6 +230,7 @@ function bindTools(ctx: Context, core: Service, lifetime: AbortSignal) {
     return {
       backend: { kind, provider },
       tools,
+      cited:binding?.cited||[],
       lastSearch: binding?.lastSearch ?? { state: 'never' },
       preflight: binding?.preflight ?? { state: 'idle' },
     }

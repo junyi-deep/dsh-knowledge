@@ -90,11 +90,12 @@ export async function runUI(checks, { publicOnly = false, prepare } = {}) {
         )
         assert.equal(new URL(url).port, String(port))
         browser = await chromium.launch()
-        page = await browser.newPage({
+        const context = await browser.newContext({
           locale: 'en-US',
           reducedMotion: 'reduce',
           viewport: { width: 1360, height: 810 },
         })
+        page = await context.newPage()
         page.on('pageerror', (error) => errors.push(error.message.slice(0, 140)))
         page.setDefaultTimeout(12000)
         const call = async (op, input = {}) => {

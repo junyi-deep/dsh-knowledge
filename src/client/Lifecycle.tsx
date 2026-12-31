@@ -589,7 +589,7 @@ export function RecentCitations({
                 }}
               >
                 <span className="k-truncate">
-                  {r.title} · {r.locator}
+                  {r.title} · {r.locator}{snapshot.cited?.includes(r.label)?' · 回答引用 '+r.label:''}
                 </span>
               </Btn>
             ))}
