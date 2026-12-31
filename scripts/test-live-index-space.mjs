@@ -48,7 +48,7 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
     await click('查看检索与处理')
     await click('查看语义检索')
     await page
-      .getByText(/已索引 1 · 排队 0/)
+      .getByText(/XERJ · neural · 已索引 2 · 排队 0/)
       .first()
       .waitFor({ timeout: 45000 })
   }

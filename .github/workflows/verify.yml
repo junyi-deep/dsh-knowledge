@@ -3,21 +3,6 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  word-windows:
-    runs-on: windows-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: node scripts/test-word.mjs
-      - run: node scripts/test-media.mjs
-      - run: node scripts/test-processing.mjs
   check:
     runs-on: macos-latest
     timeout-minutes: 20
@@ -34,9 +19,58 @@ jobs:
       - run: pnpm build
       - run: pnpm build:demo
       - run: pnpm check:dist
-      - run: git diff --exit-code -- lib prototype examples
+      - run: git diff --exit-code -- lib prototype examples src/shared/formats.generated.ts src/sync/parsers.generated.ts
       - run: pnpm test
-      - run: pnpm test:core
-      - run: pnpm test:network
-      - run: node scripts/test-word.mjs
+      - run: node scripts/test-dsh-compatibility.mjs
+      - run: node scripts/test-system-proxy.mjs
+      - run: node scripts/test-media.mjs
       - run: npm pack --ignore-scripts --dry-run
+  sessions:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, cases: '--shard=1/4' }
+          - { os: macos-latest, cases: '--shard=2/4' }
+          - { os: macos-latest, cases: '--shard=3/4' }
+          - { os: macos-latest, cases: '--shard=4/4' }
+          - { os: windows-latest, cases: 'word vision-budget' }
+    name: DSH ${{ matrix.os }} ${{ matrix.cases }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      DSH_TEST_VERSION: 0.4.0-rc.1
+      DSH_TEST_NPM: .cache/dsh
+      DSH_TEST_SCREENSHOTS: .cache/shots
+      DSH_KNOWLEDGE_COMPONENTS: .cache/components
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The upgrade cases install the committed v0.8.2 release first.
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install chromium
+      - run: pnpm build
+      - if: runner.os == 'Windows'
+        run: node scripts/test-media.mjs
+      - name: Install official DSH and profile package manager
+        run: npm install --prefix .cache/dsh --no-audit --no-fund --ignore-scripts "@deepseek-ai/dsh@0.4.0-rc.1" pnpm@10.32.1
+      - uses: actions/cache@v4
+        with:
+          path: .cache/components
+          key: components-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/search/manifest.ts') }}
+      - name: Fetch and verify XERJ, model and CodeGraph
+        run: node scripts/dsh-components.mjs cache .cache/components
+      - name: Install packaged plugin and exercise the main conversation
+        run: pnpm test:live ${{ matrix.cases }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: session-shots-${{ strategy.job-index }}
+          path: .cache/shots
+          retention-days: 3

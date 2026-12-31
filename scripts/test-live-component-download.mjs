@@ -16,6 +16,7 @@ const dir = mkdtempSync(join(tmpdir(), 'dsh-test-https-'))
 const cut = 1024 ** 2
 const requests = []
 let online = false
+let corrupt = true
 const proxy = createServer()
 let origin
 try {
@@ -41,11 +42,21 @@ try {
   origin = httpsServer(
     { key: readFileSync(join(dir, 'key')), cert: readFileSync(join(dir, 'cert')) },
     (req, res) => {
+      if (req.headers.host === 'github.com') {
+        res.writeHead(302, { Location: 'https://release-assets.githubusercontent.com' + req.url }).end()
+        return
+      }
       const name = basename(req.url)
       const file = join(cache, name)
       const size = statSync(file).size
       const start = Number(req.headers.range?.match(/^bytes=(\d+)-$/)?.[1] || 0)
-      requests.push({ url: req.url, name, start })
+      requests.push({ url: req.url, name, start, host: req.headers.host })
+      if (corrupt) {
+        // Correct byte count and a bad digest, both at the release and upstream.
+        res.writeHead(200, { 'Content-Length': size })
+        res.end(Buffer.alloc(size))
+        return
+      }
       if (!online && start) {
         res.writeHead(503).end()
         return
@@ -84,8 +95,20 @@ try {
         assert.equal(await toggle.getAttribute('aria-checked'), 'false')
         await click('使用 HTTP 代理')
         await field('HTTP 代理地址').fill('127.0.0.1:' + proxy.address().port)
+        await click('保存网络设置')
+        await click('下载并安装知识库组件')
+        await page.getByRole('alert').filter({ hasText: '证书' }).waitFor()
+        assert.equal(requests.length, 0, 'Untrusted HTTPS server received a request')
+        await click('打开组件下载网络设置')
         await toggle.click()
         await click('保存网络设置')
+        await click('下载并安装知识库组件')
+        await page.getByRole('alert').filter({ hasText: 'SHA-256' }).waitFor({ timeout: 30000 })
+        assert(requests.some((r) => r.host === 'release-assets.githubusercontent.com'))
+        assert(requests.some((r) => r.url.startsWith('/xerj-org/xerj/releases/download/')))
+        assert.equal(await page.getByRole('button', { name: '保存选择' }).count(), 0)
+        corrupt = false
+        requests.length = 0
         await click('下载并安装知识库组件')
         await page
           .getByText(/1\.0 MiB/)

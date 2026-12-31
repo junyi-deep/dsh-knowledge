@@ -152,6 +152,6 @@ export async function runUI(checks, { publicOnly = false, prepare } = {}) {
       }
     }
   } finally {
-    if (!prepared) rmSync(fixture.root, { recursive: true, force: true })
+    if (!prepared) rmSync(fixture.root, { recursive: true, force: true, maxRetries: 5 })
   }
 }
