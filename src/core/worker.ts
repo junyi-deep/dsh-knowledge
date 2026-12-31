@@ -515,7 +515,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   }
   if(op==='grant.target') return s.tx(()=>uploadTarget(catalog,i))
   if (op === 'grant.pick' || op === 'grant.mode' || op === 'grant.batch') return s.tx(() => grantCall(s, op, i))
-  if (op === 'grant.session' || op === 'grant.sources' || op === 'grant.choices') return grantCall(s, op, i)
+  if (op === 'grant.summary' || op === 'grant.session' || op === 'grant.sources' || op === 'grant.choices') return grantCall(s, op, i)
   if (op === 'storage.status' || op === 'storage.clean') {
     const busy = requests.size > 1 || sync.busy() || graph.busy() || processing.busy()
     if (op === 'storage.status') return storage.status(s, busy, cleanup.warning)

@@ -1,3 +1,4 @@
+import { accessSync, constants, statSync } from 'node:fs'
 import { documentChoices, initSelection, pickedDetails, picksFilter, recordSelection, targets, bumpSession, sessionOptions, type Picked } from './selection.ts'
 import { prefer } from '../core/demand.ts'
 import { lifecycle } from './lifecycle.ts'
@@ -509,8 +510,10 @@ export async function sessionPreflight(
   for (const g of grants) {
     if (!g.raw) continue
     const l = g.libraryId
-    if (g.raw.all) prefer(s.db, l)
-    for (const source of g.raw.sourceIds || []) prefer(s.db, l, source)
+    if (!g.raw.strict) {
+      if (g.raw.all) prefer(s.db, l)
+      for (const source of g.raw.sourceIds || []) prefer(s.db, l, source)
+    }
     const { sql, args } = scopeFilter('p', g.raw)
     for (const row of s.all(
       `SELECT p.id,p.sourceId FROM kb_items p
@@ -518,7 +521,7 @@ export async function sessionPreflight(
       AND (p.id IN (SELECT value FROM json_each(?)) OR instr(lower(?),lower(p.title))>0)
       AND (${sql}) LIMIT 32`,
       l,
-      JSON.stringify(g.raw.docIds || []),
+      JSON.stringify([...(g.raw.docIds||[]),...(g.raw.picks||[]).filter((p:Picked)=>p.kind==="doc"&&p.focus).map((p:Picked)=>p.id)]),
       String(input.question || '').slice(0, 500),
       ...args,
     ))
@@ -668,7 +671,7 @@ export function grantCall(s: Store, op: string, i: Row): Row {
   }
   if (op === 'grant.check') {
     const grants = actorGrants(s, actor)
-    return { read: !!grants.length }
+    return { read: !!grants.length, version:sessionOptions(s,session).version }
   }
   if (op === 'grant.mode') {
     if (!actorGrants(s, actor).length) fail('请先为当前会话选择知识库资料')
@@ -699,6 +702,10 @@ export function grantCall(s: Store, op: string, i: Row): Row {
     if (op === 'grant.set') return values[0]
     return grantCall(s, 'grant.session', { sessionId: session })
   }
+  if(op==='grant.summary'){
+    const grants=actorGrants(s,actor)
+    return {...availability(s,grants),associated:!!s.one('SELECT 1 FROM kb_grants g LEFT JOIN kb_session_scope a USING(session,libraryId) LEFT JOIN kb_session_picks k USING(session,libraryId) WHERE g.session=? AND (a.scope IS NOT NULL OR k.picks IS NOT NULL) LIMIT 1',session)}
+  }
   if (op === 'grant.session') {
     const rows = s.all(
       `SELECT g.libraryId,l.name,g.version,a.scope,k.picks FROM kb_grants g
@@ -721,14 +728,14 @@ export function grantCall(s: Store, op: string, i: Row): Row {
     for (const [ticket, t] of [...(recent.get(s) ?? [])].reverse()) {
       if (t.actor !== key(actor) || t.turn !== turn?.id) continue
       const list = t.local ? localHits : hits
-      if (list.length >= 5) continue
+      if (list.length >= 40) continue
       const grant = grants.find((g) => g.libraryId === t.libraryId)
       if (
         !grant ||
         grant.visibility !== 'ready' ||
         list.some(
           (r) =>
-            r.libraryId === t.libraryId && r.id === t.id && r.segment === t.segment && r.quote === t.quote,
+            r.libraryId === t.libraryId && r.id === t.id && r.segment === t.segment && r.offset===t.offset && r.quote === t.quote,
         )
       )
         continue
@@ -740,17 +747,12 @@ export function grantCall(s: Store, op: string, i: Row): Row {
           title: hit.title,
           locator: hit.locator,
           segment: hit.segment,
+          offset:hit.offset,
           quote: hit.quote,
           libraryId: hit.libraryId,
         })
     }
-    let count=0
-    for(const g of grants) {
-      if(g.visibility!=='ready') continue
-      const {sql,args}=scopeFilter('p',g.raw)
-      count+=s.one(`SELECT count(*) n FROM kb_items p WHERE p.libraryId=? AND p.kind='doc' AND p.status='available' AND p.review=0 AND ${sql}`,g.libraryId,...args)!.n
-    }
-    return { ...targets(s,session),count,strict:!!options.strict,version:options.version,versions, grants, hits, localHits, mode: retrievalMode(s, session) }
+    return { ...targets(s,session),...availability(s,grants),strict:!!options.strict,version:options.version,versions, grants, hits, localHits, mode: retrievalMode(s, session) }
   }
   const l = required(i.libraryId)
   if (op === 'grant.citation') {
@@ -766,10 +768,10 @@ export function grantCall(s: Store, op: string, i: Row): Row {
       fail('引用已变化或授权已失效，请重新检索')
     }
     const v = s.version(l, hit.id, hit.revision)
-    const text = (v.segments?.[hit.segment ?? -1]?.text || v.text) as string
-    const start =
-      hit.offset != null && text.startsWith(hit.quote, hit.offset) ? hit.offset : text.indexOf(hit.quote)
-    if (start < 0) fail('未找到对应原句，请重新检索')
+    const text=hit.segment==null?v.text:v.segments[hit.segment]?.text
+    const start=hit.offset
+    if(typeof text!=='string'||start==null||start<0||!text.startsWith(hit.quote,start))fail('原句位置已失效，请重新检索')
+    const size=i.expanded===true?4000:400
     return {
       id: hit.id,
       version: s.row(l, hit.id).version,
@@ -781,8 +783,8 @@ export function grantCall(s: Store, op: string, i: Row): Row {
       title: hit.title,
       locator: hit.locator,
       quote: hit.quote,
-      before: text.slice(Math.max(0, start - 400), start),
-      after: text.slice(start + hit.quote.length, start + hit.quote.length + 400),
+      before: text.slice(Math.max(0, start - size), start),
+      after: text.slice(start + hit.quote.length, start + hit.quote.length + size),
     }
   }
   const row = s.one(
@@ -797,4 +799,30 @@ export function grantCall(s: Store, op: string, i: Row): Row {
     return { ...current, mode: retrievalMode(s, session), inventory: inventory(s, l) }
   }
   fail('未知授权操作')
+}
+
+// A ready index or an available row alone does not establish that the
+// evidence can be opened. Inspect only live revisions in the effective scope.
+function availability(s:Store,grants:Row[]){
+  let count=0,partial=0,pending=0,offline=0
+  for(const g of grants){
+    try{s.paths.require('library',g.libraryId)}catch{offline++;continue}
+    const {sql,args}=scopeFilter('p',g.raw)
+    const rows=s.db.prepare(`SELECT p.status,v.file,json_extract(e.meta,'$.level') quality
+      FROM kb_items p LEFT JOIN kb_versions v USING(libraryId,id,revision)
+      LEFT JOIN kb_extract e USING(libraryId,id,revision)
+      WHERE p.libraryId=? AND p.review=0 AND p.kind='doc' AND p.status IN ('available','error') AND ${sql}`)
+    for(const row of rows.iterate(g.libraryId,...args)){
+      if(row.status!=='available'||!row.file){pending++;continue}
+      try{
+        const file=s.paths.file(String(row.file))
+        accessSync(file,constants.R_OK)
+        const stat=statSync(file)
+        if(!stat.isFile()||!stat.size){pending++;continue}
+        count++
+        if(row.quality==='partial')partial++
+      }catch{pending++}
+    }
+  }
+  return {count,pending,partial,offline}
 }

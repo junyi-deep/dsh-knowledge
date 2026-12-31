@@ -554,9 +554,10 @@ export function RecentCitations({
   const [list, show] = useState(false),
     [hit, select] = useState<Row>(),
     [message, notify] = useState('')
+  const [expanded,expand]=useState(false)
   const hits: Row[] = snapshot.hits?.length ? snapshot.hits : snapshot.localHits || []
   const context = { libraryId: hit?.libraryId, sessionId, ticket: hit?.ticket, docId: hit?.id }
-  const { value, error } = useData(call, hit ? 'grant.citation' : '', context)
+  const { value, error } = useData(call, hit ? 'grant.citation' : '', {...context,expanded})
   const scoped: Shared['call'] = async (op, input, signal) => {
     const result = await call(
       op === 'item.manage' ? 'citation.manage' : 'citation.choices',
@@ -574,6 +575,7 @@ export function RecentCitations({
       </Btn>
       {list && (
         <Modal title="本轮引用" close={() => show(false)}>
+          <p className="k-hint">{snapshot.hits?.length?'工具命中 · 请对照回答核实实际引用':'本机候选 · 尚无工具命中'}</p>
           <div className="scroll k-choices">
             {hits.map((r) => (
               <Btn
@@ -582,6 +584,7 @@ export function RecentCitations({
                 tip={'核对引用「' + r.title + '」'}
                 onClick={() => {
                   select(r)
+                  expand(false)
                   notify('')
                 }}
               >
@@ -598,13 +601,14 @@ export function RecentCitations({
               ) : value ? (
                 <>
                   <p className="k-hint">
-                    {[value.source, value.path, value.locator].filter(Boolean).join(' · ')}
+                    {[value.source, value.relativePath, value.locator,/视觉解析|模型转写/.test(value.locator)?'模型解读':/文字识别/.test(value.locator)?'OCR 文字':'原文'].filter(Boolean).join(' · ')}
                   </p>
                   <p className="scroll" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                     {value.before}
                     <mark>{value.quote}</mark>
                     {value.after}
                   </p>
+                  <Btn tip={expanded?'收起上下文':'展开上下文'} onClick={()=>expand(!expanded)}>{expanded?'收起上下文':'展开上下文'}</Btn>
                   <Lifecycle data={value} call={scoped} close={() => {}} notify={notify} refresh={() => {}} />
                 </>
               ) : (

@@ -123,7 +123,7 @@ function bindTools(ctx: Context, core: Service, lifetime: AbortSignal) {
               const data = await core.call(op, filtered, { sessionId }, signal)
               const after = await check(signal)
               signal.throwIfAborted()
-              if (!current() || !after.read) throw new Error('知识库授权已失效')
+              if (!current() || !after.read || after.version!==grants.version) throw new Error('知识库授权已失效')
               const result = JSON.parse(JSON.stringify(data ?? null))
               if (op === 'knowledge_search')
                 binding.lastSearch = { state: 'success', hits: result.results.length, at: Date.now() }
@@ -331,7 +331,7 @@ class KnowledgeHost extends TypertRemoteService {
             ? input.sessionId
             : undefined,
         )
-      if ((op === 'grant.session' || op === 'grant.batch') && typeof input.sessionId === 'string')
+      if ((op === 'grant.summary' || op === 'grant.session' || op === 'grant.batch') && typeof input.sessionId === 'string')
         Object.assign(value, this.bindings.status(input.sessionId))
       control.throwIfAborted()
       return { ok: true, data: JSON.parse(JSON.stringify(value ?? null)) }
