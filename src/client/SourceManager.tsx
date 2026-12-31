@@ -35,6 +35,7 @@ import { initialFiles, SkipReasons, SyncFiles, SyncStatus, type FileView } from 
 type Row = Record<string, any>
 type Call = (op: string, input?: Row, signal?: AbortSignal) => Promise<any>
 type Props = {
+  initialSource?: string
   libraryId: string
   libraryName: string
   call: Call
@@ -551,7 +552,7 @@ type EditorProps = {
   row: Row
   call: Call
   close: () => void
-  done: (id: string, run?: boolean) => void
+  done: (id: string, run?: boolean, existing?: boolean) => void
   pick: Props['pickDirectory']
 }
 function SourceForm({ row, call, close, done, pick }: EditorProps) {
@@ -648,6 +649,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
           },
           handle.signal,
         )
+        if (result.existing) return done(result.existing.id, false, true)
         done(result.id, action === 'start')
       }
     } catch (e) {
@@ -1221,6 +1223,7 @@ function CodeFiles({
 }
 
 function Manager({
+  initialSource,
   libraryId,
   libraryName,
   call: remote,
@@ -1434,6 +1437,10 @@ function Manager({
   useEffect(() => {
     if (detail && result.revision) void open(detail.view, detail.row, false, true)
   }, [result])
+  useEffect(() => {
+    if (initialSource === 'new') add('source')
+    else if (initialSource) void open('source', { id: initialSource })
+  }, [initialSource])
   function add(view: Tab, values: Row = {}) {
     edit({ view, row: values })
   }
@@ -1605,13 +1612,16 @@ function Manager({
       report(failure(e))
     }
   }
-  function finish(id: string, runNow = false) {
+  function finish(id: string, runNow = false, existing = false) {
     if (!mounted.current) return
     edit(undefined)
     inspect(undefined)
     if (form?.view === 'schedule') navigate('schedule')
     else navigate('source')
-    if (runNow) notify('已添加，正在后台同步')
+    if (existing) {
+      notify('已定位已有来源，保留原设置')
+      void open('source', { id })
+    } else if (runNow) notify('已添加，正在后台同步')
     else notify('已保存')
     load()
   }
@@ -1714,6 +1724,7 @@ function Manager({
                     : null,
                 分支: context.config.kind === 'git' ? context.config.branch : null,
                 来源地址: context.config.location,
+                已排除重叠范围: context.config.omitPaths?.join('、'),
               }}
             />
             <SourceName

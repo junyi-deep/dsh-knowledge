@@ -20,6 +20,14 @@ export const configuration = z.strictObject({
   gitignore: z.boolean().default(true),
   include: line.default(''),
   exclude: line.default(''),
+  omitPaths: z
+    .array(
+      line
+        .min(1)
+        .refine((path) => path.split('/').every((p) => p && p !== '.' && p !== '..' && !p.includes('\\'))),
+    )
+    .max(10000)
+    .optional(),
   recursive: z.boolean().default(true),
   trustTextPath: z.boolean().default(true),
   maxMB: z.int().min(1).max(fileLimitMiB).default(fileLimitMiB),

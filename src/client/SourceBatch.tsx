@@ -6,16 +6,17 @@ import { type PanelProps, type Row, Save } from './common'
 type Props = Pick<PanelProps, 'call' | 'pickDirectory'> & {
   ensure: () => Promise<string>
   changed: () => void
+  open: (id: string) => Promise<void>
 }
 type Entry = {
   key: string
   input: { location: string; commits: boolean; branch: string; subdir: string }
-  state: 'checking' | 'decision' | 'failed' | 'saved' | 'undone'
+  state: 'checking' | 'decision' | 'failed' | 'saved' | 'undone' | 'existing'
   check?: Row
   result?: Row
   error?: string
 }
-export function SourceBatch({ call, pickDirectory, ensure, changed }: Props) {
+export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Props) {
   const [draft, type] = useState('')
   const [commits, track] = useState(false)
   const [branch, setBranch] = useState('')
@@ -31,23 +32,22 @@ export function SourceBatch({ call, pickDirectory, ensure, changed }: Props) {
     for (const entry of list) {
       set({ ...entry, state: 'checking' })
       try {
-        const check =
-          entry.state === 'decision'
-            ? entry.check!
-            : await call('source.preview', { libraryId, intake: entry.input })
-        if (check.content.code && docsOnly === undefined) {
-          set({ ...entry, state: 'decision', check })
-          continue
-        }
-        const result = await call('source.save', {
+        const result = await call('source.intake', {
           libraryId,
-          token: check.token,
-          start: true,
+          intake: entry.input,
+          review: entry.state === 'decision' ? entry.check!.review : undefined,
           codeConfirmed: docsOnly === false,
           documentsOnly: docsOnly === true,
-          requestId: crypto.randomUUID(),
         })
-        set({ ...entry, state: 'saved', check, result })
+        if (result.existing) {
+          set({ ...entry, state: 'existing', result: result.existing })
+          continue
+        }
+        if (result.review) {
+          set({ ...entry, state: 'decision', check: result })
+          continue
+        }
+        set({ ...entry, state: 'saved', result })
         changed()
       } catch (e: any) {
         set({ ...entry, state: 'failed', error: e.message })
@@ -99,7 +99,9 @@ export function SourceBatch({ call, pickDirectory, ensure, changed }: Props) {
     changed()
   }
   const failed = items.filter((x) => x.state === 'failed')
-  const decisions = items.filter((x) => x.state === 'decision')
+  const decisions = items.filter(
+    (x) => x.state === 'decision' && x.check!.content.code && !x.check!.overlaps.length,
+  )
   const docs = decisions.filter((x) => x.check!.content.documents || x.check!.content.images)
   return (
     <section className="k-source-batch" aria-label="跟随来源更新">
@@ -159,7 +161,23 @@ export function SourceBatch({ call, pickDirectory, ensure, changed }: Props) {
         <div className="scroll k-filequeue" role="status">
           {items.map((item) => (
             <div key={item.key} className="k-inline">
-              {item.state === 'undone' ? (
+              {item.state === 'existing' ? (
+                <>
+                  <span>
+                    {item.result!.parent
+                      ? '已由上级来源「' + item.result!.name + '」覆盖'
+                      : '已有来源 · ' + item.result!.name}
+                    {!item.result!.enabled && ' · 已停用'}
+                  </span>
+                  <Save
+                    className=""
+                    tip={'定位已有来源 ' + item.result!.name}
+                    run={() => open(item.result!.id)}
+                  >
+                    查看来源
+                  </Save>
+                </>
+              ) : item.state === 'undone' ? (
                 <span>已撤销 · {item.result!.name}</span>
               ) : item.state === 'saved' ? (
                 <>
@@ -175,10 +193,50 @@ export function SourceBatch({ call, pickDirectory, ensure, changed }: Props) {
                     {item.input.location} {item.check?.branch && ' · ' + item.check.branch}
                   </span>
                   {item.state === 'decision' ? (
-                    <span>
-                      文档和图片 {item.check!.content.documents + item.check!.content.images} · 源码{' '}
-                      {item.check!.content.code}
-                    </span>
+                    <>
+                      <span>
+                        文档和图片 {item.check!.content.documents + item.check!.content.images} · 源码{' '}
+                        {item.check!.content.code}
+                      </span>
+                      {!!item.check!.overlaps.length && (
+                        <div>
+                          {item.check!.overlaps.map((v: Row) => (
+                            <p key={v.id}>
+                              「{v.name}」已覆盖 {v.count} 份{!v.enabled && ' · 已停用'}
+                            </p>
+                          ))}
+                          <p>保留已有资料和权限，仅跟踪未覆盖范围。</p>
+                          {item.check!.content.code ? (
+                            <>
+                              {!!(item.check!.content.documents || item.check!.content.images) && (
+                                <Btn
+                                  tip="仅添加未覆盖文档"
+                                  disabled={busy}
+                                  onClick={() => run(() => process([item], true))}
+                                >
+                                  仅添加未覆盖文档
+                                </Btn>
+                              )}
+                              <Btn
+                                tip="添加未覆盖文档和源码"
+                                disabled={busy}
+                                onClick={() => run(() => process([item], false))}
+                              >
+                                添加未覆盖文档和源码
+                              </Btn>
+                            </>
+                          ) : (
+                            <Btn
+                              tip="仅添加未覆盖范围"
+                              disabled={busy}
+                              onClick={() => run(() => process([item], true))}
+                            >
+                              仅添加未覆盖范围
+                            </Btn>
+                          )}
+                        </div>
+                      )}
+                    </>
                   ) : item.state === 'failed' ? (
                     <span className="k-danger">{item.error}</span>
                   ) : (

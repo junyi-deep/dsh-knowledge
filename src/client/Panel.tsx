@@ -230,8 +230,8 @@ function Workspace(
     return () => clearTimeout(timer)
   }, [info.value, refresh, props.active])
   const [settingsTab, selectSettingsTab] = useState('常规')
-  const [view, setView] = useState(sessionId ? 'access' : 'doc'),
-    [rule, filter] = useState<Row>({ kind: 'doc' })
+  const [view, setView] = useState(sessionId ? 'access' : props.initial?.initialSource ? 'source' : 'doc'),
+    [rule, filter] = useState<Row>({ kind: 'doc', initialSource: props.initial?.initialSource })
   const [stack, push] = useState<Row[]>(props.initial?.id ? [props.initial] : []),
     target = stack.at(-1)
   const [dialog, show] = useState(props.initial?.manual ? 'edit' : ''),
@@ -569,6 +569,7 @@ function Workspace(
             </div>
           ) : view === 'source' ? (
             <SourceManager
+              initialSource={rule.initialSource}
               onOpen={(r) => {
                 reset(r.kind)
                 open(r)
@@ -887,9 +888,9 @@ function Workspace(
             )
           }}
           paste={() => modal('edit', { manual: true })}
-          source={() => {
+          source={(_, initialSource) => {
             close()
-            reset('source')
+            reset('source', { initialSource })
           }}
         />
       )}
@@ -1227,6 +1228,10 @@ export default function Panel(props: PanelProps) {
           changed={() => tick((x) => x + 1)}
           pickDirectory={props.pickDirectory}
           files={dropped}
+          source={(l, initialSource) => {
+            change(l)
+            init({ initialSource })
+          }}
           close={close}
           done={(l, r) => {
             change(l)

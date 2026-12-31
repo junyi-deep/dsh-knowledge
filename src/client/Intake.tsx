@@ -24,7 +24,7 @@ type UploadProps = {
   close: () => void
   done: (l: string, r: Row) => void
   paste?: () => void
-  source?: () => void
+  source: (libraryId: string, initialSource: string) => void
 }
 export function Intake({
   call,
@@ -64,10 +64,19 @@ export function Intake({
       mounted.current = false
     }
   }, [])
-  const ensure = async () =>
-    (library.current ??= (
-      await call('library.create', { name: '个人资料', requestId: crypto.randomUUID() })
-    ).id)
+  const creating = useRef<Promise<string> | null>(null)
+  const ensure = async (): Promise<string> => {
+    if (library.current) return library.current
+    creating.current ??= call('library.create', { name: '个人资料', requestId: crypto.randomUUID() }).then(
+      (r) => r.id,
+    )
+    try {
+      return (library.current = await creating.current)
+    } finally {
+      creating.current = null
+    }
+  }
+  const openSource = async (id: string) => source(await ensure(), id)
   async function run() {
     if (busy) return
     const c = new AbortController()
@@ -221,7 +230,13 @@ export function Intake({
             </span>
           </Btn>
           {!busy && !batch.length && (
-            <SourceBatch call={call} pickDirectory={pickDirectory} ensure={ensure} changed={changed} />
+            <SourceBatch
+              open={openSource}
+              call={call}
+              pickDirectory={pickDirectory}
+              ensure={ensure}
+              changed={changed}
+            />
           )}
           {batch.some(imageFile) && !media.value?.config?.ocr && (
             <label className="k-proc-toggle">
@@ -297,12 +312,10 @@ export function Intake({
                 <FlaskConical />
                 试用示例
               </Save>
-              {source && (
-                <Btn tip="连接本地目录、Git 或拉取脚本" onClick={source}>
-                  <Database />
-                  连接来源
-                </Btn>
-              )}
+              <Save tip="更多方式，配置筛选规则、凭据或拉取脚本" className="" run={() => openSource('new')}>
+                <Database />
+                更多方式
+              </Save>
             </div>
           )}
         </>

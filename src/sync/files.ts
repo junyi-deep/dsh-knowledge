@@ -72,6 +72,7 @@ function matchRules(list: string, key: string) {
     .some((p) => matchesGlob(p.includes('/') ? key : basename(key), p))
 }
 function excludedByUser(c: Config, key: string, dir = false) {
+  if (c.omitPaths?.some((path) => key === path || key.startsWith(path + '/'))) return true
   if (!c.exclude) return false
   const parts = key.split('/')
   return parts.some((_, i) => {
