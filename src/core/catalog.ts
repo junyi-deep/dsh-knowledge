@@ -52,6 +52,10 @@ const filterSchema = z.object({
   tags: z.array(z.string()).max(32).default([]),
   all: z.boolean().default(false),
   query: z.string().max(256).default(''),
+  projectId: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   sourceId: z.string().optional(),
   kind: z.literal('doc').default('doc'),
   state: z.enum(['all', 'recent', 'untagged']).default('all'),
@@ -548,6 +552,12 @@ export class Catalog {
       const scope = scopeFilter('p', i.scope)
       where.push(scope.sql)
       args.push(...scope.args)
+    }
+    if (filter.projectId) {
+      where.push(
+        'EXISTS(SELECT 1 FROM kb_projects pr WHERE pr.libraryId=p.libraryId AND pr.id=p.id AND pr.sourceId=p.sourceId AND pr.projectId=?)',
+      )
+      args.push(filter.projectId)
     }
     if (sourceId) {
       where.push('p.sourceId=?')

@@ -164,7 +164,12 @@ export async function scan(
   const root = await stat(canonical, { bigint: true })
   const rows: RecordData[] = []
   const skippedItems: NonNullable<Snapshot['skippedItems']> = []
-  const visit = async (file: string, rules = new IgnoreRules(), git?: Worktree) => {
+  const visit = async (
+    file: string,
+    rules = new IgnoreRules(),
+    git?: Worktree,
+    project?: RecordData['project'],
+  ) => {
     signal.throwIfAborted()
     const key = isFile ? basename(file) : relativeName(canonical, file)
     const skip = (reason: string) => {
@@ -184,7 +189,21 @@ export async function scan(
       if (key && excludedByUser(c, key, true)) return skip('匹配排除规则')
       if (!c.recursive && key) return skip('未启用递归扫描')
       const entries = await readdir(file)
-      if (c.projectRules && entries.includes('.git')) {
+      const repository = entries.includes('.git') && !(await lstat(join(file, '.git'))).isSymbolicLink()
+      const manifest = entries.find((name) =>
+        /^(?:package\.json|pyproject\.toml|setup\.py|Cargo\.toml|go\.mod|pom\.xml|build\.gradle(?:\.kts)?|CMakeLists\.txt|composer\.json|Gemfile|Package\.swift|pubspec\.yaml|[^/]+\.(?:sln|csproj))$/i.test(
+          name,
+        ),
+      )
+      if (repository || (!project && manifest && (await lstat(join(file, manifest))).isFile())) {
+        const marker = repository ? await lstat(join(file, '.git'), { bigint: true }) : null
+        const folder = await lstat(file, { bigint: true })
+        project = {
+          root: key || '.',
+          identity: [folder.dev, folder.ino, folder.birthtimeNs, marker?.ino, marker?.birthtimeNs].join(':'),
+        }
+      }
+      if (c.projectRules && repository) {
         ensure(inside(canonical, await externalPath(privateRoots, file)), '项目目录越界')
         git = await worktree(canonical, file, key, privateRoots, signal, readStable)
         rules = new IgnoreRules()
@@ -197,7 +216,7 @@ export async function scan(
           rules.add(key ? key + '/' : '', (await readStable(ruleFile, 256 * 1024, signal)).bytes)
         }
       }
-      for (const child of entries) await visit(join(file, child), rules, git)
+      for (const child of entries) await visit(join(file, child), rules, git, project)
       return
     }
     if (!entry.isFile()) return skip('非普通文件')
@@ -206,6 +225,7 @@ export async function scan(
     if (entry.size > c.maxMB * 1024 * 1024) return skip('超过 ' + c.maxMB + ' MiB')
     rows.push({
       key,
+      project,
       size: entry.size,
       hash: '',
       identity: '',

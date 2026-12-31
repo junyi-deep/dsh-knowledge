@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runSession } from './dsh-ui-test.mjs'
 
-await runSession(async function projects({ fixture, page, click, button, field }) {
+await runSession(async function projects({ fixture, page, click, button, field, until }) {
   const root = join(fixture.cwd, '工作区')
   const repo = join(root, '甲')
   const git = (...args) => execFileSync('git', args, { cwd: repo, env: fixture.env })
@@ -26,6 +26,10 @@ await runSession(async function projects({ fixture, page, click, button, field }
       "import {riverGate} from './service'\nexport function openGate(){return riverGate()}\n",
     )
   }
+  const plain = join(root, '丙')
+  mkdirSync(plain)
+  writeFileSync(join(plain, 'pyproject.toml'), '[project]\nname="river"\n')
+  writeFileSync(join(plain, 'gate.py'), 'def riverGate():\n    return "丙闸门"\n')
   await click('知识库')
   await button('新建知识库').waitFor({ timeout: 60000 })
   await click('新建知识库')
@@ -38,5 +42,31 @@ await runSession(async function projects({ fixture, page, click, button, field }
   await click('检查来源范围与可读资料')
   const preview = page.locator('.sync-preview')
   await preview.waitFor()
-  assert.match(await preview.innerText(), /代码 4\b/)
+  assert.match(await preview.innerText(), /代码 5\b/)
+  await page.getByRole('checkbox', { name: '确认将源码加入知识库' }).check()
+  await click('保存来源并立即同步')
+  await page
+    .getByText(/6 份变更/)
+    .filter({ visible: true })
+    .first()
+    .waitFor({ timeout: 60000 })
+  const filter = page.getByRole('combobox', { name: '筛选代码项目', exact: true })
+  await click('查看全部资料')
+  await filter.waitFor()
+  assert.deepEqual(
+    (await filter.locator('option').allTextContents()).sort(),
+    ['全部项目', '工作区 · 甲', '工作区 · 乙', '工作区 · 丙'].sort(),
+  )
+  await filter.selectOption({ label: '工作区 · 乙' })
+  await until(async () => (await page.locator('.k-list .k-result').count()) === 2, '项目资料数')
+  await button('打开「乙/service.ts」').waitFor()
+  await click('查看知识图谱')
+  await click('查看代码关系')
+  await filter.selectOption({ label: '工作区 · 甲' })
+  const status = page.locator('.kr-meta')
+  await until(async () => /已建图 2 \/ 2 份源码/.test(await status.innerText()), '项目图谱未就绪')
+  await field('搜索符号或路径').fill('riverGate')
+  await button('查看节点 riverGate').waitFor()
+  assert.equal(await page.getByRole('button', { name: '查看节点 riverGate', exact: true }).count(), 1)
+  await button('查看节点 openGate').waitFor()
 })

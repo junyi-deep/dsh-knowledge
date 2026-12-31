@@ -607,3 +607,15 @@
   background: light-dark(#ffe496, #735421);
   border-radius: 2px;
 }
+.k-project-filter {
+  max-width: min(34vw, 214px);
+  min-width: 70px;
+  height: 28px;
+  padding-inline: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--fg);
+  background-color: transparent;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}

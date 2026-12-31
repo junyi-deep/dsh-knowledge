@@ -466,7 +466,7 @@ export class Runner {
           statement.run(source.id, ...storageColumns.map((c) => mapping[c]))
         }
         this.db.run('UPDATE sync_sources SET cursor=? WHERE id=?', snapshot.cursor ?? null, source.id)
-        this.env.sourceCommitted?.(source, snapshot.cursor)
+        this.env.sourceCommitted?.(source, snapshot.cursor, snapshot.rows)
         const retried =
           row.decision && JSON.parse(row.decision).retryErrors ? this.env.retryMedia?.(l, source.id) : 0
         const count = docs.length

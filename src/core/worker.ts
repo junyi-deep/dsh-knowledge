@@ -11,6 +11,7 @@ import {
 } from './lifecycle.ts'
 import { formatOf } from '../sync/files.ts'
 import { isImage } from '../sync/media.ts'
+import { projects, updateProjects } from './projects.ts'
 import { CodeGraphIndex } from './code-graph.ts'
 import { semanticSegments } from './code-search.ts'
 import { CodeGraphTool } from '../search/codegraph-tool.ts'
@@ -154,7 +155,10 @@ function open() {
     exclusions: (l, id) => exclusions(s, l, id),
     removeSource: (l, id) => removeSource(catalog, l, id),
     undoSource: (i) => undoSource(catalog, i),
-    sourceCommitted: (source, cursor) => catalog.sourceSettings(source, cursor),
+    sourceCommitted: (source, cursor, rows) => {
+      updateProjects(s, source, rows)
+      catalog.sourceSettings(source, cursor)
+    },
     sourceEdited: (source, previous) => catalog.sourceSettings(source, undefined, previous),
     prepareVersion: s.prepareVersion.bind(s),
     continuityPath(libraryId, id, revision) {
@@ -556,7 +560,8 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     }
   }
   if (/^(source|schedule|run)\./.test(op)) return sync.call(op, i, signal)
-  if (op === 'code.status') return graph.status(l, i.sourceId)
+  if (op === 'project.list') return projects(s, l, i.sourceId)
+  if (op === 'code.status') return graph.status(l, i.sourceId, i.projectId)
   if (op === 'code.relations') return graph.relations(l, i)
   if (op === 'codegraph.status') return tool.status()
   if (op === 'network.set')

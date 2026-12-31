@@ -92,7 +92,7 @@ export type Environment = {
   exclusions?: (l: string, id: string) => Array<Record<string, any>>
   removeSource?: (l: string, id: string) => void
   undoSource?: (input: Record<string, any>) => void
-  sourceCommitted?: (source: Source, cursor?: string) => void
+  sourceCommitted?: (source: Source, cursor: string | undefined, rows: RecordData[]) => void
   sourceEdited?: (source: Source, previous: Source) => void
   // Both hooks are required before reusing an ID after an atomic save.
   // Guards contain opaque fingerprints only for IDs with protected metadata.
@@ -102,6 +102,7 @@ export type Environment = {
   prepareVersion?: (item: Item, signal: AbortSignal) => Promise<PreparedVersion>
 }
 export type RecordData = {
+  project?: { root: string; identity: string }
   key: string
   title: string
   path?: string
