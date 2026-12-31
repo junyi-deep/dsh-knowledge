@@ -18,7 +18,13 @@ export type Backend = 'lexical' | 'neural' | 'proxy' | 'unknown'
 export type Mode = 'keyword' | 'hybrid' | 'semantic'
 export type Chunk = { text: string; location: string }
 
-export class IndexError extends Error {}
+export class IndexError extends Error {
+  terminal = false
+  delay = 0
+}
+export class InvalidIndex extends IndexError {
+  terminal = true
+}
 export function publicError(error: unknown) {
   if (error instanceof Error && error.name === 'TimeoutError')
     return 'XERJ 请求超时，请检查服务负载和网络连接'
@@ -75,10 +81,16 @@ export function document(item: IndexItem, part: number, chunk: Chunk) {
 }
 
 export type Operation = { index: string; id: string; data?: ReturnType<typeof document> }
-function check(status: number) {
+function check(status: number, retry?: string | null) {
   if (status === 401 || status === 403) throw new IndexError('XERJ 鉴权失败，请检查凭据和索引权限')
-  if (status === 429) throw new IndexError('XERJ 暂停写入或限流，请检查磁盘余量和服务负载')
-  if (status === 404) throw new IndexError('找不到 XERJ 接口或索引，请核对版本并重建')
+  if (status === 429 || (status === 503 && retry)) {
+    const error = new IndexError('XERJ 暂停写入或限流，请检查磁盘余量和服务负载')
+    const delay = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry || '') - Date.now()
+    if (Number.isFinite(delay))
+      error.delay = Math.min(Number.MAX_SAFE_INTEGER - Date.now() - 10000, Math.max(0, delay))
+    throw error
+  }
+  if (status === 404) throw new InvalidIndex('找不到 XERJ 接口或索引，请核对版本并重建')
   throw new IndexError('XERJ 操作失败（HTTP ' + status + '）')
 }
 
@@ -100,7 +112,7 @@ export function xerj(url: string, key: string, signal: AbortSignal, timeout = 30
     if (!response.ok || !response.body) {
       await response.body?.cancel()
       if (allowMissing && response.status === 404) return undefined
-      check(response.status)
+      check(response.status, response.headers.get('retry-after'))
     }
     // The vector path may include a full 384-dimensional array per hit, even
     // with _source filtering. Bound the decoded response before parsing.
@@ -171,7 +183,7 @@ export function xerj(url: string, key: string, signal: AbortSignal, timeout = 30
     },
     async verify(index: string, count: number, sample: { id: string; revision: string }[]) {
       const observed = await request('/' + index + '/_count')
-      if (observed.count !== count) throw new IndexError('重建校验失败，分块数不一致')
+      if (observed.count !== count) throw new InvalidIndex('重建校验失败，分块数不一致')
       if (!sample.length) return
       const { docs } = await request('/' + index + '/_mget', 'POST', {
         ids: sample.map((s) => chunkId(s.id, 0)),
@@ -179,7 +191,7 @@ export function xerj(url: string, key: string, signal: AbortSignal, timeout = 30
       if (
         !sample.every((s, i) => docs?.[i]?._source?.key === s.id && docs[i]._source.revision === s.revision)
       )
-        throw new IndexError('重建校验失败，抽样版本不一致')
+        throw new InvalidIndex('重建校验失败，抽样版本不一致')
     },
     async find(index: string, text: string, size: number, mode: Mode, settings?: Retrieval) {
       const keyword = { match: { body: text } }

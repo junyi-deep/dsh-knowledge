@@ -57,6 +57,7 @@ const statuses: Record<string, string> = {
 }
 const statusFilters = { ...statuses, failed: '失败或待确认' }
 const triggers: Record<string, string> = {
+  initial: '首次同步',
   manual: '手动',
   schedule: '定时',
   catchup: '补跑',
@@ -541,7 +542,7 @@ const defaultRule: Row = {
   cron: '0 9 * * 1-5',
   timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   catchUp: true,
-  retries: 2,
+  retries: 3,
 }
 type EditorProps = {
   row: Row
@@ -626,6 +627,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
           'source.save',
           {
             token,
+            start: action === 'start',
             confirmed: script && authorized,
             ...(withCode && authorized ? { codeConfirmed: true } : {}),
             enabled: (row.reconnect??row.enabled) !== 0,
@@ -647,7 +649,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
       title={row.id ? '配置知识源' : '新增知识源'}
       description={
         row.id
-          ? row.reconnect!=null ? '请核对同一来源的新位置和收录范围。原凭据、脚本参数与授权未迁移。'+(row.reconnect===0?'此来源将保持停用。':'') : '更换根地址请新建来源。保存将停止该来源尚未结束的同步。'
+          ? row.reconnect!=null ? '请核对同一来源的新位置和收录范围。原凭据、脚本参数与授权未迁移。'+(row.reconnect===0?'此来源将保持停用。':'') : '更换根地址请新建来源。只改名称会保留同步和识别进度。'
           : '检查可访问范围后再保存。定时任务可在来源保存后单独添加。'
       }
       close={close}
@@ -1395,6 +1397,21 @@ function Manager({
     }
   }
   function start(view: Tab, r: Row) {
+    if (r.held) {
+      confirm({
+        title: '核对脚本执行结果',
+        body: '上次执行结果不明，重新执行可能重复写入。请先核对外部记录，确认可以安全再执行一次。',
+        ok: '已核对，重新执行',
+        run: async () => {
+          await action(
+            'run.start',
+            { sourceId: r.id, expectedRevision: r.revision, reviewed: r.held },
+            '已加入队列',
+          )
+        },
+      })
+      return
+    }
     return action(
       'run.start',
       { [view === 'source' ? 'sourceId' : 'scheduleId']: r.id, expectedRevision: r.revision },
@@ -1532,7 +1549,7 @@ function Manager({
     inspect(undefined)
     if (form?.view === 'schedule') navigate('schedule')
     else navigate('source')
-    if (runNow) void action('run.start', { sourceId: id }, '来源已保存，正在同步')
+    if (runNow) notify('已添加，正在后台同步')
     else notify('已保存')
     load()
   }

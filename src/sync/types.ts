@@ -55,6 +55,7 @@ export type Item = {
   revision: string
   upstreamExpired?: boolean
   originalBytes?: number
+  requestOCR?: boolean
   description?: string
   tags?: string[]
   url?: string
@@ -139,6 +140,7 @@ export type Snapshot = {
 }
 export type FetchContext = {
   runId?: string
+  beforeScript?: () => void
   cachePath: (area: 'staging' | 'repos', id: string) => string
   privateRoots: Set<string>
   signal: AbortSignal

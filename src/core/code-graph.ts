@@ -1,3 +1,4 @@
+import { priority, demandTable } from './demand.ts'
 import { codeTokens } from './code-terms.ts'
 import { clearCheckout, codeSnapshot, type Snapshot } from './code-graph-snapshot.ts'
 import { CodeGraphQuery } from './code-graph-query.ts'
@@ -128,6 +129,7 @@ export class CodeGraphIndex extends CodeGraphQuery {
     private onReady?: (libraryId: string, id: string, revision: string) => void,
   ) {
     super(s)
+    demandTable(s.db)
     s.tx(() => schema(s))
   }
   start() {
@@ -186,7 +188,7 @@ export class CodeGraphIndex extends CodeGraphQuery {
       s.run('UPDATE kb_cg_state SET retry=0 WHERE retry>0 AND built<>epoch')
     }
     const row = s.one(
-      'SELECT * FROM kb_cg_state WHERE built<>epoch AND retry<=? ORDER BY updated LIMIT 1',
+      `SELECT * FROM kb_cg_state g WHERE built<>epoch AND retry<=? ORDER BY ${priority('g.libraryId', 'g.sourceId')} DESC,(built=0) DESC,updated LIMIT 1`,
       Date.now(),
     )
     if (!row) return false
