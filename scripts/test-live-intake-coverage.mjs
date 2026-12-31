@@ -23,7 +23,6 @@ await runSession([
     await button('打开「手册.md」').waitFor({ timeout: 30000 })
     await click('查看知识源')
     await click('停用来源 团队')
-    await click('停用')
     await button('启用来源 团队').waitFor()
   },
   async function overlap({ click, button, field, fixture, page }) {

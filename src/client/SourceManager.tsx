@@ -1140,12 +1140,6 @@ function PlanForm({ row, call, close, done }: EditorProps) {
             >
               停机后补跑一次
             </CheckBox>
-            <Select
-              label="网络错误自动重试次数"
-              value={String(rule.retries)}
-              options={{ 0: '不自动重试', 1: '重试 1 次', 2: '重试 2 次', 3: '重试 3 次' }}
-              change={(v) => edit('retries', Number(v))}
-            />
           </div>
           <div className="sync-preview">
             <b>未来三次 · {rule.timeZone}</b>
@@ -1527,43 +1521,26 @@ function Manager({
   }
   function toggle(view: Tab, r: Row) {
     const change = view === 'schedule' ? (r.enabled ? 'pause' : 'resume') : r.enabled ? 'disable' : 'enable'
-    const apply = async () => {
-      await action(
-        view + '.change',
-        { id: r.id, expectedRevision: r.revision, action: change },
-        r.enabled ? '已暂停' : '已启用',
-      )
-    }
-    if (change === 'disable')
-      confirm({
-        title: '停用知识源',
-        body: '停止该来源正在运行的同步，暂停触发其所有计划。已保存的内容保留。',
-        ok: '停用',
-        run: apply,
-      })
-    else void apply()
+    void action(
+      view + '.change',
+      { id: r.id, expectedRevision: r.revision, action: change },
+      r.enabled ? '已暂停' : '已启用',
+    )
   }
   function remove(view: Tab, r: Row) {
+    const run = async () => {
+      await action(
+        view + '.change',
+        { id: r.id, expectedRevision: r.revision, action: 'delete', confirmed: true },
+        '已移除',
+      )
+    }
+    if (view === 'source') return void run()
     confirm({
-      title: view === 'source' ? '移除知识源' : '删除定时任务',
-      body:
-        view === 'source'
-          ? '将停止「' +
-            r.config.name +
-            '」的 ' +
-            r.plans +
-            ' 条计划，' +
-            r.documents +
-            ' 份资料退出检索。托管资料进入回收站，原始文件保留。5 分钟内可撤销。'
-          : '删除「' + r.name + '」后不再触发。进行中的运行和历史仍然保留。',
-      ok: view === 'source' ? '确认移除' : '确认删除',
-      run: async () => {
-        await action(
-          view + '.change',
-          { id: r.id, expectedRevision: r.revision, action: 'delete', confirmed: true },
-          '已移除',
-        )
-      },
+      title: '删除定时任务',
+      body: '删除「' + r.name + '」后不再触发。进行中的运行和历史仍然保留。',
+      ok: '确认删除',
+      run,
     })
   }
   async function retry(row: Row, link?: boolean) {
@@ -1733,7 +1710,7 @@ function Manager({
               </Btn>
               <Btn
                 className="icon"
-                tip={item === 'source' ? '移除来源并停止跟踪' : '删除定时任务'}
+                tip={item === 'source' ? '移除知识源' : '删除定时任务'}
                 onClick={() => remove(item, context)}
               >
                 <Trash2 />
@@ -1766,6 +1743,10 @@ function Manager({
                 已排除重叠范围: context.config.omitPaths?.join('、'),
               }}
             />
+            <p>
+              移除会停止跟踪并让资料退出检索，原件保留。5 分钟内可撤销。
+              {context.config.kind === 'wiki' && '托管资料进入回收站，保留 30 天。'}
+            </p>
             <SourceName
               key={context.id}
               call={call}
@@ -2053,7 +2034,7 @@ function Manager({
           !schedule &&
           removed.value?.items?.map((r: Row) => (
             <div className="sync-line" key={r.id}>
-              已停止跟踪「{r.name}」
+              已停止跟踪「{r.name}」，5 分钟内可撤销
               <Btn
                 tip={'撤销移除「' + r.name + '」'}
                 onClick={() => action('source.change', { id: r.id, action: 'undo' }, '已恢复知识源')}

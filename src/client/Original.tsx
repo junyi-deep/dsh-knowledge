@@ -348,7 +348,7 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
   const input = { id: d.sourceId, docId: d.id, revision: d.revision }
   const partial = d.extraction?.emptyPages || []
   const [problem, report] = useState<{ id: string; error: string }>()
-  const retryError = problem?.id === d.id ? problem.error : ''
+  const retryError = problem && problem.id === d.id ? problem.error : ''
   async function recover(useOCR = false) {
     report(undefined)
     if (useOCR) {
