@@ -25,6 +25,7 @@ export type Mapping = {
   parserVersion: string
   metadata: string
   error: string
+  failed?: string
   mediaState?: string
 }
 type RecordChange = {
@@ -57,6 +58,19 @@ export type Diff = {
 }
 const upstreamMetadata = (file: RecordData) =>
   JSON.stringify(file.upstreamExpired ? { expired: true, tags: file.tags || [] } : file.tags || [])
+// Recheck the effective extraction inputs, not the source label or clock.
+function fingerprintOf(file: RecordData) {
+  return digest(
+    JSON.stringify([
+      file.key,
+      file.hash,
+      file.identity,
+      parserVersion(file.format),
+      file.remote,
+      upstreamMetadata(file),
+    ]),
+  )
+}
 export function compare(
   source: Source,
   previous: Mapping[],
@@ -239,6 +253,17 @@ export function compare(
       }
     }
     const renamed = old && old.key !== key
+    if (
+      !renamed &&
+      !decision?.retryErrors &&
+      old?.status === 'available' &&
+      old.failed &&
+      old.failed === fingerprintOf(file)
+    ) {
+      unchanged++
+      unchangedErrors++
+      continue
+    }
     const changed =
       !old ||
       old.hash !== file.hash ||
@@ -250,6 +275,7 @@ export function compare(
         (old.remote !== file.remote || old.metadata !== upstreamMetadata(file)))
     if (
       !changed &&
+      !old?.failed &&
       !renamed &&
       (old?.status === 'available' || old?.status === 'error') &&
       old.title === file.title &&
@@ -480,6 +506,7 @@ export async function prepare(
       if (prepareVersion && !(item.status === 'error' && old?.status === 'available'))
         item.preparedVersion = await prepareVersion({ ...item, text: result?.text || '' }, signal)
     }
+    mapping.failed = item.status === 'error' ? fingerprintOf(file) : ''
     mapping.error = item.error || ''
     if (details[i]) details[i].docId = id
     out[i] = { mapping, item, body, inline, checksum }

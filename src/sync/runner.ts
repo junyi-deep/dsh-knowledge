@@ -27,6 +27,7 @@ const storageColumns = [
   'status',
   'metadata',
   'parserVersion',
+  'failed',
   'error',
 ] as const
 const upsert =
@@ -529,7 +530,8 @@ export class Runner {
             )
             if (prior) {
               this.db.run(
-                'UPDATE sync_docs SET error=? WHERE sourceId=? AND id=?',
+                'UPDATE sync_docs SET failed=?,error=? WHERE sourceId=? AND id=?',
+                mapping.failed || '',
                 '新版提取失败，暂用上次有效版本。' + mapping.error,
                 source.id,
                 mapping.id,
@@ -537,7 +539,7 @@ export class Runner {
               continue
             }
           }
-          statement.run(source.id, ...storageColumns.map((c) => mapping[c]))
+          statement.run(source.id, ...storageColumns.map((c) => mapping[c] ?? ''))
         }
         this.db.run('UPDATE sync_sources SET cursor=? WHERE id=?', snapshot.cursor ?? null, source.id)
         this.env.sourceCommitted?.(source, snapshot.cursor)

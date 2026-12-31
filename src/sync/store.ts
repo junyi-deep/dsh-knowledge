@@ -106,6 +106,8 @@ export class SyncStore {
       }
       if (!this.one("SELECT 1 FROM pragma_table_info('sync_docs') WHERE name='parserVersion'"))
         this.db.exec("ALTER TABLE sync_docs ADD COLUMN parserVersion TEXT NOT NULL DEFAULT ''")
+      if (!this.one("SELECT 1 FROM pragma_table_info('sync_docs') WHERE name='failed'"))
+        this.db.exec("ALTER TABLE sync_docs ADD COLUMN failed TEXT NOT NULL DEFAULT ''")
       ensure(this.one('SELECT version FROM sync_version')?.version === 1, '同步数据库版本不兼容')
     })
   }
