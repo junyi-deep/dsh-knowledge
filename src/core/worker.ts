@@ -1,3 +1,4 @@
+import { forgetReplacedSource, uploadTarget } from './selection.ts'
 import type { Item } from '../sync/types.ts'
 import {
   exclusions,
@@ -81,12 +82,15 @@ function continuityGuards(s: Store, l: string, ids: string[]) {
           WHERE d.libraryId=? AND d.id IN candidates
         UNION ALL SELECT j.value,'session',sc.session,sc.scope FROM kb_session_scope sc,json_each(sc.scope,'$.docIds') j
           WHERE sc.libraryId=? AND j.value IN candidates
+        UNION ALL SELECT json_extract(j.value,'$.id'),'selected',k.session,k.picks FROM kb_session_picks k,json_each(k.picks) j
+          WHERE k.libraryId=? AND json_extract(j.value,'$.kind')='doc' AND json_extract(j.value,'$.id') IN candidates
         UNION ALL SELECT j.value,'client',c.id,sc.scope FROM kb_client_scope sc
           JOIN kb_clients c ON c.id=sc.clientId,json_each(sc.scope,'$.docIds') j
           WHERE c.libraryId=? AND j.value IN candidates
        )
        SELECT * FROM protected ORDER BY id,kind,owner,value`,
     JSON.stringify(ids),
+    l,
     l,
     l,
     l,
@@ -174,6 +178,13 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
       catalog.sourceSettings(source, cursor)
     },
     sourceEdited(source, previous) {
+      const a = source.config,
+        b = previous?.config
+      if (
+        b &&
+        (a.kind !== b.kind || a.location !== b.location || a.branch !== b.branch || a.subdir !== b.subdir)
+      )
+        forgetReplacedSource(s, source.libraryId, source.id)
       processing.scopeChanged(source, previous)
       catalog.sourceSettings(source, undefined, previous)
     },
@@ -553,8 +564,11 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     lock.close()
     return { closed: true }
   }
-  if (op === 'grant.mode' || op === 'grant.batch') return s.tx(() => grantCall(s, op, i))
-  if (op === 'grant.session' || op === 'grant.sources' || op === 'grant.choices') return grantCall(s, op, i)
+  if (op === 'grant.target') return s.tx(() => uploadTarget(catalog, i))
+  if (op === 'grant.pick' || op === 'grant.mode' || op === 'grant.batch')
+    return s.tx(() => grantCall(s, op, i))
+  if (op === 'grant.summary' || op === 'grant.session' || op === 'grant.sources' || op === 'grant.choices')
+    return grantCall(s, op, i)
   if (op === 'storage.status' || op === 'storage.clean') {
     const busy = requests.size > 1 || sync.busy() || graph.busy() || processing.busy()
     if (op === 'storage.status') return storage.status(s, busy, cleanup.warning)
