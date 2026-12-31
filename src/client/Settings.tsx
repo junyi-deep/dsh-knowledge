@@ -506,6 +506,18 @@ function Engine({ call, epoch, refresh, notify }: Shared) {
               {value.rebuilding && '。校验完成后才会切换索引并更新排队数。'}
             </p>
           )}
+          {value.rebuildError && (
+            <p role={value.rebuildState === 'failed' ? 'alert' : 'status'} className="k-danger">
+              {value.rebuildState === 'failed'
+                ? '重建失败'
+                : value.rebuilding
+                  ? '正在恢复重建'
+                  : '重建等待中'}{' '}
+              · {value.rebuildError} ·{value.hasActive ? '仍使用上次验证通过的索引' : '尚无可用索引'}
+              {value.rebuildRetryAt > Date.now() &&
+                ' · 下次重试 ' + new Date(value.rebuildRetryAt).toLocaleString()}
+            </p>
+          )}
           {value.error && (
             <p role="alert" className="k-danger">
               {value.error}

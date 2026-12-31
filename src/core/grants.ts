@@ -1,4 +1,5 @@
 import { documentChoices, initSelection, pickedDetails, picksFilter, recordSelection, targets, bumpSession, sessionOptions, type Picked } from './selection.ts'
+import { prefer } from '../core/demand.ts'
 import { lifecycle } from './lifecycle.ts'
 import { z } from 'zod'
 import type { Catalog } from './catalog.ts'
@@ -505,6 +506,24 @@ export async function sessionPreflight(
     mode === 'priority',
   )
   if (!terms) return status('skipped')
+  for (const g of grants) {
+    if (!g.raw) continue
+    const l = g.libraryId
+    if (g.raw.all) prefer(s.db, l)
+    for (const source of g.raw.sourceIds || []) prefer(s.db, l, source)
+    const { sql, args } = scopeFilter('p', g.raw)
+    for (const row of s.all(
+      `SELECT p.id,p.sourceId FROM kb_items p
+      WHERE p.libraryId=? AND p.kind='doc' AND p.status IN ('available','error')
+      AND (p.id IN (SELECT value FROM json_each(?)) OR instr(lower(?),lower(p.title))>0)
+      AND (${sql}) LIMIT 32`,
+      l,
+      JSON.stringify(g.raw.docIds || []),
+      String(input.question || '').slice(0, 500),
+      ...args,
+    ))
+      prefer(s.db, l, row.sourceId, row.id)
+  }
   // Extracted terms nominate local candidates. Check their support for
   // the question as a whole before signaling a match to a smart session.
   const subject = String(input.question || '')

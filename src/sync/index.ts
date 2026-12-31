@@ -1,4 +1,5 @@
 import { contentCounts } from './code.ts'
+import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { z } from 'zod'
@@ -148,24 +149,48 @@ export function createSync(env: Environment) {
     const { config: c, id, proof } = source
     ensure(c.kind !== 'wiki' || x.confirmed === true, '请先确认本机脚本权限')
     const now = Date.now()
+    let revision = source.revision + 1
     if (source.revision) {
       const old = db.source(l, id)
       guard(old, { expectedRevision: source.revision })
-      runner.stopSource(id)
-      const reset = old.config.mode !== c.mode
-      db.run(
-        `UPDATE sync_sources SET name=?,config=?,proof=?,enabled=?,revision=revision+1,lease=lease+1,
+      const sameAccess =
+        old.enabled === Number(x.enabled !== false) &&
+        (c.kind === 'git' || old.proof === proof) &&
+        isDeepStrictEqual({ ...old.config, name: c.name }, c)
+      if (sameAccess) {
+        if (old.config.name === c.name) revision = source.revision
+        else {
+          db.run(
+            'UPDATE sync_sources SET name=?,config=?,proof=?,revision=revision+1,updated=? WHERE id=?',
+            c.name,
+            JSON.stringify(c),
+            proof,
+            now,
+            id,
+          )
+          db.run(
+            "UPDATE sync_runs SET configRev=? WHERE sourceId=? AND status IN ('queued','running')",
+            revision,
+            id,
+          )
+        }
+      } else {
+        runner.stopSource(id)
+        const reset = old.config.mode !== c.mode
+        db.run(
+          `UPDATE sync_sources SET name=?,config=?,proof=?,enabled=?,revision=revision+1,lease=lease+1,
         cursor=?,updated=?,latestId=NULL WHERE libraryId=? AND id=?`,
-        c.name,
-        JSON.stringify(c),
-        proof,
-        x.enabled === false ? 0 : 1,
-        reset ? null : old.cursor,
-        now,
-        l,
-        id,
-      )
-      env.sourceEdited?.(source, old)
+          c.name,
+          JSON.stringify(c),
+          proof,
+          x.enabled === false ? 0 : 1,
+          reset ? null : old.cursor,
+          now,
+          l,
+          id,
+        )
+        env.sourceEdited?.(source, old)
+      }
     } else {
       db.run(
         'INSERT INTO sync_sources(id,libraryId,name,kind,config,proof,enabled,updated) VALUES(?,?,?,?,?,?,?,?)',
@@ -182,7 +207,9 @@ export function createSync(env: Environment) {
     tickets.delete(x.token)
     db.bump(l)
     runner.wake()
-    return { id, revision: source.revision + 1 }
+    const run =
+      x.start === true ? runner.enqueue(db.source(l, id), source.revision ? 'manual' : 'initial') : undefined
+    return { id, revision, run }
   }
 
   function sourceChange(l: string, x: Row) {
@@ -268,6 +295,7 @@ export function createSync(env: Environment) {
         enabled ? first : null,
         now,
       )
+    if (!enabled) runner.withdrawPaused()
     db.bump(l)
     runner.wake()
     return { id }
@@ -290,6 +318,7 @@ export function createSync(env: Environment) {
         p.id,
       )
     }
+    if (x.action !== 'resume') runner.withdrawPaused()
     db.bump(l)
     runner.wake()
     return { id: p.id }
@@ -393,6 +422,7 @@ export function createSync(env: Environment) {
           plan,
           undefined,
           x.retryErrors === true ? { retryErrors: true } : undefined,
+          x.reviewed,
         )
       }
       case 'run.retry':

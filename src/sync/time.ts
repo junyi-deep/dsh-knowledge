@@ -6,7 +6,7 @@ export const timing = z.strictObject({
   cron: z.string().trim().max(150).default('0 9 * * 1-5'),
   timeZone: z.string().trim().min(1).max(90).default('Asia/Shanghai'),
   catchUp: z.boolean().default(true),
-  retries: z.int().min(0).max(3).default(2),
+  retries: z.int().min(0).max(3).default(3),
 })
 export type Timing = z.infer<typeof timing>
 
