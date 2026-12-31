@@ -740,6 +740,16 @@ export class Catalog {
   grants(actor: Actor): Row[] {
     return actorGrants(this.s, actor)
   }
+  private maySearchCode(l: string, scope: DocumentScope) {
+    const filter = scopeFilter('p', scope)
+    return !!this.s.one(
+      `SELECT 1 FROM kb_items p JOIN kb_code_files f USING(libraryId,id,sourceId,revision)
+      JOIN sync_sources a ON a.libraryId=p.libraryId AND a.id=p.sourceId AND a.deleted=0
+      WHERE p.libraryId=? AND p.status='available' AND p.review=0 AND ${filter.sql} LIMIT 1`,
+      l,
+      ...filter.args,
+    )
+  }
   async search(
     l: string,
     query: string,
@@ -794,7 +804,7 @@ export class Catalog {
         if (
           hasCode &&
           managed &&
-          (!scope || scope.includeCode) &&
+          (!scope || this.maySearchCode(l, scope)) &&
           /[\u4e00-\u9fff]/.test(query) &&
           s.one('SELECT 1 FROM kb_code_files WHERE libraryId=? AND semantic=1 LIMIT 1', l)
         ) {
@@ -983,8 +993,50 @@ export class Catalog {
       s.run('UPDATE kb_lifecycle SET used=? WHERE libraryId=? AND id=?', Date.now(), l, id)
     return { mode, warning, filtered, reranked, items: visible }
   }
-  async lookup(l: string, query: string, n: number, signal: AbortSignal, docId?: string, localOnly = false) {
-    const docs = await this.search(
+  async lookup(
+    l: string,
+    query: string,
+    n: number,
+    signal: AbortSignal,
+    docId?: string,
+    localOnly = false,
+    projectId?: string,
+  ) {
+    // Panel-only selection. Resolve the actual files before ranking so another
+    // project's matches cannot take this project's result slots.
+    if (projectId) {
+      const selected = required(projectId, 64)
+      const sequence = this.s.lib(l).seq
+      const verify = () => {
+        signal?.throwIfAborted()
+        if (this.s.lib(l).seq !== sequence) fail('项目已变化，请重新搜索', 'REVOKED')
+      }
+      const docIds = this.s
+        .all(
+          `SELECT p.id FROM kb_projects pr JOIN kb_items p USING(libraryId,id,sourceId)
+        JOIN sync_sources a ON a.libraryId=p.libraryId AND a.id=p.sourceId
+        WHERE pr.libraryId=? AND pr.projectId=? AND p.status='available' AND p.review=0 AND a.deleted=0`,
+          l,
+          selected,
+        )
+        .map((p) => p.id)
+        .filter((id) => !docId || id === docId)
+      if (!docIds.length) fail('没有可用的项目资料，请重新选择')
+      const docs = await this.search(
+        l,
+        query,
+        n,
+        signal,
+        true,
+        { docIds, includeCode: true },
+        localOnly,
+        true,
+        verify,
+      )
+      verify()
+      return docs
+    }
+    return this.search(
       l,
       query,
       n,
@@ -993,7 +1045,6 @@ export class Catalog {
       docId ? { docIds: [docId], includeCode: true } : undefined,
       localOnly,
     )
-    return docs
   }
   async agent(op: string, i: Row, actor: Actor, signal?: AbortSignal) {
     expireDue(this)
@@ -1008,11 +1059,7 @@ export class Catalog {
       const query = required(i.query, 256)
       // The same agent may consult several libraries with a single query.
       // Never relay a possible source identifier to a document-only remote.
-      const blockExternal = this.grants(actor).some(
-        (g) =>
-          g.raw?.includeCode &&
-          !!this.s.one('SELECT 1 FROM kb_code_files WHERE libraryId=? LIMIT 1', g.libraryId),
-      )
+      const blockExternal = this.grants(actor).some((g) => g.raw && this.maySearchCode(g.libraryId, g.raw))
       const pending: { g: Row; rows: Row[]; kind: 'doc' }[] = []
       const verify = () => {
         signal?.throwIfAborted()

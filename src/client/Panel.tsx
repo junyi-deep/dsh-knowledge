@@ -947,7 +947,8 @@ function Workspace(
           initial={seed.name}
           close={close}
           save={async (name) => {
-            const criteria = view === 'search' ? { kind: 'doc', query: lookup.query } : rule
+            const criteria =
+              view === 'search' ? { kind: 'doc', query: lookup.query, projectId: lookup.projectId } : rule
             await call('collection.save', {
               name,
               rule: criteria,

@@ -276,7 +276,7 @@ async function ask(i: Row, parent: string, signal: AbortSignal) {
     docId && /概括|总结|摘要|大意|主要内容|提炼|梳理|概述|讲了什么|summari[sz]e/i.test(question)
   const hits: { items: Row[]; warning: string; mode: string } = overview
     ? { items: [], warning: '', mode: 'local' }
-    : await catalog.lookup(l, question.slice(0, 256), 8, signal, docId, !!i.localOnly)
+    : await catalog.lookup(l, question.slice(0, 256), 8, signal, docId, !!i.localOnly, i.projectId)
   if (overview && docId) {
     const p = s.row(l, docId)
     if (p.kind !== 'doc' || p.status !== 'available') fail('这份资料还没有可用正文')
@@ -580,7 +580,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   if (op === 'search') {
     const query = required(i.query, 256),
       n = pageSize(i.limit, 50)
-    return catalog.lookup(l, query, n, signal, undefined, !!i.localOnly)
+    return catalog.lookup(l, query, n, signal, undefined, !!i.localOnly, i.projectId)
   }
   if (op.startsWith('concept.')) return catalog.map!.call(op, i)
   if (op === 'snapshot') return catalog.export(l)
