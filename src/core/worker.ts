@@ -1,3 +1,14 @@
+import type { Item } from '../sync/types.ts'
+import {
+  exclusions,
+  reinclude,
+  removeSource,
+  undoSource,
+  trash,
+  initLifecycle,
+  manage,
+  expireDue,
+} from './lifecycle.ts'
 import { formatOf } from '../sync/files.ts'
 import { isImage } from '../sync/media.ts'
 import { CodeGraphIndex } from './code-graph.ts'
@@ -5,8 +16,16 @@ import { semanticSegments } from './code-search.ts'
 import { CodeGraphTool } from '../search/codegraph-tool.ts'
 import { Processing } from './processing.ts'
 import { KnowledgeMap } from './knowledge-map.ts'
-import { grantCall, initGrants, sessionPreflight } from './grants.ts'
-import { refreshParsers, importCall, closeUploads, sweepUploads } from './imports.ts'
+import { actorGrants, eligible, grantCall, initGrants, sessionPreflight } from './grants.ts'
+import {
+  refreshParsers,
+  restorePrevious,
+  editable,
+  rememberPrevious,
+  importCall,
+  closeUploads,
+  sweepUploads,
+} from './imports.ts'
 import { unsupported } from './passages.ts'
 import { Storage } from './storage.ts'
 import { loadPaths, check } from './paths.ts'
@@ -53,6 +72,8 @@ function continuityGuards(s: Store, l: string, ids: string[]) {
        protected(id,kind,owner,value) AS (
         SELECT m.item,'tag',m.origin,m.tag FROM kb_marks m
           WHERE m.libraryId=? AND m.item IN candidates
+        UNION ALL SELECT a.id,'lifecycle','',json_array(a.archived,a.expires,a.replacement)
+          FROM kb_lifecycle a WHERE a.libraryId=? AND a.id IN candidates AND (a.archived OR a.expires OR a.replacement<>'')
         UNION ALL SELECT d.id,'description','',d.summary FROM kb_descriptions d
           WHERE d.libraryId=? AND d.id IN candidates
         UNION ALL SELECT j.value,'session',sc.session,sc.scope FROM kb_session_scope sc,json_each(sc.scope,'$.docIds') j
@@ -63,6 +84,7 @@ function continuityGuards(s: Store, l: string, ids: string[]) {
        )
        SELECT * FROM protected ORDER BY id,kind,owner,value`,
     JSON.stringify(ids),
+    l,
     l,
     l,
     l,
@@ -129,6 +151,9 @@ function open() {
     hasLibrary: (id) => !!s.one('SELECT 1 FROM kb_libraries WHERE id=? AND deleted=0', id),
     ingest: (item) => catalog.ingest(item),
     retryMedia: (l, source) => processing.retrySource(l, source),
+    exclusions: (l, id) => exclusions(s, l, id),
+    removeSource: (l, id) => removeSource(catalog, l, id),
+    undoSource: (i) => undoSource(catalog, i),
     sourceCommitted: (source, cursor) => catalog.sourceSettings(source, cursor),
     sourceEdited: (source, previous) => catalog.sourceSettings(source, undefined, previous),
     prepareVersion: s.prepareVersion.bind(s),
@@ -146,6 +171,8 @@ function open() {
   })
   const graph: CodeGraphIndex = new CodeGraphIndex(s, tool, (l, id, rev) => catalog.enqueueCode(l, id, rev))
   catalog.graph = graph
+  initLifecycle(s)
+  expireDue(catalog)
   initGrants(s)
   function modelRequest(kind: 'vision' | 'rerank', value: unknown, signal: AbortSignal): Promise<string> {
     const id = uid()
@@ -226,6 +253,15 @@ async function migrate(i: Row, signal: AbortSignal) {
   return { ok: true, warning: storage.warning || undefined }
 }
 let closed = false
+setInterval(() => {
+  if (!closed && !moving) {
+    try {
+      expireDue(catalog)
+    } catch {
+      /* root temporarily inaccessible, retry on next operation */
+    }
+  }
+}, 30000).unref()
 
 async function ask(i: Row, parent: string, signal: AbortSignal) {
   const l = i.libraryId,
@@ -338,9 +374,83 @@ async function ask(i: Row, parent: string, signal: AbortSignal) {
 }
 function change(op: string, i: Row) {
   const l = i.libraryId
-  if (op === 'doc.add') {
-    const text = required(i.text, 2000000)
+  if (op === 'citation.choices' || op === 'citation.manage') {
+    const ref = grantCall(s, 'grant.citation', i)
+    const g = actorGrants(s, { sessionId: i.sessionId }).find((row) => row.libraryId === l)
+    if (!g?.raw || ref.id !== i.docId) fail('引用已变化或授权失效')
+    if (op === 'citation.choices') {
+      const page = catalog.browse({
+        libraryId: l,
+        onlyAvailable: true,
+        verified: true,
+        scope: g.raw,
+        query: i.query,
+        limit: 20,
+        cursor: i.cursor,
+      })
+      return {
+        nextCursor: page.nextCursor,
+        items: page.items.map(({ id, title, source, version }) => ({ id, title, source, version })),
+      }
+    }
+    if (i.replacement && !eligible(s, g, i.replacement)) fail('新版不可用，请重新选择')
+    return manage(catalog, { ...i, id: ref.id })
+  }
+  if (op === 'item.manage') return manage(catalog, i)
+  if (op === 'item.batch') {
+    if (!Array.isArray(i.rows) || i.rows.length > 100 || !i.rows.length) fail('请先选择资料')
+    return i.rows.map((row: Row) =>
+      manage(catalog, {
+        libraryId: l,
+        id: row.id,
+        expectedRevision: row.version,
+        remove: i.remove === true,
+        archived: i.archived,
+        expires: i.expires,
+      }),
+    )
+  }
+  if (op === 'doc.rollback') return restorePrevious(catalog, i)
+  if (op === 'doc.copy') {
+    const p = s.row(l, i.id)
+    if (
+      p.version !== i.expectedRevision ||
+      s.one('SELECT 1 FROM kb_code_files WHERE libraryId=? AND id=?', l, p.id) ||
+      !['available', 'archived', 'expired', 'replaced'].includes(p.status) ||
+      p.review
+    )
+      fail('不能独立保存，请核对原文')
+    const v = s.version(l, p.id, p.revision)
+    if (!v.text) fail('没有可保留的正文')
     const id = uid()
+    catalog.ingest({
+      libraryId: l,
+      id,
+      sourceId: 'manual',
+      title: p.title + ' · 独立副本',
+      text: v.text,
+      revision: uid(),
+      segments: v.segments as Item['segments'],
+      location: '独立保存正文 · ' + p.title,
+    })
+    s.run(
+      `UPDATE kb_lifecycle SET (archived,expires)=(SELECT archived,expires FROM kb_lifecycle WHERE libraryId=? AND id=?) WHERE libraryId=? AND id=?`,
+      l,
+      p.id,
+      l,
+      id,
+    )
+    if (p.status !== 'available') manage(catalog, { libraryId: l, id, expectedRevision: 1, archived: true })
+    return { id }
+  }
+  if (op === 'doc.add' || op === 'doc.update') {
+    const text = required(i.text, 2000000)
+    const previous = op === 'doc.update' ? editable(s, l, i) : undefined
+    if (previous) {
+      if (previous.path) fail('请更新托管原件')
+      rememberPrevious(s, previous)
+    }
+    const id = previous?.id || uid()
     catalog.ingest({
       libraryId: l,
       id,
@@ -369,6 +479,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     else fail('存储目录正在迁移，请稍后再试', 'BUSY')
   }
   if (op !== 'system.close' || actor) storage.paths.require('root')
+  expireDue(catalog)
   if (op === 'knowledge_preflight' && actor && 'sessionId' in actor)
     return sessionPreflight(catalog, actor, i, signal)
   if (actor) return catalog.agent(op, i, actor, signal)
@@ -394,6 +505,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   }
   if (op.startsWith('backup.')) return backups(s, op, i)
   const l = i.libraryId
+  if (op.startsWith('trash.')) return trash(catalog, op, i)
   if (op === 'library.sequence') return { seq: s.lib(required(l)).seq }
   if (!['library.create', 'library.list', 'grant.check'].includes(op)) s.lib(required(l))
   if (op.startsWith('media.')) return processing.call(op, i, signal)
@@ -451,6 +563,12 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     check(!(await tool.status()).phase, 'CodeGraph 正在下载，请等待完成或取消后再修改网络设置')
   if (op.startsWith('index.') || op.startsWith('network.')) return engine.call(op, i, signal)
   if (op.startsWith('import.')) return importCall(catalog, op, i, signal)
+  if (op === 'item.reinclude') {
+    const result = s.tx(() => reinclude(catalog, i))
+    if (result.enabled)
+      await sync.call('run.start', { libraryId: l, sourceId: result.sourceId, requestId: uid() }, signal)
+    return result
+  }
   if (op === 'item.get') return catalog.detail(l, i.id, i.revision)
   if (op === 'tag.analyze') return catalog.tax(op, i)
   if (op === 'browse.list') return catalog.browse(i)

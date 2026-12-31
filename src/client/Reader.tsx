@@ -1,3 +1,4 @@
+import { Lifecycle } from './Lifecycle'
 import { Children, useState, useEffect, useRef, type ReactNode } from 'react'
 import { CodeSnippet } from './Syntax'
 import { Original } from './Original'
@@ -216,6 +217,7 @@ function Content(props: ReaderProps & { data: Row }) {
           </Btn>
         )}
       </div>
+      {!old && <Lifecycle {...props} />}
       {d.tags.length > 0 && (
         <p className="k-hint k-reading-tags scroll">{d.tags.map((t: Row) => '#' + t.label).join('　')}</p>
       )}

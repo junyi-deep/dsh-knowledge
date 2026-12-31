@@ -51,6 +51,8 @@ export type Item = {
   location: string
   text: string
   revision: string
+  upstreamExpired?: boolean
+  originalBytes?: number
   description?: string
   tags?: string[]
   url?: string
@@ -86,6 +88,9 @@ export type Environment = {
   hasLibrary: (id: string) => boolean
   resolveCredential: (ref: string) => Promise<string | undefined>
   retryMedia?: (l: string, source: string) => number
+  exclusions?: (l: string, id: string) => Array<Record<string, any>>
+  removeSource?: (l: string, id: string) => void
+  undoSource?: (input: Record<string, any>) => void
   sourceCommitted?: (source: Source, cursor?: string) => void
   sourceEdited?: (source: Source, previous: Source) => void
   // Both hooks are required before reusing an ID after an atomic save.
@@ -108,6 +113,7 @@ export type RecordData = {
   staged?: { path: string; size: number }
   url?: string
   format: string
+  upstreamExpired?: boolean
   removed?: boolean
   previous?: string
   uncertain?: boolean
@@ -117,6 +123,7 @@ export type RecordData = {
 }
 export type SkippedItem = { to: string; kind: '跳过'; reason: string }
 export type Snapshot = {
+  device?: string
   skippedItems?: SkippedItem[]
   rows: RecordData[]
   skipped: number
