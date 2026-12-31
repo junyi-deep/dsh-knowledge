@@ -59,6 +59,7 @@ const statuses: Record<string, string> = {
 const statusFilters = { ...statuses, failed: '失败或待确认' }
 const triggers: Record<string, string> = {
   initial: '首次同步',
+  automatic: '自动更新',
   manual: '手动',
   schedule: '定时',
   catchup: '补跑',
@@ -654,7 +655,9 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
       description={
         row.id
           ? '更换根地址请新建来源。只改名称会保留同步和识别进度。'
-          : '检查可访问范围后再保存。定时任务可在来源保存后单独添加。'
+          : script
+            ? '检查配置不会执行脚本。定时执行需另建任务。'
+            : '按收录范围自动更新。可在「更新与识别」改为仅手动。'
       }
       close={close}
     >
