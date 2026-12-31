@@ -155,6 +155,7 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
             tip={'设置「' + i.name + '」的知识库权限'}
             aria-pressed={i.id === id}
             disabled={busy}
+            disabledReason="正在更新权限"
             onClick={() => {
               setEdit(undefined)
               set(i.id)
@@ -233,7 +234,7 @@ function CreateConnection({
       </fieldset>
       <ScopePicker value={raw} onChange={setRaw} call={call} busy={pending} manage={manage} />
       <footer>
-        <Btn tip="放弃并关闭" disabled={pending} onClick={close}>
+        <Btn tip="放弃并关闭" disabled={pending} disabledReason="正在更新权限" onClick={close}>
           取消
         </Btn>
         <Save

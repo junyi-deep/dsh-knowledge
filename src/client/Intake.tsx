@@ -218,6 +218,7 @@ export function Intake({
           <Btn
             className={'k-drop' + (hover ? ' hover' : '')}
             disabled={busy}
+            disabledReason="正在添加资料"
             tip="选择文件或拖入此处"
             onDragOver={(e) => {
               e.preventDefault()
@@ -451,7 +452,12 @@ export function RetryImports({
               ) : (
                 <div key={r.id} className="k-inline">
                   {r.title}
-                  <Btn tip={'查看资料详情 ' + r.title} disabled={!!progress} onClick={() => details(r)}>
+                  <Btn
+                    tip={'查看资料详情 ' + r.title}
+                    disabled={!!progress}
+                    disabledReason="正在重试所选资料"
+                    onClick={() => details(r)}
+                  >
                     查看详情
                   </Btn>
                 </div>

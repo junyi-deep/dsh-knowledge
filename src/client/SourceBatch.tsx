@@ -146,6 +146,7 @@ export function SourceBatch({
               tip={uploads ? '选择目录加入此批' : '选择目录并添加到知识库'}
               onClick={() => add(true)}
               disabled={busy}
+              disabledReason="正在检查或添加资料"
             >
               <FolderOpen />
               {uploads ? '选择目录' : '选择并添加目录'}
@@ -154,6 +155,7 @@ export function SourceBatch({
               <Save
                 tip={draft.trim() ? '同时添加文件和来源' : '确认加入本库'}
                 disabled={busy}
+                disabledReason="正在检查或添加资料"
                 run={async () => {
                   const mixed = !!draft.trim()
                   await Promise.all([transfer(mixed || items.length > 0), mixed ? add() : Promise.resolve()])
@@ -168,6 +170,7 @@ export function SourceBatch({
                 className={draft.trim() ? 'primary' : ''}
                 onClick={() => add()}
                 disabled={!draft.trim() || busy}
+                disabledReason={busy ? '正在检查或添加资料' : '请先填写本地路径或 Git 地址'}
               >
                 <Plus />
                 {busy ? '检查中…' : '添加来源'}
@@ -262,6 +265,7 @@ export function SourceBatch({
                       className="icon"
                       tip={'移除待添加项 ' + item.input.location}
                       disabled={busy}
+                      disabledReason="正在检查或添加资料"
                       onClick={() => update((old) => old.filter((x) => x.key !== item.key))}
                     >
                       <X />
@@ -301,7 +305,12 @@ export function SourceBatch({
                 <p>本机索引当前和后续源码。不新增读取或外发授权。</p>
                 <div className="k-inline">
                   {!!docs.length && (
-                    <Btn tip="仅添加文档" disabled={busy} onClick={() => run(() => process(docs, true))}>
+                    <Btn
+                      tip="仅添加文档"
+                      disabled={busy}
+                      disabledReason="正在检查或添加资料"
+                      onClick={() => run(() => process(docs, true))}
+                    >
                       仅添加文档
                     </Btn>
                   )}
@@ -309,6 +318,7 @@ export function SourceBatch({
                     tip="添加文档和源码"
                     className="primary"
                     disabled={busy}
+                    disabledReason="正在检查或添加资料"
                     onClick={() => run(() => process(group, false))}
                   >
                     添加文档和源码
@@ -320,6 +330,7 @@ export function SourceBatch({
                 tip={label}
                 className="primary"
                 disabled={busy}
+                disabledReason="正在检查或添加资料"
                 onClick={() => run(() => process(group, true))}
               >
                 {label}
@@ -329,7 +340,12 @@ export function SourceBatch({
         )
       })}
       {!!failed.length && (
-        <Btn tip="仅重试失败项" disabled={busy} onClick={() => run(() => process(failed))}>
+        <Btn
+          tip="仅重试失败项"
+          disabled={busy}
+          disabledReason="正在检查或添加资料"
+          onClick={() => run(() => process(failed))}
+        >
           <RefreshCw />
           重试失败项 · {failed.length}
         </Btn>

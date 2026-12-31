@@ -388,7 +388,7 @@ function Details({ status, call, reload }: { status: Status; call: Props['call']
           空间明细
         </Btn>
         <span>可释放 {size(status.releasable)}</span>
-        <Btn tip="清理无引用数据" onClick={clean} disabled={busy}>
+        <Btn tip="清理无引用数据" onClick={clean} disabled={busy} disabledReason="正在处理存储操作">
           {busy ? '正在核对…' : '立即清理'}
         </Btn>
       </div>
@@ -772,7 +772,13 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
                   placeholder="填写 .dshkb 路径或选择所在文件夹"
                   readOnly={busy}
                 />
-                <Btn className="icon" tip="选择迁移文件所在目录" disabled={busy} onClick={() => run('find')}>
+                <Btn
+                  className="icon"
+                  tip="选择迁移文件所在目录"
+                  disabled={busy}
+                  disabledReason="正在处理存储操作"
+                  onClick={() => run('find')}
+                >
                   <FolderOpen />
                 </Btn>
               </div>
@@ -795,7 +801,12 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
           )}
           <footer>
             {checked && (
-              <Btn tip="重新选择迁移文件" disabled={busy} onClick={() => start('import')}>
+              <Btn
+                tip="重新选择迁移文件"
+                disabled={busy}
+                disabledReason="正在处理存储操作"
+                onClick={() => start('import')}
+              >
                 重新选择
               </Btn>
             )}
@@ -803,6 +814,7 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
               tip={checked ? '确认导入' : '检查迁移文件'}
               className="primary"
               disabled={busy || !path || insufficient}
+              disabledReason={busy ? '正在检查或导入资料' : !path ? '请选择迁移文件' : '可用空间不足'}
               onClick={() => run(checked ? 'import' : 'check')}
             >
               {busy ? '正在处理…' : checked ? '确认导入' : '检查迁移文件'}
@@ -845,7 +857,13 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
               placeholder="选择或填写导出目录"
               readOnly={busy}
             />
-            <Btn className="icon" tip="选择导出目录" disabled={busy} onClick={() => run('pick')}>
+            <Btn
+              className="icon"
+              tip="选择导出目录"
+              disabled={busy}
+              disabledReason="正在处理存储操作"
+              onClick={() => run('pick')}
+            >
               <FolderOpen />
             </Btn>
           </div>
@@ -859,6 +877,7 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
               tip="生成迁移文件"
               className="primary"
               disabled={busy || !path || !plan}
+              disabledReason={busy ? '正在生成迁移文件' : !path ? '请选择导出目录' : '请先核对导出范围'}
               onClick={() => run('export')}
             >
               {busy ? '正在处理…' : '生成迁移文件'}

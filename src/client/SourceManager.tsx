@@ -275,7 +275,12 @@ function RunReview({
       {review.total == null ? (
         <div className="sync-review-action">
           <p>这是旧版的核对记录。重新同步会按新规则检查文件，有疑问时再确认。</p>
-          <Btn tip="按当前规则重新检查并同步" disabled={pending} onClick={() => apply(false)}>
+          <Btn
+            tip="按当前规则重新检查并同步"
+            disabled={pending}
+            disabledReason="正在核对来源"
+            onClick={() => apply(false)}
+          >
             重新同步
           </Btn>
         </div>
@@ -291,6 +296,7 @@ function RunReview({
               <Btn
                 tip="确认是同一原件，沿用已有资料标识并同步"
                 disabled={pending}
+                disabledReason="正在核对来源"
                 onClick={() => apply(true)}
               >
                 沿用原件
@@ -299,6 +305,7 @@ function RunReview({
             <Btn
               tip={review.canLink ? '按新资料同步，不沿用原标签和历史' : '确认以上变化并重新同步'}
               disabled={pending}
+              disabledReason="正在核对来源"
               onClick={() => apply(false)}
             >
               {review.canLink ? '作为新资料' : '确认并同步'}
@@ -952,6 +959,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
           <Btn
             className="primary"
             disabled={busy}
+            disabledReason="正在核对来源"
             tip={script ? '仅检查脚本配置，不执行脚本' : '检查来源范围与可读资料'}
             onClick={() => run('preview')}
           >
@@ -1163,6 +1171,17 @@ function PlanForm({ row, call, close, done }: EditorProps) {
             busy ||
             (!row.id && !source) ||
             (permission && !allowScript)
+          }
+          disabledReason={
+            busy
+              ? '正在保存任务'
+              : !name.trim()
+                ? '请填写任务名称'
+                : !sourceId || (!row.id && !source)
+                  ? '请选择知识源'
+                  : permission && !allowScript
+                    ? '请先授权计划执行脚本'
+                    : '请核对执行时间'
           }
           onClick={save}
         >

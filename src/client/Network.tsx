@@ -47,6 +47,7 @@ function Switch({
       aria-checked={checked}
       aria-describedby={description}
       disabled={disabled}
+      disabledReason="正在处理网络设置"
       onClick={toggle}
     >
       {name}
@@ -146,6 +147,7 @@ function NetworkForm({ initial, call, notify }: Pick<Shared, 'call' | 'notify'> 
                   tip={'使用' + (m === 'http' ? ' ' : '') + names[m]}
                   aria-pressed={m === mode}
                   disabled={!!busy}
+                  disabledReason="正在处理网络设置"
                   onClick={() => {
                     warn('')
                     remember(m)
@@ -165,6 +167,7 @@ function NetworkForm({ initial, call, notify }: Pick<Shared, 'call' | 'notify'> 
                   tip="重新检测系统代理"
                   className="icon"
                   disabled={!!busy}
+                  disabledReason="正在处理网络设置"
                   onClick={() => void update('read')}
                 >
                   <RefreshCw />
@@ -224,7 +227,13 @@ function NetworkForm({ initial, call, notify }: Pick<Shared, 'call' | 'notify'> 
         </span>
       )}
       <div className="k-inline">
-        <Btn tip="保存网络设置" className="primary" disabled={!!busy} onClick={() => void update('write')}>
+        <Btn
+          tip="保存网络设置"
+          className="primary"
+          disabled={!!busy}
+          disabledReason="正在处理网络设置"
+          onClick={() => void update('write')}
+        >
           {busy === 'write' ? '正在保存…' : '保存网络设置'}
         </Btn>
       </div>

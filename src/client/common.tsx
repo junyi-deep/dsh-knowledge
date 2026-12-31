@@ -300,7 +300,13 @@ export function Filter({
         onChange={(e) => set(e.target.value)}
       />
       {query && (
-        <Btn tip="清除搜索词" disabled={disabled} className="icon" onClick={() => set('')}>
+        <Btn
+          tip="清除搜索词"
+          disabled={disabled}
+          disabledReason="请先完成当前操作"
+          className="icon"
+          onClick={() => set('')}
+        >
           <X />
         </Btn>
       )}
