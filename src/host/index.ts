@@ -73,10 +73,11 @@ type Binding = {
   removePrompt?: () => void
   removeStep?: () => void
   removeClaim?: () => void
-  removeStream?:()=>void
-  cited?:string[]
+  removeStream?: () => void
+  cited?: string[]
   preflight?: Preflight
   visible?: () => string[]
+  declared?: string[]
   lastSearch?: SearchStatus
 }
 function bindTools(ctx: Context, core: Service, lifetime: AbortSignal) {
@@ -123,10 +124,12 @@ function bindTools(ctx: Context, core: Service, lifetime: AbortSignal) {
               Object.entries(args).filter(([key]) => Object.hasOwn(fields, key)),
             )
             try {
+              const before = await check(signal)
               const data = await core.call(op, filtered, { sessionId }, signal)
               const after = await check(signal)
               signal.throwIfAborted()
-              if (!current() || !after.read || after.version!==grants.version) throw new Error('知识库授权已失效')
+              if (!current() || !after.read || after.version !== before.version)
+                throw new Error('知识库授权已失效')
               const result = JSON.parse(JSON.stringify(data ?? null))
               if (op === 'knowledge_search')
                 binding.lastSearch = { state: 'success', hits: result.results.length, at: Date.now() }
@@ -155,18 +158,23 @@ function bindTools(ctx: Context, core: Service, lifetime: AbortSignal) {
       let claimed: string | undefined
       // Only explicit labels in a committed assistant text block count as
       // answer citations. Ignore tool input, reasoning and abandoned attempts.
-      let labels=new Set<string>()
-      binding.removeStream=agent.ctx.on('agent/assistant-stream',({agent:source,frame})=>{
-        if(source!==agent||!current())return
-        if(frame.type==='start')labels=new Set()
-        if(frame.type==='chunk'&&frame.chunk.type==='block-end'&&frame.chunk.block.type==='text'){
-          for(const label of frame.chunk.block.text.match(/〔资料\d+〕/g)||[])labels.add(label)
+      let labels = new Set<string>()
+      binding.removeStream = agent.ctx.on('agent/assistant-stream', ({ agent: source, frame }) => {
+        if (source !== agent || !current()) return
+        if (frame.type === 'start') labels = new Set()
+        if (frame.type === 'chunk' && frame.chunk.type === 'block-end' && frame.chunk.block.type === 'text') {
+          for (const label of frame.chunk.block.text.match(/〔资料\d+〕/g) || []) labels.add(label)
         }
-        if(frame.type==='end'&&frame.outcome.kind==='committed'&&frame.outcome.eventType==='assistant/message')binding.cited=[...labels]
+        if (
+          frame.type === 'end' &&
+          frame.outcome.kind === 'committed' &&
+          frame.outcome.eventType === 'assistant/message'
+        )
+          binding.cited = [...labels]
       })
       binding.removeClaim = agent.ctx.on('agent/inbox/claimed', ({ agent: source, message }) => {
         if (source !== agent || message.source.kind !== 'user' || !current()) return
-        binding.cited=[]
+        binding.cited = []
         const question = message.content.map((b) => (b.type === 'text' ? b.text : '')).join(' ')
         claimed = ((claimed ?? '') + ' ' + question).trim().slice(-2048)
       })
@@ -174,6 +182,7 @@ function bindTools(ctx: Context, core: Service, lifetime: AbortSignal) {
         const presentation = await next()
         if (context.scope !== agent || !context.toolStep || !current() || claimed === undefined)
           return presentation
+        binding.declared = tools.filter((t) => context.toolStep!.declares(t)).map((t) => t.name)
         const question = claimed
         claimed = undefined
         const section = presentation.sections.find((s) => s.name === 'knowledge:retrieval')
@@ -223,14 +232,16 @@ function bindTools(ctx: Context, core: Service, lifetime: AbortSignal) {
     const kind = !provider ? 'unknown' : provider.startsWith('acp-') ? 'bridge' : 'native'
     let tools: string[] = []
     try {
-      tools = binding?.visible?.() ?? []
+      tools = (binding?.visible?.() ?? []).filter(
+        (name) => !binding?.declared || binding.declared.includes(name),
+      )
     } catch {
       // A root can be unavailable during a preset change.
     }
     return {
       backend: { kind, provider },
       tools,
-      cited:binding?.cited||[],
+      cited: binding?.cited || [],
       lastSearch: binding?.lastSearch ?? { state: 'never' },
       preflight: binding?.preflight ?? { state: 'idle' },
     }
@@ -323,14 +334,14 @@ class KnowledgeHost extends TypertRemoteService {
       return { ok: false, code: 'FORBIDDEN', error: '仅限本机 DSH 所有者操作' }
     const control = AbortSignal.any([this.lifetime, peer.signal, ...(signal ? [signal] : [])])
     const { op, input } = request
-    const change=op==='grant.pick'||op==='grant.set'||op==='grant.batch'
-    const uploading=(op==='import.begin'||op==='import.finish')&&typeof input.sessionId==='string'
+    const change = op === 'grant.pick' || op === 'grant.set' || op === 'grant.batch'
+    const uploading = (op === 'import.begin' || op === 'import.finish') && typeof input.sessionId === 'string'
     if (op.startsWith('system.') || op.startsWith('knowledge_') || op === 'grant.check')
       return { ok: false, code: 'FORBIDDEN', error: '此操作仅限宿主内部使用' }
     try {
       control.throwIfAborted()
       if (
-        (change || uploading || op==='grant.target' || op === 'grant.mode') &&
+        (change || uploading || op === 'grant.target' || op === 'grant.mode') &&
         this.ctx.agents
           .list()
           .some((a) => a.session.id === input.sessionId && a.session.header.origin === 'subagent')
@@ -345,11 +356,12 @@ class KnowledgeHost extends TypertRemoteService {
             : await this.core.call(op, input, undefined, control)
       if (change || op === 'library.delete')
         await this.bindings.refresh(
-          change && typeof input.sessionId === 'string'
-            ? input.sessionId
-            : undefined,
+          change && typeof input.sessionId === 'string' ? input.sessionId : undefined,
         )
-      if ((op === 'grant.summary' || op === 'grant.session' || op === 'grant.batch') && typeof input.sessionId === 'string')
+      if (
+        (op === 'grant.summary' || op === 'grant.session' || op === 'grant.batch') &&
+        typeof input.sessionId === 'string'
+      )
         Object.assign(value, this.bindings.status(input.sessionId))
       control.throwIfAborted()
       return { ok: true, data: JSON.parse(JSON.stringify(value ?? null)) }
@@ -358,7 +370,12 @@ class KnowledgeHost extends TypertRemoteService {
       const code = error instanceof Error && 'code' in error ? String(error.code) : 'KNOWLEDGE_ERROR'
       return { ok: false, error: error instanceof Error ? error.message : '知识库操作失败', code }
     } finally {
-      if(uploading && op==='import.finish' && typeof input.sessionId==='string'&&!this.lifetime.aborted)
+      if (
+        uploading &&
+        op === 'import.finish' &&
+        typeof input.sessionId === 'string' &&
+        !this.lifetime.aborted
+      )
         await this.bindings.refresh(input.sessionId)
     }
   }

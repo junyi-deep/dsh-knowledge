@@ -20,7 +20,8 @@ import type { Source } from '../sync/types.ts'
 import { localRef } from '../search/managed.ts'
 import { addDocument } from './mcp.ts'
 import {
-  actorGrants,searchPasses,
+  actorGrants,
+  searchPasses,
   agentHit,
   publicLocator,
   publicOrigin,
@@ -933,6 +934,7 @@ export class Catalog {
           name: p.title,
           revision: p.revision,
           needsReview: !!p.review,
+          partial: p.quality === 'partial',
           tags: p.tags.map((m: Row) => m.label),
         })
       }
@@ -1065,16 +1067,19 @@ export class Catalog {
       const blockExternal = this.grants(actor).some(
         (g) =>
           g.raw &&
-          (g.raw.picks?.length || g.raw.strict || !g.raw.all || (g.raw.includeCode
-            ? !!this.s.one('SELECT 1 FROM kb_code_files WHERE libraryId=? LIMIT 1', g.libraryId)
-            : this.maySearchCode(g.libraryId, g.raw))),
+          (g.raw.picks?.length ||
+            g.raw.strict ||
+            !g.raw.all ||
+            (g.raw.includeCode
+              ? !!this.s.one('SELECT 1 FROM kb_code_files WHERE libraryId=? LIMIT 1', g.libraryId)
+              : this.maySearchCode(g.libraryId, g.raw))),
       )
-      const pending: { g: Row; rows: Row[]; priority:boolean; kind: 'doc' }[] = []
+      const pending: { g: Row; rows: Row[]; priority: boolean; kind: 'doc' }[] = []
       const verify = () => {
         signal?.throwIfAborted()
         if (JSON.stringify(scopes()) !== JSON.stringify(allowed)) fail('访问权限已变更', 'REVOKED')
       }
-      for (const {g,scope,priority} of searchPasses(allowed)) {
+      for (const { g, scope, priority } of searchPasses(allowed)) {
         verify()
         if (!g.raw) continue
         const { items } = await this.search(
@@ -1094,18 +1099,19 @@ export class Catalog {
       // Issue tickets only for returned matches. The most relevant citation
       // should be the first match visible beside the current composer.
       const selected: (() => Row | undefined)[] = []
-      const seen=new Set<string>()
-      for(const first of [true,false])for (let j = 0; j < n && selected.length<n; j++) {
-        for (const { g, rows,priority, kind } of pending) {
-          if(priority!==first)continue
-          const hit=rows[j]
-          if (!hit || selected.length>=n) continue
-          const key=JSON.stringify([g.libraryId,hit.id,hit.revision,hit.segment,hit.offset])
-          if(seen.has(key))continue
-          seen.add(key)
-          selected.push(()=>agentHit(this.s,actor,g,hit,kind))
+      const seen = new Set<string>()
+      for (const first of [true, false])
+        for (let j = 0; j < n && selected.length < n; j++) {
+          for (const { g, rows, priority, kind } of pending) {
+            if (priority !== first) continue
+            const hit = rows[j]
+            if (!hit || selected.length >= n) continue
+            const key = JSON.stringify([g.libraryId, hit.id, hit.revision, hit.segment, hit.offset])
+            if (seen.has(key)) continue
+            seen.add(key)
+            selected.push(() => agentHit(this.s, actor, g, hit, kind))
+          }
         }
-      }
       const results = selected
         .reverse()
         .map((select) => select())

@@ -48,14 +48,25 @@ export async function importFile(
   file: File,
   options?: {
     ocr?: boolean
-    conversation?:{sessionId:string;expectedRevision:number;reset:boolean}
+    conversation?: { sessionId: string; expectedRevision: number; reset: boolean }
     update?: { id: string; expectedRevision: number }
     signal?: AbortSignal
     onProgress?: (percent: number) => void
   },
-): Promise<{ id: string; selectionVersion?:number; title: string; status: string; error?: string; duplicate?: boolean }> {
+): Promise<{
+  id: string
+  selectionVersion?: number
+  title: string
+  status: string
+  error?: string
+  duplicate?: boolean
+}> {
   const { signal, onProgress } = options || {}
-  const { token } = await call('import.begin', { libraryId, name: file.name, size: file.size,...options?.conversation }, signal)
+  const { token } = await call(
+    'import.begin',
+    { libraryId, name: file.name, size: file.size, ...options?.conversation },
+    signal,
+  )
   try {
     const step = 192 * 1024
     for (let offset = 0; offset < file.size; offset += step) {
@@ -69,7 +80,13 @@ export async function importFile(
     }
     const result = await call(
       'import.finish',
-      { libraryId, token, sessionId:options?.conversation?.sessionId,update: options?.update, ...(options?.ocr ? { ocr: true, confirmed: true } : {}) },
+      {
+        libraryId,
+        token,
+        sessionId: options?.conversation?.sessionId,
+        update: options?.update,
+        ...(options?.ocr ? { ocr: true, confirmed: true } : {}),
+      },
       signal,
     )
     onProgress?.(100)

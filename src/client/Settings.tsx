@@ -102,9 +102,11 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
                   </Save>
                 </div>
               )}
-              {!!value.picked?.length&&<p className="k-hint">
-                输入框另有 {value.picked.length} 项选择，可在会话中逐项移出。「撤销全部」同时撤销这些选择。
-              </p>}
+              {!!value.picked?.length && (
+                <p className="k-hint">
+                  输入框另有 {value.picked.length} 项选择，可在会话中逐项移出。「撤销全部」同时撤销这些选择。
+                </p>
+              )}
               <ScopePicker
                 value={raw}
                 call={call}
