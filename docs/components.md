@@ -24,3 +24,16 @@ node scripts/dsh-components.mjs cache .cache/components
 ## 隔离会话验证
 
 在 macOS arm64 的隔离 DSH 环境中，将 `DSH_KNOWLEDGE_COMPONENTS` 设为上述缓存的绝对路径，并将打包的插件路径作为参数传给 `scripts/test-live-components.mjs`、`scripts/test-live-component-sharing.mjs`、`scripts/test-live-component-download.mjs` 和 `scripts/test-live-component-offline.mjs`。下载场景只使用本机测试代理和合成证书，不发送会话内容。所有检查从真实主会话及其可达面板发起。
+
+```sh
+pnpm typecheck
+pnpm build
+node scripts/dsh-components.mjs cache .cache/components
+export DSH_KNOWLEDGE_COMPONENTS="$PWD/.cache/components"
+pkg="$PWD/.cache/$(npm pack --silent --ignore-scripts --pack-destination .cache)"
+for scene in components component-sharing component-download component-offline; do
+  node "scripts/test-live-$scene.mjs" "$pkg" || exit 1
+done
+```
+
+这些场景需要可用的 DSH 桌面内核、Chromium、Info-ZIP 和 OpenSSL。必要时通过 `DSH_TEST_PNPM` 提供可用于临时 DSH 配置的 pnpm 10.32.1。测试中的 HTTP 代理和自签名测试证书仅在隔离会话内使用。旧测试若假设默认忽略证书、按库安装引擎或空配置能直接访问知识库，需迁移到新的准备流程。旧脚本中的内部探针不用于这些验收，也没有为 CI 设置跳过检查的入口。

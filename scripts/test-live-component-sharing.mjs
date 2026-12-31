@@ -2,7 +2,7 @@
 import { runSession } from './dsh-ui-test.mjs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { realpathSync, readdirSync, mkdirSync, existsSync } from 'node:fs'
+import { realpathSync, readdirSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
 const cache = realpathSync(process.env.DSH_KNOWLEDGE_COMPONENTS)
 const target = process.platform + '-' + process.arch
@@ -18,7 +18,7 @@ const setting = async ({ page, click }) => {
 }
 await runSession(
   [
-    async function twoLibraries({ page, click, field, button }) {
+    async function twoLibraries({ fixture, page, click, field, button }) {
       await click('知识库')
       await button('新建知识库').waitFor({ timeout: 45000 })
       for (const name of ['A-研发', 'B-操作手册']) {
@@ -34,6 +34,22 @@ await runSession(
           await page.getByText('索引状态已更新', { exact: true }).waitFor()
         }
       }
+      const project = join(fixture.cwd, '服务')
+      mkdirSync(project)
+      writeFileSync(join(project, 'inventory.ts'), 'export function stock(){return 2}\n')
+      await click('查看知识源')
+      await click('新增知识源')
+      await field('来源名称').fill('仓库服务')
+      await field('目录或文件绝对路径').fill(project)
+      await click('检查来源范围与可读资料')
+      await page.getByRole('checkbox', { name: '确认将源码加入知识库' }).check()
+      await click('保存来源并立即同步')
+      await click('查看知识源详情 仓库服务')
+      await page
+        .getByText(/已建图 1 \/ 1 份源码/)
+        .first()
+        .waitFor({ timeout: 45000 })
+      assert(!existsSync(join(project, '.codegraph')))
     },
     async function persisted({ fixture, page, click }) {
       await click('知识库')
