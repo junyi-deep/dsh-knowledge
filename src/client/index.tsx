@@ -13,6 +13,7 @@ import { bundleName, contribution, type KnowledgeRemote } from '../shared/remote
 import Panel from './Panel'
 import { Prepared } from './Preparation'
 import { install } from '../tooltip.js'
+import { useTransfer } from './SessionUpload'
 import { ConversationGrant } from './Grant'
 
 export const name = 'dsh-knowledge-client'
@@ -126,7 +127,35 @@ function Access({ sessionId, call }: { sessionId: string; call: Props['call'] })
   }, [sessionId])
   const id = useId()
   const [anchor, setAnchor] = useState<DOMRect>()
+  const { tick, control, issues } = useTransfer(call, sessionId)
+  const [badge, update] = useState<{ sessionId: string; value: string; tip: string }>()
+  useEffect(() => {
+    const c = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      const r = await call('grant.summary', { sessionId }, c.signal).catch(() => undefined)
+      if (c.signal.aborted) return
+      const tools = r?.tools?.includes('knowledge_search') && r.tools.includes('knowledge_read')
+      const tip = !r?.associated
+        ? ''
+        : !tools
+          ? '会话工具不可用'
+          : r.count + ' 份可用' + (r.partial ? '，其中 ' + r.partial + ' 份仅部分可用' : '')
+      update({ sessionId, value: !tip ? '' : !tools ? '!' : r.count > 99 ? '99+' : String(r.count), tip })
+      timer = setTimeout(poll, !r || r.pending ? 3000 : 15000)
+    }
+    if (!dialog) void poll()
+    return () => {
+      c.abort()
+      clearTimeout(timer)
+    }
+  }, [sessionId, dialog, call, tick])
+  const here = badge?.sessionId === sessionId ? badge : undefined
+  const count = control ? '…' : here?.value || (issues?.length ? '!' : '')
   const label = '配置当前会话的知识库'
+  const tip = [label, control ? '正在添加' : here?.tip, issues?.length ? '有未完成项' : '']
+    .filter(Boolean)
+    .join(' · ')
   return (
     <>
       <button
@@ -150,7 +179,9 @@ function Access({ sessionId, call }: { sessionId: string; call: Props['call'] })
           alignItems: 'center',
           justifyContent: 'center',
           height: 28,
-          width: 28,
+          width: count ? undefined : 28,
+          minWidth: 28,
+          gap: 2,
           flexShrink: 0,
           cursor: 'pointer',
           borderRadius: 'var(--dsw-radius-sm, 7px)',
@@ -176,7 +207,12 @@ function Access({ sessionId, call }: { sessionId: string; call: Props['call'] })
         }}
       >
         <LibraryBig size={17} aria-hidden />
-        {anchor && <Tip anchor={anchor} id={id} label={label} />}
+        {count && (
+          <small aria-hidden style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums', paddingRight: 3 }}>
+            {count}
+          </small>
+        )}
+        {anchor && <Tip anchor={anchor} id={id} label={tip} />}
       </button>
       {!!dialog && dialog === sessionId && (
         <Prepared call={call} close={() => show(undefined)}>

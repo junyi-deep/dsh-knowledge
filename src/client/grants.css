@@ -243,3 +243,38 @@
   height: 26px;
   flex-shrink: 0;
 }
+.k-grant-dialog .k-inline {
+  flex-wrap: wrap;
+}
+.k-grant-dialog .k-inline select {
+  min-width: 0;
+  max-width: 100%;
+}
+.k-grant-dialog .k-upload-issues {
+  max-height: 85px;
+  overflow: auto;
+  flex-shrink: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.k-grant-dialog .k-grant-tabs {
+  overflow-x: auto;
+  flex-shrink: 0;
+  gap: 4px;
+}
+.k-grant-tabs .btn {
+  flex-shrink: 0;
+}
+@media (max-width: 460px) {
+  .k-grant-dialog .k-grant-tabs .btn {
+    padding-inline: 6px;
+  }
+  .k-grant-dialog .k-grant-option {
+    flex-wrap: wrap;
+    gap: 4px 6px;
+  }
+  .k-grant-dialog .k-grant-option small {
+    max-width: 100%;
+    text-align: left;
+  }
+}
