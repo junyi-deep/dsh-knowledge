@@ -13,7 +13,13 @@ const options = {
   ocr: { on: '开启', off: '关闭' },
   frequency: { auto: '自动', hourly: '每小时', daily: '每天', off: '仅手动' },
 }
-type Data = Record<Scope, Choices> & { plans: number; activePlans: number; enabled?: number; nextAt?: number }
+type Data = Record<Scope, Choices> & {
+  effective: Choices
+  plans: number
+  activePlans: number
+  enabled?: number
+  nextAt?: number
+}
 const asValue = (v: Choices[Key] | null) => (typeof v === 'boolean' ? (v ? 'on' : 'off') : (v ?? ''))
 
 function Fields({
@@ -116,25 +122,27 @@ function Editor({
   kind,
   id,
   scopes: visible,
+  version = 0,
 }: {
   call: Call
   kind: Kind
   id?: string
   scopes: Scope[]
+  version?: number
 }) {
   const [epoch, reload] = useState(0)
-  const load = useData(call, 'source.preferences', { kind, id }, epoch)
-  const [saved, set] = useState<Data>()
+  const load = useData(call, 'source.preferences', { kind, id }, version + epoch)
+  const [saved, set] = useState<{ data: Data; key: string }>()
   const [pending, retain] = useState<Row>()
   const [saving, wait] = useState(false)
   const [error, report] = useState('')
-  const data: Data = saved || load.value
+  const data: Data = (saved?.key === load.key ? saved.data : load.value) || saved?.data
   async function save(patch: Row) {
     wait(true)
     report('')
     retain(patch)
     try {
-      set(await call('source.preference', patch))
+      set({ data: await call('source.preference', patch), key: load.key })
       retain(undefined)
     } catch (e: any) {
       report(e.message || '保存失败')
@@ -189,11 +197,15 @@ function Editor({
             ? data.activePlans
               ? '按定时任务更新。'
               : '定时任务已暂停。'
-            : kind === 'wiki'
-              ? '脚本仅按明确授权执行。'
-              : kind === 'local'
-                ? '自动更新会合并本地变化，定期补扫。'
-                : '自动更新从每小时开始，长期无变化时降低频率。'}
+            : id && kind !== 'wiki' && data.effective.frequency === 'off'
+              ? '仅在手动同步时检查来源。'
+              : id && kind !== 'wiki' && data.effective.frequency !== 'auto'
+                ? '按所选频率检查来源。'
+                : kind === 'wiki'
+                  ? '脚本仅按明确授权执行。'
+                  : kind === 'local'
+                    ? '自动更新会合并本地变化，定期补扫。'
+                    : '自动更新从每小时开始，长期无变化时降低频率。'}
       </p>
       {kind === 'git' && data.nextAt && (
         <p className="k-hint">
@@ -224,15 +236,19 @@ export function Preferences({
   kind,
   sourceId,
   scope,
+  version,
 }: {
   call: Call
   kind?: Kind
   sourceId?: string
+  version?: number
   scope?: 'library' | 'type'
 }) {
   const [selected, choose] = useState<Kind>('local')
   if (kind && sourceId)
-    return <Editor key={sourceId} id={sourceId} kind={kind} call={call} scopes={['source']} />
+    return (
+      <Editor key={sourceId} version={version} id={sourceId} kind={kind} call={call} scopes={['source']} />
+    )
   return (
     <details className="sync-code-options">
       <summary data-tip="设置同类来源和本库的更新与识别偏好">来源偏好</summary>
