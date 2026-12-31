@@ -1,7 +1,7 @@
 // Public seam: select packaged files from the isolated DSH main conversation.
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { realpathSync, readdirSync, writeFileSync } from 'node:fs'
+import { realpathSync, writeFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { runSession } from './dsh-ui-test.mjs'
 
@@ -21,15 +21,22 @@ await runSession(
     await choose(bad)
     await page.getByRole('alert').filter({ hasText: '离线包' }).waitFor()
     assert.equal(await button('保存选择').count(), 0)
-    const files = readdirSync(cache).filter(
-      (name) =>
-        name.endsWith('.tar.gz') || ['config.json', 'tokenizer.json', 'model.safetensors'].includes(name),
+    // The release manifest selects exactly this platform's assets even when
+    // the cache contains multiple targets. Windows ships two ZIPs inside the ZIP.
+    const { targets } = JSON.parse(
+      execFileSync(process.execPath, ['scripts/dsh-components.mjs', 'manifest'], { encoding: 'utf8' }),
     )
-    execFileSync('zip', ['-q', '-0', file, ...files], { cwd: cache })
+    const { engine, model, graph } = targets[process.platform + '-' + process.arch]
+    const files = [engine, ...model, graph].map((part) => part.name)
+    if (process.platform === 'linux') execFileSync('zip', ['-q', '-0', file, ...files], { cwd: cache })
+    else execFileSync('tar', ['-achf', file, '--options', 'zip:compression=store', ...files], { cwd: cache })
     await choose(file)
     await page.getByRole('progressbar').waitFor()
     await shot('components-offline')
-    await button('保存选择').waitFor({ timeout: 180000 })
+    const ready = button('保存选择')
+    const error = page.getByRole('alert').filter({ hasText: '离线包' })
+    await ready.or(error).first().waitFor({ timeout: 180000 })
+    assert(await ready.isVisible(), await page.getByRole('dialog').last().innerText())
   },
   { components: false },
 )
