@@ -33,7 +33,7 @@ export function nextCheck(row: Row) {
 }
 
 type Listener = {
-  proof: string
+  scope: string
   handle?: FSWatcher
   retryAt: number
   changed: number
@@ -118,15 +118,18 @@ export class Automatic {
       if (row.kind === 'local' && row.frequency === 'auto') {
         keep.add(row.id)
         state = this.listeners.get(row.id)
-        if (!state || state.proof !== row.proof) {
+        const scope = JSON.stringify([row.proof, row.location, row.recursive])
+        if (!state || state.scope !== scope) {
           state?.handle?.close()
-          const catchup = this.startup && row.status === 'success'
+          // The source may have changed while the host or automatic
+          // updates were stopped. Catch up once, including on resumption.
+          const catchup = row.status === 'success'
           state = {
-            proof: row.proof,
+            scope,
             retryAt: 0,
             latest: now,
             changed: catchup ? now : 0,
-            due: catchup ? now + 4000 : 0,
+            due: catchup ? now + (this.startup ? 4000 : 1800) : 0,
           }
           this.listeners.set(row.id, state)
         }
