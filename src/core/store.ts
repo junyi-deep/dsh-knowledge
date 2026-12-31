@@ -44,6 +44,7 @@ export function safeFile(dir: string, file: string) {
 }
 const importsSchema =
   'CREATE TABLE IF NOT EXISTS kb_imports(libraryId TEXT,id TEXT,hash TEXT,format TEXT,size INTEGER,PRIMARY KEY(libraryId,id),UNIQUE(libraryId,hash,format));'
+export const schemaVersion = 8
 const schema = `
 CREATE TABLE IF NOT EXISTS kb_libraries(
  id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,version INTEGER NOT NULL DEFAULT 1,seq INTEGER DEFAULT 1,created INTEGER NOT NULL,deleted INTEGER DEFAULT 0,
@@ -95,7 +96,7 @@ CREATE TABLE IF NOT EXISTS kb_code_versions(
 CREATE TABLE IF NOT EXISTS kb_code_terms(libraryId TEXT NOT NULL,id TEXT NOT NULL,term TEXT NOT NULL,line INTEGER NOT NULL,weight INTEGER NOT NULL,
  PRIMARY KEY(libraryId,term,id),FOREIGN KEY(libraryId,id) REFERENCES kb_code_files(libraryId,id) ON DELETE CASCADE) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS kb_code_by_id ON kb_code_terms(libraryId,id);
-PRAGMA user_version=7;
+PRAGMA user_version=${schemaVersion};
 `
 
 export class Store {
@@ -114,7 +115,7 @@ export class Store {
         'PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL',
       )
       const old = this.one('pragma user_version')!.user_version
-      if (old > 7) fail('数据库版本更高，请更新插件。', 'SCHEMA')
+      if (old > schemaVersion) fail('数据库版本更高，请更新插件。', 'SCHEMA')
       this.tx(() => {
         this.db.exec(schema)
         // Original paths already use both digest and extension. Keep every

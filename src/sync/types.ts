@@ -38,7 +38,7 @@ export type Source = {
   id: string
   libraryId: string
   config: Config
-  reconnect?: number|null
+  reconnect?: number | null
   proof: string
   cursor: string | null
   revision: number

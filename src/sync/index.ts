@@ -153,13 +153,22 @@ export function createSync(env: Environment) {
     if (source.revision) {
       const old = db.source(l, id)
       guard(old, { expectedRevision: source.revision })
-      if(old.reconnect!=null){
-        ensure(old.config.mode===c.mode,'重新连接时请保留原同步模式')
-        if(c.kind==='git')ensure(old.config.branch===c.branch&&old.config.subdir===c.subdir,'重新连接时请保留原分支与子目录')
-        for(const plan of db.rows('SELECT id,rule FROM sync_schedules WHERE sourceId=? AND enabled=1',id))
-         db.run('UPDATE sync_schedules SET nextAt=? WHERE id=?',upcoming(timing.parse(JSON.parse(plan.rule)),now,1)[0],plan.id)
+      if (old.reconnect != null) {
+        ensure(old.config.mode === c.mode, '重新连接时请保留原同步模式')
+        if (c.kind === 'git')
+          ensure(
+            old.config.branch === c.branch && old.config.subdir === c.subdir,
+            '重新连接时请保留原分支与子目录',
+          )
+        for (const plan of db.rows('SELECT id,rule FROM sync_schedules WHERE sourceId=? AND enabled=1', id))
+          db.run(
+            'UPDATE sync_schedules SET nextAt=? WHERE id=?',
+            upcoming(timing.parse(JSON.parse(plan.rule)), now, 1)[0],
+            plan.id,
+          )
       }
-      const sameAccess =old.reconnect==null&&
+      const sameAccess =
+        old.reconnect == null &&
         old.enabled === Number(x.enabled !== false) &&
         (c.kind === 'git' || old.proof === proof) &&
         isDeepStrictEqual({ ...old.config, name: c.name }, c)
@@ -534,7 +543,7 @@ export function createSync(env: Environment) {
             config: s.config,
             enabled: s.enabled,
             verified: !!s.proof,
-            reconnect:s.reconnect,
+            reconnect: s.reconnect,
             documents: db.one(
               "SELECT count(*) AS n FROM sync_docs WHERE sourceId=? AND status<>'deleted'",
               x.id,

@@ -701,7 +701,12 @@ function Log({ call, epoch }: Shared) {
 }
 export function Settings(
   props: Shared &
-    Pick<PanelProps, 'pickDirectory'> & { removed: () => void; storageCall: Call; initialTab?: string },
+    Pick<PanelProps, 'pickDirectory'> & {
+      removed: () => void
+      storageCall: Call
+      openLibrary?: (id: string) => void
+      initialTab?: string
+    },
 ) {
   const { lib, call, notify, refresh, removed } = props
   const [tab, set] = useState(props.initialTab || '常规'),
@@ -710,16 +715,7 @@ export function Settings(
   return (
     <div className="k-settings scroll">
       <Tabs
-        names={[
-          '常规',
-          '检索设置',
-          '手动资料与图片',
-          '存储管理',
-          'XERJ',
-          'CodeGraph',
-          '网络',
-          '操作记录',
-        ]}
+        names={['常规', '检索设置', '手动资料与图片', '存储管理', 'XERJ', 'CodeGraph', '网络', '操作记录']}
         tab={tab}
         set={set}
       />
@@ -805,6 +801,7 @@ export function Settings(
         <Processing call={call} sourceId="manual" refresh={refresh} />
       ) : tab === '存储管理' ? (
         <Storage
+          openLibrary={props.openLibrary}
           call={props.storageCall}
           libraryId={lib.id}
           pickDirectory={props.pickDirectory}

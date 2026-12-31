@@ -102,8 +102,8 @@ export class SyncStore {
     this.db = db
     this.tx(() => {
       this.db.exec(schema)
-      if(!this.one("SELECT 1 FROM pragma_table_info('sync_sources') WHERE name='reconnect'"))
-       this.db.exec("ALTER TABLE sync_sources ADD COLUMN reconnect INTEGER")
+      if (!this.one("SELECT 1 FROM pragma_table_info('sync_sources') WHERE name='reconnect'"))
+        this.db.exec('ALTER TABLE sync_sources ADD COLUMN reconnect INTEGER')
       if (!this.one("SELECT 1 FROM pragma_table_info('sync_docs') WHERE name='error'")) {
         this.db.exec("ALTER TABLE sync_docs ADD COLUMN error TEXT NOT NULL DEFAULT ''")
         if (this.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_items'"))

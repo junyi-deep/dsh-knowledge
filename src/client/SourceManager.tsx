@@ -590,7 +590,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
         value={c[key]}
         type={numeric ? 'number' : 'text'}
         min={numeric ? 1 : undefined}
-        readOnly={!!row.id && row.reconnect==null && key === 'location'}
+        readOnly={!!row.id && row.reconnect == null && key === 'location'}
         placeholder={placeholder}
         onChange={(e) => change(key, numeric ? Number(e.target.value) : e.target.value)}
       />
@@ -630,7 +630,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
             start: action === 'start',
             confirmed: script && authorized,
             ...(withCode && authorized ? { codeConfirmed: true } : {}),
-            enabled: (row.reconnect??row.enabled) !== 0,
+            enabled: (row.reconnect ?? row.enabled) !== 0,
             requestId: uid(),
           },
           handle.signal,
@@ -649,7 +649,10 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
       title={row.id ? '配置知识源' : '新增知识源'}
       description={
         row.id
-          ? row.reconnect!=null ? '请核对同一来源的新位置和收录范围。原凭据、脚本参数与授权未迁移。'+(row.reconnect===0?'此来源将保持停用。':'') : '更换根地址请新建来源。只改名称会保留同步和识别进度。'
+          ? row.reconnect != null
+            ? '请核对同一来源的新位置和收录范围。原凭据、脚本参数与授权未迁移。' +
+              (row.reconnect === 0 ? '此来源将保持停用。' : '')
+            : '更换根地址请新建来源。只改名称会保留同步和识别进度。'
           : '检查可访问范围后再保存。定时任务可在来源保存后单独添加。'
       }
       close={close}
@@ -681,7 +684,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
               local ? '目录或文件绝对路径' : script ? '脚本绝对路径' : '仓库地址',
               local ? '/path/to/docs' : script ? '/path/to/fetch.mjs' : 'HTTPS、SSH 或本机仓库路径',
             )}
-            {local && (!row.id||row.reconnect!=null) && (
+            {local && (!row.id || row.reconnect != null) && (
               <Btn className="icon" tip="在宿主中选择来源目录" onClick={() => run('choose')}>
                 <FolderOpen />
               </Btn>
@@ -915,7 +918,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
             <Btn tip="保存来源，暂不执行同步" disabled={blocked} onClick={() => run('save')}>
               仅保存
             </Btn>
-            {(row.reconnect??row.enabled) !== 0 && (
+            {(row.reconnect ?? row.enabled) !== 0 && (
               <Btn
                 className="primary"
                 tip="保存来源并立即同步"
@@ -1846,7 +1849,12 @@ function Manager({
           </Btn>
         </>
       )
-    if(!schedule && r.reconnect!=null)return <Btn tip={'重新连接 '+r.name} onClick={()=>open(tab,r,true)}>重新连接</Btn>
+    if (!schedule && r.reconnect != null)
+      return (
+        <Btn tip={'重新连接 ' + r.name} onClick={() => open(tab, r, true)}>
+          重新连接
+        </Btn>
+      )
     return (
       <>
         <Btn
@@ -2068,15 +2076,17 @@ function Manager({
                 const [kind, Icon] = types[r.kind as Kind]
                 const state = run
                   ? outcome(r)
-                  : r.reconnect!=null?'待连接': !r.enabled
-                    ? schedule
-                      ? '已暂停'
-                      : '已停用'
-                    : schedule && !r.sourceEnabled
-                      ? '来源停用'
-                      : active(r) || hasErrors(r) || awaitingReview(r)
-                        ? outcome(r)
-                        : '已启用'
+                  : r.reconnect != null
+                    ? '待连接'
+                    : !r.enabled
+                      ? schedule
+                        ? '已暂停'
+                        : '已停用'
+                      : schedule && !r.sourceEnabled
+                        ? '来源停用'
+                        : active(r) || hasErrors(r) || awaitingReview(r)
+                          ? outcome(r)
+                          : '已启用'
                 const message = runMessage(r)
                 const when = datetime(schedule ? r.nextAt : run ? r.created : r.ended)
                 return (

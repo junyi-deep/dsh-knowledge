@@ -115,8 +115,11 @@ function piece(text: string, offset: number) {
 }
 
 function writer(s: Store, l: string, id: string, rev: string) {
-  const pending = new Map(s.all('SELECT * FROM kb_pending_decisions WHERE libraryId=? AND doc=?',l,id)
-    .map(d=>[JSON.stringify([d.ka,d.kb,d.type,d.quote]),d.decision]))
+  const pending = new Map(
+    s
+      .all('SELECT * FROM kb_pending_decisions WHERE libraryId=? AND doc=?', l, id)
+      .map((d) => [JSON.stringify([d.ka, d.kb, d.type, d.quote]), d.decision]),
+  )
   const statement = s.db.prepare(`INSERT OR IGNORE INTO kb_concept_claims
      (libraryId,doc,rev,id,family,a,b,fromName,toName,ka,kb,type,segment,locator,quote,method)
      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -140,7 +143,7 @@ function writer(s: Store, l: string, id: string, rev: string) {
       if (!f.b && linked.get(l, id, segment, f.quote)) return
       if (f.b) unlink.run(l, id, segment, f.quote)
     }
-    const result=statement.run(
+    const result = statement.run(
       l,
       id,
       rev,
@@ -158,12 +161,23 @@ function writer(s: Store, l: string, id: string, rev: string) {
       f.quote,
       f.method,
     )
-    if(pending.size && result.changes && f.b){
-      const key=[normalize(f.fromName),normalize(f.toName),f.type,hash(f.quote)]
-      const decision=pending.get(JSON.stringify(key))
-      if(decision){
-       s.run('UPDATE kb_concept_claims SET decision=? WHERE libraryId=? AND doc=? AND id=?',decision,l,id,f.id)
-       s.run('DELETE FROM kb_pending_decisions WHERE libraryId=? AND doc=? AND ka=? AND kb=? AND type=? AND quote=?',l,id,...key)
+    if (pending.size && result.changes && f.b) {
+      const key = [normalize(f.fromName), normalize(f.toName), f.type, hash(f.quote)]
+      const decision = pending.get(JSON.stringify(key))
+      if (decision) {
+        s.run(
+          'UPDATE kb_concept_claims SET decision=? WHERE libraryId=? AND doc=? AND id=?',
+          decision,
+          l,
+          id,
+          f.id,
+        )
+        s.run(
+          'DELETE FROM kb_pending_decisions WHERE libraryId=? AND doc=? AND ka=? AND kb=? AND type=? AND quote=?',
+          l,
+          id,
+          ...key,
+        )
       }
     }
   }

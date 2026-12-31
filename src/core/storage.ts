@@ -45,6 +45,7 @@ type Move = {
   previous: Layout
   next: Layout
   entries: Entry[]
+  catalogInode?: string
   copied?: number
   ready?: boolean
   verified?: boolean
@@ -55,7 +56,7 @@ const available = (dir: string) => {
   return stat.bavail * stat.bsize
 }
 const data = Buffer.allocUnsafe(1024 * 1024)
-function digest(file: string) {
+export function digest(file: string) {
   const hash = createHash('sha256')
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
@@ -86,63 +87,70 @@ function collect(root: string, part: string, items: Entry[]) {
 }
 // Reference ownership comes from the catalog. A user can leave documents,
 // exports and legacy backups anywhere in a selected directory.
-function assets(s:Store,scope:Section,id:string){
- const result=new Set<string>()
- if(scope!=='root'&&scope!=='library')return []
- const include=(l:string)=>scope==='library'?l===id:!s.paths.config.libraries[l]
- const add=(l:string,key:string)=>{
-  const path=s.paths.file(key)
-  check(lstatSync(path,{throwIfNoEntry:false})?.isFile(),'缺少必要资料，请核对原存储目录 · '+path)
-  result.add(scope==='library'?relative(s.paths.library(l),path):relative(s.paths.root,path))
- }
- for(const row of s.all('SELECT libraryId,file,path FROM kb_versions')){
-  const l=row.libraryId
-  if(!include(l))continue
-  const key=row.file.split(/[\\/]/).join('/')
-  check(key.startsWith('libraries/'+l+'/')&&/^libraries\/[a-f0-9-]{36}\/(?:wiki|excerpts)\/(?:[a-f0-9]{64}\/)?[a-f0-9]{64}\.md$/.test(key),'知识文件记录有误')
-  add(l,key)
-  if(row.path&&dirname(row.path)===join(s.paths.library(l),'raw','originals')){
-   check(/^[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(basename(row.path)),'原件记录有误')
-   add(l,join('libraries',l,'raw','originals',basename(row.path)))
+function assets(s: Store, scope: Section, id: string) {
+  const result = new Set<string>()
+  if (scope !== 'root' && scope !== 'library') return []
+  const include = (l: string) => (scope === 'library' ? l === id : !s.paths.config.libraries[l])
+  const add = (l: string, key: string) => {
+    const path = s.paths.file(key)
+    check(lstatSync(path, { throwIfNoEntry: false })?.isFile(), '缺少必要资料，请核对原存储目录 · ' + path)
+    result.add(scope === 'library' ? relative(s.paths.library(l), path) : relative(s.paths.root, path))
   }
- }
- for(const r of s.all('SELECT libraryId,hash,format FROM kb_imports UNION SELECT libraryId,hash,format FROM kb_rollback WHERE hash IS NOT NULL')){
-  if(!include(r.libraryId))continue
-  const name=r.hash+'.'+r.format
-  check(/^[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(name),'托管原件记录有误')
-  add(r.libraryId,join('libraries',r.libraryId,'raw','originals',name))
- }
- for(const {libraryId:l} of s.all('SELECT libraryId FROM kb_index_keys')){
-  if(!include(l))continue
-  for(const file of ['index.sqlite','index.sqlite-wal','index.sqlite-shm','index.sqlite-journal']){
-   const key=join('libraries',l,file)
-   if(existsSync(s.paths.file(key)))add(l,key)
+  for (const row of s.all('SELECT libraryId,file,path FROM kb_versions')) {
+    const l = row.libraryId
+    if (!include(l)) continue
+    const key = row.file.split(/[\\/]/).join('/')
+    check(
+      key.startsWith('libraries/' + l + '/') &&
+        /^libraries\/[a-f0-9-]{36}\/(?:wiki|excerpts)\/(?:[a-f0-9]{64}\/)?[a-f0-9]{64}\.md$/.test(key),
+      '知识文件记录有误',
+    )
+    add(l, key)
+    if (row.path && dirname(row.path) === join(s.paths.library(l), 'raw', 'originals')) {
+      check(/^[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(basename(row.path)), '原件记录有误')
+      add(l, join('libraries', l, 'raw', 'originals', basename(row.path)))
+    }
   }
- }
- return [...result]
+  for (const r of s.all(
+    'SELECT libraryId,hash,format FROM kb_imports UNION SELECT libraryId,hash,format FROM kb_rollback WHERE hash IS NOT NULL',
+  )) {
+    if (!include(r.libraryId)) continue
+    const name = r.hash + '.' + r.format
+    check(/^[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(name), '托管原件记录有误')
+    add(r.libraryId, join('libraries', r.libraryId, 'raw', 'originals', name))
+  }
+  for (const { libraryId: l } of s.all('SELECT libraryId FROM kb_index_keys')) {
+    if (!include(l)) continue
+    for (const file of ['index.sqlite', 'index.sqlite-wal', 'index.sqlite-shm', 'index.sqlite-journal']) {
+      const key = join('libraries', l, file)
+      if (existsSync(s.paths.file(key))) add(l, key)
+    }
+  }
+  return [...result]
 }
-function inventory(dir:string,scope:Section,keys:string[],paths:Paths){
- const entries:Entry[]=[]
- const add=(name:string)=>collect(dir,name,entries)
- if(scope==='root')add('catalog.sqlite')
- keys.forEach(add)
- if(scope==='cache'||(scope==='root'&&!paths.config.cache)){
-  const cache=paths.require('cache')
-  for(const area of ['repos','codegraph']){
-   const folder=join(cache,area)
-   if(!existsSync(folder))continue
-   assertDir(folder)
-   for(const name of readdirSync(folder)){
-    const key=name.replace(/\.git$/,'')
-    if(!/^(?:[a-f0-9-]{36}|[a-f0-9]{64})$/.test(key))continue
-    const root=join(folder,name)
-    assertDir(root)
-    const marker=join(root,'.dsh-managed')
-    if(lstatSync(marker,{throwIfNoEntry:false})?.isFile()&&readFileSync(marker,'utf8')===key)add(relative(dir,root))
-   }
+function inventory(dir: string, scope: Section, keys: string[], paths: Paths) {
+  const entries: Entry[] = []
+  const add = (name: string) => collect(dir, name, entries)
+  if (scope === 'root') add('catalog.sqlite')
+  keys.forEach(add)
+  if (scope === 'cache' || (scope === 'root' && !paths.config.cache)) {
+    const cache = paths.require('cache')
+    for (const area of ['repos', 'codegraph']) {
+      const folder = join(cache, area)
+      if (!existsSync(folder)) continue
+      assertDir(folder)
+      for (const name of readdirSync(folder)) {
+        const key = name.replace(/\.git$/, '')
+        if (!/^(?:[a-f0-9-]{36}|[a-f0-9]{64})$/.test(key)) continue
+        const root = join(folder, name)
+        assertDir(root)
+        const marker = join(root, '.dsh-managed')
+        if (lstatSync(marker, { throwIfNoEntry: false })?.isFile() && readFileSync(marker, 'utf8') === key)
+          add(relative(dir, root))
+      }
+    }
   }
- }
- return entries
+  return entries
 }
 function isEmpty(dir: string, allowEmptyFolders = false): boolean {
   return readdirSync(dir, { withFileTypes: true }).every(
@@ -206,7 +214,7 @@ function normalized(input: unknown) {
 function describe(s: Store, scope: Section, id: string, path: string) {
   const paths = s.paths
   paths.require('root')
-  check(scope!=='backup','旧版备份保留在原位置')
+  check(scope !== 'backup', '旧版备份保留在原位置')
   if (scope === 'library') s.lib(id)
   const next = validTarget(paths, scope, id, path)
   const from = paths.directory(scope, id),
@@ -225,7 +233,7 @@ function describe(s: Store, scope: Section, id: string, path: string) {
         ? ids.filter((key) => !paths.config.libraries[key]).length
         : ids.length
   const freeBytes = available(to)
-  const keys=assets(s,scope,id)
+  const keys = assets(s, scope, id)
   const entries = inventory(from, scope, keys, paths)
   vacant(to, entries)
   const wal = scope === 'root' ? lstatSync(paths.db + '-wal', { throwIfNoEntry: false })?.size || 0 : 0
@@ -274,7 +282,17 @@ function rollback(paths: Paths, move: Move, to: string) {
       const temp = join(stage, String(n))
       if (existsSync(temp)) continue
       const target = filePath(to, entry.name)
-      check(lstatSync(target).isFile() && digest(target) === entry.digest, '迁移中断，请核对新目录的文件')
+      const stat = lstatSync(target, { bigint: true })
+      // Opening the unpublished target may already have changed journal mode
+      // and relocated paths. Only discard the database inode that we installed.
+      const installed = entry.name === 'catalog.sqlite' && move.catalogInode === stat.dev + ':' + stat.ino
+      check(stat.isFile() && (installed || digest(target) === entry.digest), '迁移中断，请核对新目录的文件')
+      if (installed) {
+        for (const suffix of ['-wal', '-shm', '-journal']) {
+          const side = target + suffix
+          if (lstatSync(side, { throwIfNoEntry: false })?.isFile()) unlinkSync(side)
+        }
+      }
       renameSync(target, temp)
       dropEmptyParents(target, to)
     }
@@ -294,13 +312,16 @@ function clean(paths: Paths, move: Move, committed: boolean) {
   const base = side.directory(scope, id)
   const marker = side.entry(scope, id)
   if (!existsSync(base)) {
-    check(!marker || !committed, '原磁盘不可用，待清理旧副本')
+    check(!marker || (!committed && !move.ready && !move.copied), '磁盘不可用，待清理临时副本')
     return
   }
   assertDir(base)
   if (marker) {
     const tag = join(base, signature)
-    if (!existsSync(tag)) return
+    if (!existsSync(tag)) {
+      check(committed || !move.ready, '目标磁盘未接入，待清理临时副本')
+      return
+    }
     check(readFileSync(tag, 'utf8') === marker.key, '目录标识不符，旧数据已保留')
   }
   if (!committed) rollback(paths, move, base)
@@ -337,7 +358,7 @@ function install(paths: Paths, move: Move) {
   if (marker) writeFileSync(join(to, signature), marker.key, { flag: 'wx', mode: 0o600, flush: true })
   const stage = stagePath(to, move)
   mkdirSync(stage, { mode: 0o700 })
-  let progress=0
+  let progress = 0
   for (const [n, entry] of entries.entries()) {
     const source = filePath(from, entry.name),
       temp = join(stage, String(n))
@@ -351,11 +372,15 @@ function install(paths: Paths, move: Move) {
       closeSync(fd)
     }
     check(digest(temp) === entry.digest, '迁移文件校验失败，已保留源文件')
-    progress+=entry.size
-    if(progress>=64*1024*1024||(n+1)%1024===0){
-     move.copied=n+1
-     writeJSON(paths.journalFile,move)
-     progress=0
+    if (entry.name === 'catalog.sqlite') {
+      const stat = lstatSync(temp, { bigint: true })
+      move.catalogInode = stat.dev + ':' + stat.ino
+    }
+    progress += entry.size
+    if (progress >= 64 * 1024 * 1024 || (n + 1) % 1024 === 0) {
+      move.copied = n + 1
+      writeJSON(paths.journalFile, move)
+      progress = 0
     }
     if (
       entry.name === 'catalog.sqlite' ||
@@ -378,14 +403,17 @@ function install(paths: Paths, move: Move) {
   syncDirectory(to)
   syncDirectory(dirname(to))
   next.require(scope, id)
-  // The atomic pointer change is the only commit point.
+  // The pointer is provisional until the new catalog and agent socket reopen.
   writeJSON(paths.configFile, move.next)
 }
 export class Storage {
   private tickets = new Map<string, Ticket>()
   warning = ''
   constructor(public paths: Paths) {
+    this.revertUnverified()
+    paths = this.paths
     paths.require('root')
+    if (this.pending()) this.finish()
     // The original release stored repos and staging directly under the profile.
     if (!paths.config.cache) {
       for (const part of ['repos', 'staging']) {
@@ -399,6 +427,30 @@ export class Storage {
         }
       }
     }
+  }
+  // A process can exit after publishing storage.json but before validating
+  // access. No user calls or background writes run in this interval.
+  revertUnverified() {
+    if (!this.pending()) return false
+    const paths = this.paths
+    const move: Move = JSON.parse(readFileSync(paths.journalFile, 'utf8'))
+    if (move.verified || move.next.revision !== paths.config.revision) return false
+    const previous = new Paths(paths.home, move.previous, paths.originalHome)
+    const base = previous.require(move.scope, move.id)
+    for (const entry of move.entries) {
+      const file = filePath(base, entry.name)
+      check(
+        lstatSync(file, { throwIfNoEntry: false })?.isFile() && digest(file) === entry.digest,
+        '迁移中断，请接回原磁盘并核对文件',
+      )
+    }
+    writeJSON(paths.configFile, move.previous)
+    this.paths = loadPaths(paths.originalHome)
+    this.tickets.clear()
+    return true
+  }
+  pending() {
+    return existsSync(this.paths.journalFile)
   }
   // Called after the catalog, plugins and agent socket have reopened successfully.
   finish() {
@@ -414,6 +466,7 @@ export class Storage {
         paths.require(move.scope, move.id)
         const to = paths.directory(move.scope, move.id)
         if (!move.verified) {
+          verifyDb(paths.db)
           for (const entry of move.entries) {
             const path = filePath(to, entry.name)
             // Reopening SQLite updates its journal mode and stored absolute paths.
@@ -423,8 +476,8 @@ export class Storage {
             )
           }
           // Future cleanup attempts may happen after new writes to the active database.
+          writeJSON(paths.journalFile, { ...move, verified: true })
           move.verified = true
-          writeJSON(paths.journalFile, move)
         }
         const stage = stagePath(to, move)
         if (existsSync(stage)) rmdirSync(stage)
@@ -432,7 +485,8 @@ export class Storage {
       clean(paths, move, committed)
       unlinkSync(paths.journalFile)
       this.warning = ''
-    } catch {
+    } catch (error) {
+      if (committed && !move.verified) throw error
       this.warning = '未能安全清理的副本已保留。请核对磁盘和文件权限后重启 DSH 重试。清理前不能再次迁移。'
     }
   }
@@ -483,10 +537,10 @@ export class Storage {
     }
     const entries = inventory(from, scope, keys, paths)
     vacant(next.directory(scope, id), entries)
-    for (const entry of entries){
-      entry.digest=digest(filePath(from,entry.name))
-      if(/(?:^|[\\/])raw[\\/]originals[\\/]/.test(entry.name))
-        check(entry.digest===basename(entry.name).split('.')[0],'托管原件已改变，未迁移')
+    for (const entry of entries) {
+      entry.digest = digest(filePath(from, entry.name))
+      if (/(?:^|[\\/])raw[\\/]originals[\\/]/.test(entry.name))
+        check(entry.digest === basename(entry.name).split('.')[0], '托管原件已改变，未迁移')
     }
     const move = { scope, id, entries, previous: paths.config, next: next.config }
     check(!existsSync(paths.journalFile), '存在未完成的迁移')
