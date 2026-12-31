@@ -36,7 +36,19 @@ export class Generations {
   }
   sweep(tasks: ReadonlyMap<string, unknown>) {
     if (this.work || !this.managed || this.stop.signal.aborted || this.retry > Date.now()) return
-    this.work = this.retire(this.managed, tasks)
+    // The last library's DELETE also needs the running engine. Serialize
+    // shutdown with retirement, including retries after a host restart.
+    const managed = this.managed
+    this.work = this.retire(managed, tasks)
+      .finally(async () => {
+        if (
+          !this.stop.signal.aborted &&
+          !tasks.size &&
+          !this.readers.size &&
+          !this.db.prepare('SELECT 1 FROM kb_xerj WHERE enabled=1 AND credentialRef=? LIMIT 1').get(localRef)
+        )
+          await managed.idle()
+      })
       .catch(() => {
         this.retry = Date.now() + 30000
       })

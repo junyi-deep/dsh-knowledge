@@ -82,7 +82,11 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
   await click('查看本库设置')
   const generations = () =>
     readdirSync(join(root, 'local-search', 'data')).filter((n) => /^dshkb-[0-9a-f]{24}-doc$/.test(n))
+  // Each managed process keeps a temporary config until it exits. Observe
+  // only the files in this isolated profile, never process names or secrets.
+  const configs = () => readdirSync(join(root, 'local-search')).filter((n) => /^node-.*[.]toml$/.test(n))
   if (process.env.DSH_TEST_ENGINE === '1') {
+    assert.equal(configs().length, 1)
     const previous = generations()
     assert.equal(previous.length, 1)
     await click('查看检索与处理')
@@ -100,7 +104,60 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
   await button('新建知识库').waitFor()
   await until(() => !gitFiles().length, '已移除库的 Git 缓存仍占用空间')
   await until(() => !graph().length, '已移除库的代码快照仍占用空间')
-  if (process.env.DSH_TEST_ENGINE === '1') await until(() => !generations().length, '本机语义索引仍占用空间')
+  if (process.env.DSH_TEST_ENGINE === '1') {
+    await until(() => !generations().length, '本机语义索引仍占用空间')
+    await until(() => !configs().length, '停用最后一个使用本机索引的库后仍遗留服务配置')
+  }
   await until(() => !existsSync(join(library, 'index.sqlite')), '已移除库的全文索引仍占用空间')
   assert.equal(readFileSync(join(repo, 'atlas.ts'), 'utf8'), sample)
+
+  if (process.env.DSH_TEST_ENGINE !== '1') return
+  const addLibrary = async (name) => {
+    await click('新建知识库')
+    await field('新建知识库').fill(name)
+    await click('创建')
+    await click('添加资料')
+    await click('粘贴文字作为原始资料')
+    await field('标题').fill(name)
+    await field('正文').fill('JUNIPER 711 ' + name)
+    await click('保存到原始资料')
+    await click('关闭详情')
+    await click('知识库设置')
+    await click('查看检索与处理')
+    await click('查看语义检索')
+    await page
+      .getByText(/XERJ · neural · 已索引 1 · 排队 0/)
+      .first()
+      .waitFor({ timeout: 45000 })
+  }
+  const disable = async () => {
+    await page.getByRole('checkbox', { name: '启用 XERJ' }).uncheck()
+    await click('保存并连接索引服务')
+    await page.getByText('索引状态已更新', { exact: true }).waitFor()
+  }
+  await addLibrary('共享甲')
+  const active = generations()
+  const processFiles = configs()
+  assert.equal(active.length, 1)
+  await click('切换知识库')
+  await addLibrary('共享乙')
+  assert.equal(generations().length, 2)
+  await disable()
+  await until(() => generations().length === 1, '未清理已停用的本机索引')
+  assert.deepEqual(generations(), active)
+  assert.deepEqual(configs(), processFiles)
+  await click('查看基本信息')
+  await click('移除知识库并撤销授权')
+  await field('输入库名以确认移除').fill('共享乙')
+  await click('移除')
+  await button('切换知识库').filter({ hasText: '共享甲' }).waitFor()
+  await click('知识库设置')
+  await click('查看检索与处理')
+  await click('查看语义检索')
+  await disable()
+  await click('切换知识库')
+  await addLibrary('接续丙')
+  await until(() => generations().length === 1 && !generations().includes(active[0]), '新库索引未接续')
+  await disable()
+  await until(() => !generations().length && !configs().length, '全部停用后本机索引或服务仍未释放')
 })
