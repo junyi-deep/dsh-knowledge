@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS sync_sources(
   proof TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,revision INTEGER NOT NULL DEFAULT 1,
   lease INTEGER NOT NULL DEFAULT 0,cursor TEXT,latestId TEXT,updated INTEGER NOT NULL,deleted INTEGER DEFAULT 0,
   UNIQUE(libraryId,id));
+CREATE TABLE IF NOT EXISTS sync_auto(
+  sourceId TEXT PRIMARY KEY REFERENCES sync_sources(id) ON DELETE CASCADE,changedAt INTEGER NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS sync_name ON sync_sources(libraryId,name) WHERE deleted=0;
 CREATE TABLE IF NOT EXISTS sync_docs(
   sourceId TEXT NOT NULL REFERENCES sync_sources(id),id TEXT NOT NULL,key TEXT NOT NULL,

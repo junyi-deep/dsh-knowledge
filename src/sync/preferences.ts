@@ -1,3 +1,4 @@
+import { nextCheck } from './automatic.ts'
 import { z } from 'zod'
 import { ensure } from './process.ts'
 import type { Row, SyncStore } from './store.ts'
@@ -98,8 +99,19 @@ export function readPreferences(db: SyncStore, l: string, x: Row) {
   const plans = src
     ? db.one('SELECT count(*) AS n,sum(enabled) AS active FROM sync_schedules WHERE sourceId=?', src.id)
     : undefined
+  const prefs = preferences(db, l, kind, src?.id)
+  const job =
+    src?.enabled && src.proof && !plans?.n
+      ? db.one(
+          `SELECT s.id,s.kind,s.updated,r.ended,r.status,r.message,a.changedAt
+      FROM sync_sources s LEFT JOIN sync_runs r ON r.id=s.latestId
+      LEFT JOIN sync_auto a ON a.sourceId=s.id WHERE s.id=?`,
+          src.id,
+        )
+      : undefined
   return {
-    ...preferences(db, l, kind, src?.id),
+    ...prefs,
+    nextAt: job ? nextCheck({ ...job, frequency: prefs.effective.frequency }) : undefined,
     plans: plans?.n || 0,
     activePlans: plans?.active || 0,
     enabled: src?.enabled,
