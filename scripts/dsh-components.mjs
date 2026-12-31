@@ -13,7 +13,7 @@ import {
   lstatSync,
   copyFileSync,
 } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, resolve, dirname, basename } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
@@ -27,15 +27,18 @@ import {
   xerjRelease,
 } from '../src/search/manifest.ts'
 
-const [, , mode, output, reviewDir] = process.argv
+const [, , mode, output, argument] = process.argv
+const offline = mode === 'offline'
+const reviewDir = mode === 'stage' ? argument : undefined
 assert(
-  mode === 'manifest' || (output && (mode === 'cache' || (mode === 'stage' && reviewDir))),
-  'node scripts/dsh-components.mjs manifest | cache <path> | stage <new-path> <review-dir>',
+  mode === 'manifest' || (output && (mode === 'cache' || offline || (mode === 'stage' && reviewDir))),
+  'node scripts/dsh-components.mjs manifest | cache <path> | offline <output-dir> [target] | stage <new-path> <review-dir>',
 )
 const dir = resolve(output || '.')
 const release = mode === 'stage'
 if (release) assert(!existsSync(dir), 'Use a new, empty output directory')
-const targets = mode === 'cache' ? [platform] : platforms
+const targets = offline ? [argument || platform] : mode === 'cache' ? [platform] : platforms
+for (const target of targets) assert(platforms.includes(target), 'Choose one of ' + platforms.join(', '))
 const manifests = Object.fromEntries(targets.map((key) => [key, manifest(key)]))
 const records = { distribution, graphRelease, xerjRelease, modelRevision, targets: manifests }
 const descriptor = JSON.stringify(records, null, 2) + '\n'
@@ -67,10 +70,14 @@ if (mode === 'manifest') {
   for (const [key, parts] of Object.entries(manifests)) {
     assert(parts, 'Unsupported platform ' + key)
     const names = []
+    const archive = join(dir, distribution + '-' + key + '.zip')
+    if (offline) assert(!existsSync(archive), 'Choose a different output directory to preserve ' + archive)
     for (const { name, bytes, digest, upstream } of [parts.engine, ...parts.model, parts.graph]) {
-      names.push(name)
+      const cached =
+        offline && process.env.DSH_KNOWLEDGE_COMPONENTS && resolve(process.env.DSH_KNOWLEDGE_COMPONENTS, name)
+      const file = cached && existsSync(cached) ? cached : join(dir, name)
+      names.push(offline ? file : name)
       if (sums.has(name)) continue
-      const file = join(dir, name)
       const temp = file + '.partial'
       if (!existsSync(file)) {
         assert(!existsSync(temp), 'Check unfinished file ' + temp)
@@ -93,9 +100,19 @@ if (mode === 'manifest') {
           rmSync(temp, { force: true })
         }
       }
-      assert(lstatSync(file).isFile())
+      const info = lstatSync(file)
+      assert(info.isFile() && info.size === bytes, name)
       assert.equal(await checksum(file), digest, name)
       sums.set(name, digest)
+    }
+    if (offline) {
+      // Keep upstream archives intact, including Windows ZIP files. Only
+      // the five size- and digest-checked entries go into the offline ZIP.
+      if (process.platform === 'win32') {
+        const files = names.flatMap((path) => ['-C', dirname(path), basename(path)])
+        execFileSync('tar.exe', ['-a', '-cf', archive, ...files])
+      } else execFileSync('zip', ['-q', '-0', '-j', archive, ...names])
+      console.log(archive)
     }
     if (release) {
       const name = distribution + '-' + key + '.zip'
@@ -107,5 +124,5 @@ if (mode === 'manifest') {
     for (const file of ['manifest.json', 'NOTICE.txt']) sums.set(file, await checksum(join(dir, file)))
     writeFileSync(join(dir, 'SHA256SUMS'), [...sums].map(([file, sum]) => sum + '  ' + file + '\n').join(''))
   }
-  console.log(dir)
+  if (!offline) console.log(dir)
 }

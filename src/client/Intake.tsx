@@ -8,6 +8,7 @@ import {
   formatLabels,
   fileTypes,
   imageFile,
+  recordBatch,
   importFile,
   waitingForImage,
   hasMedia,
@@ -94,12 +95,7 @@ export function Intake({
           throw e
         }
       }
-      for (let start = 0; start < batch.length; start += 500)
-        await call(
-          'import.batch',
-          { libraryId: l, files: batch.slice(start, start + 500).map(({ name, size }) => ({ name, size })) },
-          c.signal,
-        )
+      const ids = await recordBatch(call, l, batch, c.signal, pending.value?.items)
       let received = 0
       for (const [i, file] of batch.entries()) {
         if (c.signal.aborted) break
@@ -107,6 +103,7 @@ export function Intake({
         progress(0)
         try {
           const r = await importFile(call, l, file, {
+            entryId: ids[i],
             ocr: ocr && imageFile(file),
             signal: c.signal,
             onProgress: progress,
@@ -166,7 +163,9 @@ export function Intake({
           {pending.value.items.map((file: Row) => (
             <div className="k-inline" key={JSON.stringify(file)}>
               <span className="k-truncate">{file.name}</span>
-              <small>{Math.ceil(file.size / 1024)} KB</small>
+              <small>
+                {Math.ceil(file.size / 1024)} KB {file.conversation ? ' · 请回发起会话补交' : ''}
+              </small>
               <Save
                 className="icon ml-auto"
                 tip={'忽略未接收的「' + file.name + '」'}

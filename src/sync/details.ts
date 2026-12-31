@@ -218,9 +218,11 @@ export async function checkedDocument(
   l: string,
   x: Row,
   signal: AbortSignal,
+  candidate?: Row,
 ) {
   const source = db.source(l, x.id)
-  const doc = db.one('SELECT * FROM sync_docs WHERE sourceId=? AND id=?', source.id, x.docId)
+  const head = db.one('SELECT * FROM sync_docs WHERE sourceId=? AND id=?', source.id, x.docId)
+  const doc = head && { ...head, ...candidate }
   if (!doc || !canOpen(doc)) throw new SyncFailure('文件已失联或移除，请重新同步')
   const paths = await storage(env, l)
   const file = doc.path
@@ -258,7 +260,7 @@ export async function checkedDocument(
         source.id,
         doc.id,
         doc.revision,
-        file,
+        head!.path,
       ),
     '来源已变化，请刷新列表',
   )

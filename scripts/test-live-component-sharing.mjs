@@ -2,13 +2,14 @@
 import { runSession } from './dsh-ui-test.mjs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { realpathSync, readdirSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
+import { realpathSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
 const cache = realpathSync(process.env.DSH_KNOWLEDGE_COMPONENTS)
 const target = process.platform + '-' + process.arch
-const files = readdirSync(cache)
-const engine = files.find((p) => p.startsWith('xerj-') && p.endsWith('.tar.gz'))
-const graph = 'codegraph-' + target + '.tar.gz'
+const { targets } = JSON.parse(
+  execFileSync(process.execPath, ['scripts/dsh-components.mjs', 'manifest'], { encoding: 'utf8' }),
+)
+const { engine, graph } = targets[target]
 const setting = async ({ page, click }) => {
   await click('知识库设置')
   await click('查看检索与处理')
@@ -66,8 +67,9 @@ await runSession(
       if (index) return
       const dir = join(fixture.root, 'installed')
       mkdirSync(dir)
-      for (const file of [engine, graph]) execFileSync('tar', ['-xf', join(cache, file), '-C', dir])
-      fixture.env.XERJ_BIN = join(dir, engine.replace(/\.tar\.gz$/, ''), 'xerj')
+      for (const { name } of [engine, graph]) execFileSync('tar', ['-xf', join(cache, name), '-C', dir])
+      const folder = engine.name.replace(/\.(?:tar\.gz|zip)$/, '')
+      fixture.env.XERJ_BIN = join(dir, folder, process.platform === 'win32' ? 'xerj.exe' : 'xerj')
       fixture.env.XERJ_MODEL_DIR = cache
       fixture.env.CODEGRAPH_INSTALL_DIR = join(dir, 'codegraph-' + target)
     },

@@ -42,11 +42,32 @@ export async function checkImagePolicy(
 
 export const fileTypes = formats.flatMap((f) => f.extensions.map((ext) => '.' + ext)).join(',')
 export const formatLabels = formats.map((f) => f.label).join('、')
+export async function recordBatch(
+  call: Call,
+  libraryId: string,
+  files: File[],
+  signal: AbortSignal,
+  pending: Row[] = [],
+  conversation?: Row,
+) {
+  const remaining = pending.filter((r) => !r.conversation && (!r.libraryId || r.libraryId === libraryId))
+  const ids: string[] = []
+  for (let start = 0; start < files.length; start += 500) {
+    const entries = files.slice(start, start + 500).map(({ name, size }) => {
+      const index = remaining.findIndex((row) => row.name === name.trim() && row.size === size)
+      return { name, size, entryId: index < 0 ? undefined : remaining.splice(index, 1)[0].entryId }
+    })
+    const result = await call('import.batch', { libraryId, files: entries, ...conversation }, signal)
+    ids.push(...result.ids)
+  }
+  return ids
+}
 export async function importFile(
   call: Call,
   libraryId: string,
   file: File,
   options?: {
+    entryId?: string
     ocr?: boolean
     conversation?: { sessionId: string; expectedRevision: number; reset: boolean }
     update?: { id: string; expectedRevision: number }
@@ -64,7 +85,7 @@ export async function importFile(
   const { signal, onProgress } = options || {}
   const { token } = await call(
     'import.begin',
-    { libraryId, name: file.name, size: file.size, ...options?.conversation },
+    { libraryId, name: file.name, size: file.size, entryId: options?.entryId, ...options?.conversation },
     signal,
   )
   try {

@@ -364,25 +364,21 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
       notify(r.count ? '已提交本机识别任务' : '没有待识别的页面')
       return
     }
-    if (manual) {
-      try {
-        const r = await call('import.retry', {
-          id: d.id,
-          revision: d.revision,
-          ocr: useOCR,
-          confirmed: useOCR,
-        })
-        if (r.status === 'error') throw Error(r.error)
-      } catch (e: any) {
-        report({ id: d.id, error: e.message || '请检查原件后再试。' })
-        return
-      }
-    } else {
-      const src = await call('source.get', { id: d.sourceId })
-      await call('run.start', { sourceId: d.sourceId, expectedRevision: src.revision, retryErrors: true })
+    try {
+      const r = await call('import.retry', {
+        id: d.id,
+        revision: d.revision,
+        expectedRevision: d.version,
+        ocr: useOCR,
+        confirmed: useOCR,
+      })
+      if (r.status === 'error') throw Error(r.error)
+    } catch (e: any) {
+      report({ id: d.id, error: e.message || '请检查原件后再试。' })
+      return
     }
     recognize(false)
-    notify(manual ? '已重新提取正文' : '处理任务已提交，可在知识源中查看结果')
+    notify('已重新提取正文')
     refresh()
   }
   return (
@@ -507,18 +503,14 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
       {!!d.extraction?.ocrPages?.length && (
         <p className="k-hint">本机识别 {d.extraction.ocrPages.length} 页，请与原件核对。</p>
       )}
-      {!old && (!usable || partial.length > 0) && (
+      {!old && (!usable || d.pending || partial.length > 0) && (
         <div className="k-inline">
           {(!image || d.status === 'missing') &&
             !['queued', 'running', 'paused', 'failed'].includes(d.mediaState) &&
             (manual || d.sourceId !== 'manual') && (
-              <Save
-                tip={manual ? '重新提取此份资料' : '同步并重试来源中的失败项'}
-                className=""
-                run={() => recover()}
-              >
+              <Save tip="重新提取此份资料" className="" run={() => recover()}>
                 <RefreshCw />
-                {manual ? '重试提取' : '同步并重试'}
+                重试提取
               </Save>
             )}
           {media &&

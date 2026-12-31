@@ -112,7 +112,7 @@ function assets(s: Store, scope: Section, id: string) {
     }
   }
   for (const r of s.all(
-    'SELECT libraryId,hash,format FROM kb_imports UNION SELECT libraryId,hash,format FROM kb_rollback WHERE hash IS NOT NULL',
+    "SELECT libraryId,hash,format FROM kb_imports UNION SELECT libraryId,hash,format FROM kb_rollback WHERE hash IS NOT NULL UNION SELECT libraryId,hash,format FROM kb_candidates WHERE external=''",
   )) {
     if (!include(r.libraryId)) continue
     const name = r.hash + '.' + r.format

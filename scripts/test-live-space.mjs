@@ -123,6 +123,11 @@ await runSession([
     backup = join(root, '备份-旧版.sqlite')
     outside = join(fixture.cwd, '导出-保留.zip')
     for (const path of [foreign, backup, outside]) writeFileSync(path, '不属于插件')
+    // The unplugged source must not hold the writer while waiting. Rollback
+    // collection below must still release the first of three manual originals.
+    await click('查看知识源')
+    renameSync(source, source + '等待')
+    await sync(/自动等待/)
     await click('查看全部资料')
     const upload = (body) => ({ name: '托管.txt', mimeType: 'text/plain', buffer: Buffer.from(body) })
     await click('添加资料')
@@ -144,6 +149,7 @@ await runSession([
         .sort()
     await until(() => originals().length === 2 && copies(dir, '初始 IRIS001') === 0, '手动更新只保留一次回退')
     assert.deepEqual(originals(), ['修订 IRIS002', '修订 IRIS003'])
+    renameSync(source + '等待', source)
     await click('管理资料有效性与收录')
     await page.getByRole('menuitem', { name: '恢复上一版' }).click()
     await reader.getByText(/IRIS002/).waitFor()

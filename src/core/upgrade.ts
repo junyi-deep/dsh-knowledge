@@ -41,10 +41,15 @@ function verify(db: DatabaseSync, paths: Paths) {
     check(lstatSync(path, { throwIfNoEntry: false })?.isFile() && digest(path) === name.slice(0, 64), error)
     seen.add(path)
   }
-  for (const t of ['kb_imports', 'kb_rollback']) {
+  for (const t of ['kb_imports', 'kb_rollback', 'kb_candidates']) {
     if (!table(t)) continue
     for (const row of db
-      .prepare('SELECT libraryId,hash,format FROM ' + t + ' WHERE hash IS NOT NULL')
+      .prepare(
+        'SELECT libraryId,hash,format FROM ' +
+          t +
+          ' WHERE hash IS NOT NULL' +
+          (t === 'kb_candidates' ? " AND external=''" : ''),
+      )
       .iterate())
       original(String(row.libraryId), row.hash + '.' + row.format)
   }

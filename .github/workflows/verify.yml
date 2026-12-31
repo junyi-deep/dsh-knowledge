@@ -19,7 +19,15 @@ jobs:
       - run: pnpm build
       - run: pnpm build:demo
       - run: pnpm check:dist
-      - run: git diff --exit-code -- lib prototype examples src/shared/formats.generated.ts src/sync/parsers.generated.ts
+      - name: Check committed build outputs, including new workers
+        run: |
+          outputs=(lib prototype examples src/shared/formats.generated.ts src/sync/parsers.generated.ts)
+          git diff --exit-code -- "${outputs[@]}"
+          untracked=$(git ls-files --others --exclude-standard -- "${outputs[@]}")
+          if [[ -n "$untracked" ]]; then
+            echo "$untracked"
+            exit 1
+          fi
       - run: pnpm test
       - run: node scripts/test-dsh-compatibility.mjs
       - run: node scripts/test-system-proxy.mjs
@@ -51,7 +59,8 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          # Match the official DSH CLI even on images with an older cached Node 24.
+          node-version: '^24.22.3'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install chromium

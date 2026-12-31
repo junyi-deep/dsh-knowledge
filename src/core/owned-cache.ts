@@ -1,3 +1,4 @@
+import { undoWindow } from '../shared/retention.ts'
 import { lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { assertDir } from './paths.ts'
@@ -36,7 +37,7 @@ export function retiredCaches(s: Store, remove = false) {
           s.one(
             `SELECT 1 FROM sync_sources a LEFT JOIN kb_removed_sources r ON a.id=r.id WHERE a.id=? AND (a.deleted=0 OR r.removed>?)`,
             key,
-            Date.now() - 300000,
+            Date.now() - undoWindow,
           )
         )
           continue

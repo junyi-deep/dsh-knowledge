@@ -18,7 +18,11 @@ function answer() {
     return JSON.stringify({
       type: 'tool_use',
       name: 'knowledge_read',
-      input: { libraryId: r.libraryId, pageId: r.pageId, segment: r.segment + 1 },
+      input: {
+        libraryId: r.libraryId,
+        pageId: r.pageId,
+        segment: prompt.includes('复核本页') ? r.segment : r.segment + 1,
+      },
     })
   }
   return results.length > 1 ? '已核对后续章节' : '来自 ' + r.name + ' ' + r.locator + ' ' + r.citation

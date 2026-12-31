@@ -1,3 +1,8 @@
+import { discardNow, trashRetention, undoWindow, unknownRemoval } from '../shared/retention.ts'
+import { originalKey } from './reclaim.ts'
+import { basename } from 'node:path'
+import { lstatSync } from 'node:fs'
+import { hashData } from './store.ts'
 import type { Catalog } from './catalog.ts'
 import { type Store, type Row, guard, fail } from './store.ts'
 
@@ -5,6 +10,8 @@ import { type Store, type Row, guard, fail } from './store.ts'
 // paths already require kb_items.status='available', including stale indexes.
 export function initLifecycle(s: Store) {
   s.db.exec(`
+    CREATE TABLE IF NOT EXISTS kb_candidates(libraryId TEXT,id TEXT,hash TEXT,format TEXT,size INTEGER,external TEXT,info TEXT,PRIMARY KEY(libraryId,id));
+    CREATE INDEX IF NOT EXISTS kb_candidate_refs ON kb_candidates(libraryId,hash,format);
     CREATE TABLE IF NOT EXISTS kb_rollback(libraryId TEXT,id TEXT,revision TEXT,hash TEXT,format TEXT,size INTEGER,PRIMARY KEY(libraryId,id));
     CREATE TABLE IF NOT EXISTS kb_removed_sources(id TEXT PRIMARY KEY, libraryId TEXT, name TEXT, enabled INTEGER, removed INTEGER);
     CREATE TABLE IF NOT EXISTS kb_removed_libraries(libraryId TEXT PRIMARY KEY,name TEXT);
@@ -175,7 +182,6 @@ export function filterLifecycle(filter: Row, where: string[], args: any[]) {
     WHERE q.libraryId=p.libraryId AND q.title=p.title AND b.digest<>a.digest AND q.status NOT IN ('excluded','deleted'))`)
 }
 
-const retention = 30 * 86400000
 export function removeDocument(c: Catalog, p: Row, removed = Date.now()) {
   const s = c.s,
     { libraryId: l, id } = p
@@ -193,7 +199,7 @@ export function removeLibrary(c: Catalog, lib: Row) {
     "SELECT * FROM kb_items WHERE libraryId=? AND kind='doc' AND status<>'deleted'",
     lib.id,
   )) {
-    removeDocument(c, p, lifecycle(s, lib.id, p.id).ownership === 'managed' ? Date.now() : 1)
+    removeDocument(c, p, lifecycle(s, lib.id, p.id).ownership === 'managed' ? Date.now() : discardNow)
   }
 }
 
@@ -201,9 +207,9 @@ export function trash(c: Catalog, op: string, i: Row) {
   const s = c.s
   const from = `FROM kb_lifecycle a JOIN kb_items p USING(libraryId,id) JOIN kb_libraries b ON b.id=a.libraryId
     LEFT JOIN kb_removed_libraries old ON old.libraryId=b.id
-    WHERE a.ownership='managed' AND p.status='deleted' AND (a.removed=0 OR a.removed>?)
+    WHERE a.ownership='managed' AND p.status='deleted' AND (a.removed=${unknownRemoval} OR a.removed>?)
     AND EXISTS(SELECT 1 FROM kb_versions v WHERE v.libraryId=p.libraryId AND v.id=p.id AND v.revision=p.revision)`
-  const cutoff = Date.now() - retention
+  const cutoff = Date.now() - trashRetention
   if (op === 'trash.list') {
     const items = s.all(
       `SELECT p.id,p.version,p.title,p.libraryId,coalesce(old.name,b.name) libraryName,b.deleted,a.removed
@@ -226,7 +232,7 @@ export function trash(c: Catalog, op: string, i: Row) {
     guard(p, i)
     if (op === 'trash.purge') {
       if (i.confirmed !== true) fail('请确认永久删除资料')
-      s.run('UPDATE kb_lifecycle SET removed=1 WHERE libraryId=? AND id=?', l, id)
+      s.run('UPDATE kb_lifecycle SET removed=? WHERE libraryId=? AND id=?', discardNow, l, id)
       s.touch(l, op, id)
       return { id }
     }
@@ -264,7 +270,22 @@ export function trash(c: Catalog, op: string, i: Row) {
       l,
       id,
     )
-    if (p.sourceId !== 'manual') {
+    if (
+      p.sourceId !== 'manual' &&
+      !s.one('SELECT 1 FROM sync_sources WHERE libraryId=? AND id=? AND deleted=0', l, p.sourceId)
+    ) {
+      // Single-item restoration must not re-enable the removed source. Keep
+      // the version's historical location and URL, detach the provider key.
+      if (p.path) {
+        if (!originalKey(s, l, p.path)) fail('托管原件位置异常')
+        const [hash, format] = basename(p.path).split('.')
+        if (hashData(p.path) !== hash) fail('托管原件已更改')
+        s.run('INSERT INTO kb_imports VALUES(?,?,?,?,?)', l, id, hash, format, lstatSync(p.path).size)
+      }
+      s.run("UPDATE kb_items SET sourceId='manual' WHERE libraryId=? AND id=?", l, id)
+      s.run('DELETE FROM sync_docs WHERE sourceId=? AND id=?', p.sourceId, id)
+      p.sourceId = 'manual'
+    } else if (p.sourceId !== 'manual') {
       s.run(
         'UPDATE sync_docs SET status=? WHERE sourceId=? AND id=?',
         lifecycle(s, l, id).base,
@@ -303,7 +324,7 @@ export function reinclude(c: Catalog, i: Row) {
   const src = s.one('SELECT * FROM sync_sources WHERE libraryId=? AND id=? AND deleted=0', l, p.sourceId)
   if (!src) fail('知识源已移除')
   s.run("UPDATE sync_docs SET status='missing' WHERE sourceId=? AND id=?", src.id, id)
-  s.run('UPDATE kb_lifecycle SET removed=1 WHERE libraryId=? AND id=?', l, id)
+  s.run('UPDATE kb_lifecycle SET removed=? WHERE libraryId=? AND id=?', discardNow, l, id)
   publish(c, p, 'deleted')
   return { sourceId: src.id, enabled: src.enabled }
 }
@@ -314,6 +335,18 @@ export function removeSource(c: Catalog, l: string, source: string) {
   s.run(
     'INSERT INTO kb_removed_sources SELECT id,libraryId,name,enabled,? FROM sync_sources WHERE libraryId=? AND id=?',
     now,
+    l,
+    source,
+  )
+  // Keep the schedules, but require a fresh execution proof and explicit
+  // schedule consent before the runner can see this script again.
+  s.run(
+    "UPDATE sync_sources SET proof='',reconnect=coalesce(reconnect,enabled) WHERE id=? AND kind='wiki'",
+    source,
+  )
+  s.run(
+    `UPDATE kb_media_policy SET config=json_set(config,'$.autoVision',json('false')),version=version+1
+    WHERE l=? AND source=? AND json_extract(config,'$.autoVision')=1`,
     l,
     source,
   )
@@ -331,14 +364,14 @@ export function undoSource(c: Catalog, i: Row) {
     'SELECT * FROM kb_removed_sources WHERE libraryId=? AND id=? AND removed>?',
     l,
     id,
-    Date.now() - 300000,
+    Date.now() - undoWindow,
   )
   if (!old) fail('撤销时间已过，请重新添加来源')
   if (s.one('SELECT 1 FROM sync_sources WHERE libraryId=? AND name=? AND deleted=0', l, old.name))
     fail('已有同名知识源，请先改名')
   if (
     !s.run(
-      'UPDATE sync_sources SET deleted=0,enabled=?,revision=revision+1,lease=lease+1 WHERE libraryId=? AND id=? AND deleted=1',
+      "UPDATE sync_sources SET deleted=0,enabled=CASE WHEN kind='wiki' THEN 0 ELSE ? END,revision=revision+1,lease=lease+1 WHERE libraryId=? AND id=? AND deleted=1",
       old.enabled,
       l,
       id,
