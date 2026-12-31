@@ -11,7 +11,8 @@ const engine = files.find((p) => p.startsWith('xerj-') && p.endsWith('.tar.gz'))
 const graph = 'codegraph-' + target + '.tar.gz'
 const setting = async ({ page, click }) => {
   await click('知识库设置')
-  await click('查看XERJ')
+  await click('查看检索与处理')
+  await click('查看语义检索')
   const box = page.getByRole('checkbox', { name: '启用 XERJ' })
   await box.waitFor()
   return box

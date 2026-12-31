@@ -168,7 +168,13 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
         <>
           <div className="k-code-controls" ref={top}>
             <div className="k-inline k-parts">
-              <Btn tip="上一页源码" className="icon" disabled={!page} onClick={() => turn(page - 1)}>
+              <Btn
+                tip="上一页源码"
+                className="icon"
+                disabled={!page}
+                disabledReason="已是第一页"
+                onClick={() => turn(page - 1)}
+              >
                 <ArrowLeft />
               </Btn>
               <span>
@@ -178,6 +184,7 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
                 tip="下一页源码"
                 className="icon"
                 disabled={offset + linesPerPage >= lines.length}
+                disabledReason="没有下一页"
                 onClick={() => turn(page + 1)}
               >
                 <ArrowRight />
@@ -235,6 +242,7 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
                 tip="上一处匹配 (Shift+Enter)"
                 className="icon"
                 disabled={!matches.length}
+                disabledReason="没有匹配的代码"
                 onClick={() => move(true)}
               >
                 <ArrowLeft />
@@ -243,6 +251,7 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
                 tip="下一处匹配 (Enter)"
                 className="icon"
                 disabled={!matches.length}
+                disabledReason="没有匹配的代码"
                 onClick={() => move(false)}
               >
                 <ArrowRight />
@@ -338,7 +347,10 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
   const usable = d.status === 'available' && !old
   const input = { id: d.sourceId, docId: d.id, revision: d.revision }
   const partial = d.extraction?.emptyPages || []
+  const [problem, report] = useState<{ id: string; error: string }>()
+  const retryError = problem && problem.id === d.id ? problem.error : ''
   async function recover(useOCR = false) {
+    report(undefined)
     if (useOCR) {
       const r = await call('media.start', {
         mode: 'ocr',
@@ -353,8 +365,18 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
       return
     }
     if (manual) {
-      const r = await call('import.retry', { id: d.id, ocr: useOCR, confirmed: useOCR })
-      if (r.status === 'error') throw Error(r.error)
+      try {
+        const r = await call('import.retry', {
+          id: d.id,
+          revision: d.revision,
+          ocr: useOCR,
+          confirmed: useOCR,
+        })
+        if (r.status === 'error') throw Error(r.error)
+      } catch (e: any) {
+        report({ id: d.id, error: e.message || '请检查原件后再试。' })
+        return
+      }
     } else {
       const src = await call('source.get', { id: d.sourceId })
       await call('run.start', { sourceId: d.sourceId, expectedRevision: src.revision, retryErrors: true })
@@ -457,15 +479,22 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
           {d.extraction.warning}
         </p>
       )}
-      {d.error && !old && (
-        <p
-          role={waitingForImage(d) ? 'status' : 'alert'}
-          className={waitingForImage(d) ? 'k-hint' : 'k-danger'}
-        >
-          {d.extraction?.recoverable
-            ? '检测到可直接恢复的文字，请在「提取与图片」中修复正文。'
-            : mediaNotice(d)}
+      {retryError && !old ? (
+        <p role="alert" className="k-danger">
+          重试后仍无法提取。{retryError}
         </p>
+      ) : (
+        d.error &&
+        !old && (
+          <p
+            role={waitingForImage(d) ? 'status' : 'alert'}
+            className={waitingForImage(d) ? 'k-hint' : 'k-danger'}
+          >
+            {d.extraction?.recoverable
+              ? '检测到可直接恢复的文字，请在「提取与图片」中修复正文。'
+              : mediaNotice(d)}
+          </p>
+        )
       )}
       {d.error && !old && <WordHelp call={call} format={d.managed?.format || d.path || d.title} />}
       {d.status === 'missing' && !old && <p className="k-danger">文件失联，请接回原件后重新同步。</p>}
@@ -520,7 +549,13 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
           <div className="k-inline k-parts">
             {!whole && (
               <>
-                <Btn className="icon" tip="上一段原文" disabled={!part} onClick={() => turn(part - 1)}>
+                <Btn
+                  className="icon"
+                  tip="上一段原文"
+                  disabled={!part}
+                  disabledReason="已是第一段"
+                  onClick={() => turn(part - 1)}
+                >
                   <ArrowLeft />
                 </Btn>
                 <span>{current.location}</span>
@@ -545,6 +580,7 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
                   className="icon"
                   tip="下一段原文"
                   disabled={part >= segments.length - 1}
+                  disabledReason="已是最后一段"
                   onClick={() => turn(part + 1)}
                 >
                   <ArrowRight />

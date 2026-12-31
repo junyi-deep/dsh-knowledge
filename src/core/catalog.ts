@@ -665,7 +665,7 @@ export class Catalog {
   private mediaInfo(l: string, p: Row) {
     if (!this.media || p.status !== 'error') return {}
     const job = this.s.one(
-      "SELECT state AS mediaState,message AS mediaMessage FROM kb_media_jobs WHERE l=? AND doc=? AND rev=? AND state<>'done'",
+      "SELECT state AS mediaState,message AS mediaMessage,token AS mediaToken FROM kb_media_jobs WHERE l=? AND doc=? AND rev=? AND state<>'done'",
       l,
       p.id,
       p.revision,

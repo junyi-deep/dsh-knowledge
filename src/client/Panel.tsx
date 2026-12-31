@@ -48,6 +48,7 @@ import {
   Filter,
   useData,
   usePages,
+  useStableRows,
   date,
   type PanelProps,
   type Shared,
@@ -229,7 +230,7 @@ function Workspace(
     const timer = setTimeout(refresh, 2500)
     return () => clearTimeout(timer)
   }, [info.value, refresh, props.active])
-  const [settingsTab, selectSettingsTab] = useState('常规')
+  const [settingsTab, selectSettingsTab] = useState('基本信息')
   const [view, setView] = useState(sessionId ? 'access' : props.initial?.initialSource ? 'source' : 'doc'),
     [rule, filter] = useState<Row>({ kind: 'doc', initialSource: props.initial?.initialSource })
   const [stack, push] = useState<Row[]>(props.initial?.id ? [props.initial] : []),
@@ -283,12 +284,14 @@ function Workspace(
     }
   }, [call, refresh, sequence, watch])
   const { items: rules, pager: rulePager } = usePages(call, 'collection.list', { limit: 10 }, epoch)
-  const { items, pager, loading } = usePages(
+  const { items, pager, loading, page } = usePages(
     call,
     view === 'doc' ? 'browse.list' : '',
     { ...rule, limit: 50 },
     epoch,
   )
+  const listKey = JSON.stringify([rule, page])
+  const listingRows = useStableRows(listKey, items)
   const open = (r: Row) => {
     push((prev) => [...prev.slice(-19), r])
   }
@@ -299,7 +302,7 @@ function Workspace(
   }
   const reset = (v: string, r: Row = {}, c?: Row) => {
     if (view === 'source' && v !== 'source') refresh()
-    selectSettingsTab('常规')
+    selectSettingsTab('基本信息')
     setView(v)
     if (v === 'search') focusSearch((i) => i + 1)
     if (v === 'graph') {
@@ -579,6 +582,10 @@ function Workspace(
               call={remote}
               pickDirectory={pickDirectory}
               notify={notify}
+              onCosts={() => {
+                reset('settings')
+                selectSettingsTab('模型与费用')
+              }}
               onCodeSettings={codeSettings}
               onCodeGraph={(sourceId) => {
                 reset('graph')
@@ -597,6 +604,7 @@ function Workspace(
               initialTab={settingsTab}
               {...shared}
               openLibrary={change}
+              trash={props.trash}
               storageCall={remote}
               pickDirectory={pickDirectory}
               removed={() => change('')}
@@ -753,8 +761,8 @@ function Workspace(
                       source={(sourceId) => reset('doc', { sourceId })}
                     />
                   ) : (
-                    <div className="scroll k-list" key={items[0]?.id || 'none'}>
-                      {items.map((r) => (
+                    <div className="scroll k-list" key={listKey} {...listingRows.events}>
+                      {listingRows.rows.map((r) => (
                         <Btn
                           key={r.id}
                           className="k-result"
@@ -774,7 +782,9 @@ function Workspace(
                             <span className="k-truncate">
                               {r.error ? (
                                 <span className={waitingForImage(r) ? 'k-hint' : 'k-danger'}>
-                                  {mediaNotice(r)}
+                                  {dialog === 'upload' || dialog === 'repair' || target?.id === r.id
+                                    ? r.source || '手动添加'
+                                    : mediaNotice(r)}
                                 </span>
                               ) : r.code ? (
                                 [r.source, r.code.language, r.code.path].filter(Boolean).join(' · ')
@@ -863,7 +873,18 @@ function Workspace(
           )}
         </div>
       </main>
-      {dialog === 'repair' && <RetryImports call={call} rows={seed.items} close={close} refresh={refresh} />}
+      {dialog === 'repair' && (
+        <RetryImports
+          details={(r) => {
+            close()
+            open({ id: r.id, kind: 'doc' })
+          }}
+          call={call}
+          rows={seed.items}
+          close={close}
+          refresh={refresh}
+        />
+      )}
       {dialog === 'upload' && (
         <Intake
           call={call}

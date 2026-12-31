@@ -60,7 +60,7 @@ await runSession(async function transferPreferences({ click, button, page, field
   await page.getByText(/下次检查约在 24 小时后/).waitFor()
   await click('返回上一级')
   await click('知识库设置')
-  await click('查看存储管理')
+  await click('查看数据管理')
   await click('导出知识库')
   await field('导出目录').fill(fixture.cwd)
   await click('生成迁移文件')

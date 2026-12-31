@@ -61,7 +61,7 @@ await runSession(
         [],
       )
       await click('知识库设置')
-      await click('查看存储管理')
+      await click('查看数据管理')
       await button('导出知识库').waitFor()
     },
   ],

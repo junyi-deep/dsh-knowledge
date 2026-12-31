@@ -114,7 +114,12 @@ export function TagEditor({ data, call, save, close }: EditorProps) {
               }
             }}
           />
-          <Btn tip="添加输入的标签" disabled={!split(draft).length} onClick={() => add(split(draft))}>
+          <Btn
+            tip="添加输入的标签"
+            disabled={!split(draft).length}
+            disabledReason="请先输入标签"
+            onClick={() => add(split(draft))}
+          >
             <Plus />
             添加
           </Btn>
@@ -264,7 +269,7 @@ export function AnalyzeTags({ call, docId, refresh, notify, close }: AnalyzeProp
             hint="搜索资料标题"
           />
         )}
-        <Btn tip="按最新资料重新分析并清空选项" disabled={busy} onClick={reset}>
+        <Btn tip="按最新资料重新分析并清空选项" disabled={busy} disabledReason="正在处理标签" onClick={reset}>
           <RefreshCw />
           重新分析
         </Btn>
@@ -272,6 +277,7 @@ export function AnalyzeTags({ call, docId, refresh, notify, close }: AnalyzeProp
           <Btn
             tip={all ? '取消此页的所有建议' : '选中此页的所有建议'}
             disabled={busy}
+            disabledReason="正在处理标签"
             onClick={() => choose(onPage)}
           >
             {all ? '取消全选' : docId ? '全选' : '全选本页'}
@@ -330,6 +336,7 @@ export function AnalyzeTags({ call, docId, refresh, notify, close }: AnalyzeProp
             className="icon"
             tip="上一页建议"
             disabled={!offset || busy}
+            disabledReason="暂时无法返回上一页"
             onClick={() => move(Math.max(0, offset - limit))}
           >
             <ChevronLeft />
@@ -341,6 +348,7 @@ export function AnalyzeTags({ call, docId, refresh, notify, close }: AnalyzeProp
             className="icon"
             tip="下一页建议"
             disabled={offset + limit >= total || busy}
+            disabledReason="暂时无法进入下一页"
             onClick={() => move(offset + limit)}
           >
             <ChevronRight />
@@ -357,10 +365,16 @@ export function AnalyzeTags({ call, docId, refresh, notify, close }: AnalyzeProp
         <span role="status" className="k-hint">
           已选 {choices.length} 份 · {count} 个标签
         </span>
-        <Btn tip="放弃已选标签" disabled={busy} onClick={close}>
+        <Btn tip="放弃已选标签" disabled={busy} disabledReason="正在处理标签" onClick={close}>
           取消
         </Btn>
-        <Btn tip="采纳选中标签" disabled={!count || busy} className="primary" onClick={apply}>
+        <Btn
+          tip="采纳选中标签"
+          disabled={!count || busy}
+          disabledReason={busy ? '正在处理标签' : '请先选择标签'}
+          className="primary"
+          onClick={apply}
+        >
           <Check />
           {busy ? '保存中…' : '采纳所选'}
         </Btn>

@@ -384,7 +384,13 @@ export function Lookup({
             <X />
           </Btn>
         )}
-        <Btn className="icon" type="submit" tip="提交知识搜索" disabled={!draft.trim()}>
+        <Btn
+          className="icon"
+          type="submit"
+          tip="提交知识搜索"
+          disabled={!draft.trim()}
+          disabledReason="请先输入搜索词"
+        >
           <ArrowUp />
         </Btn>
       </form>

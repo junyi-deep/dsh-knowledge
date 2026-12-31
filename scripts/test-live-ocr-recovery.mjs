@@ -71,6 +71,7 @@ await runSession([
     await click('查看已添加的资料')
     if (await button('关闭详情').isVisible()) await click('关闭详情')
     await click('知识库设置')
+    await click('查看检索与处理')
     await click('查看手动资料与图片')
     await entry(page)
       .getByText(/处理中.*[1-9]\d*\/24/)
@@ -81,6 +82,7 @@ await runSession([
       .waitFor()
     checkpoint = (await entry(page).innerText()).match(/已暂停\s*(\d+)\/24/)[1]
     assert(+checkpoint > 0 && +checkpoint < 24)
+    await click('查看模型与费用')
     await page.getByLabel('全部知识库每日图片调用上限').fill('14')
     await click('保存每日图片额度')
     await page.getByText(/全部知识库 0 ?\/ ?14/).waitFor()
@@ -89,6 +91,7 @@ await runSession([
     await click('知识库')
     await button('知识库设置').waitFor({ timeout: 120000 })
     await click('知识库设置')
+    await click('查看检索与处理')
     await click('查看手动资料与图片')
     await entry(page)
       .getByText(/已暂停/)
