@@ -12,7 +12,6 @@ import {
   writeFileSync,
   readFileSync,
   existsSync,
-  copyFileSync,
   chmodSync,
 } from 'node:fs'
 import { join, resolve, relative, sep, dirname } from 'node:path'
@@ -431,37 +430,6 @@ export class Store {
       Number(managed),
       limit,
     ).map((r) => String(r.id))
-  }
-  backup() {
-    const id = uid(),
-      dir = join(this.paths.require('backup'), id)
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const target = join(dir, 'catalog.sqlite')
-    this.run('VACUUM INTO ?', target)
-    const snapshot = new DatabaseSync(target, { readOnly: true })
-    try {
-      if (snapshot.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') fail('备份校验失败')
-      const files = [{ file: 'catalog.sqlite', digest: hashData(target) }]
-      for (const { file } of snapshot
-        .prepare(
-          "select distinct file from kb_versions UNION SELECT 'libraries/'||libraryId||'/raw/originals/'||hash||'.'||format FROM kb_imports",
-        )
-        .iterate()) {
-        const name = String(file),
-          output = safeFile(dir, name)
-        mkdirSync(join(output, '..'), { recursive: true, mode: 0o700 })
-        const source = this.paths.file(name)
-        copyFileSync(source, output)
-        check(hashData(source) === hashData(output), '备份副本无法通过校验')
-        files.push({ file: name, digest: hashData(output) })
-      }
-      writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id, ts: Date.now(), files }), {
-        mode: 0o600,
-      })
-      return { id, dir, count: files.length }
-    } finally {
-      snapshot.close()
-    }
   }
 }
 export function hashData(file: string) {

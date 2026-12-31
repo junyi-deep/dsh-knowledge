@@ -29,6 +29,8 @@ import {
 import { unsupported } from './passages.ts'
 import { Reclaimer, track, originalKey } from './reclaim.ts'
 import { Storage } from './storage.ts'
+import {recoverImports,processImports} from "./install-libraries.ts"
+import {exportLibrary,importLibrary} from "./transfer.ts"
 import { loadPaths, check } from './paths.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
@@ -40,7 +42,6 @@ import { connections } from './connections.ts'
 import { createSync } from '../sync/index.ts'
 import { ManagedXerj } from '../search/managed.ts'
 import { createSearch } from '../search/index.ts'
-import { backups, recover } from './recovery.ts'
 
 const { dir } = workerData
 const port = parentPort!
@@ -52,7 +53,6 @@ try {
   fail('此配置已有知识库在运行，请关闭重复的 DSH 实例')
 }
 const storage = new Storage(loadPaths(dir))
-recover(storage.paths)
 const pending = new Map<string, { ok: (v: any) => void; fail: (err: Error) => void }>()
 const requests = new Map<string, AbortController>()
 function request(kind: string, value: string, parent?: string): Promise<string | undefined> {
@@ -99,6 +99,7 @@ function open() {
   const paths = storage.paths
   const s = new Store(paths)
   const cleanup = new Reclaimer(s)
+  recoverImports(s)
   sweepUploads(s)
   const db = s.db
   const managed = new ManagedXerj(paths.home)
@@ -224,7 +225,7 @@ function open() {
     graph.start()
     processing.start()
     map.wake()
-    refreshing = refreshParsers(catalog, refresh.signal).catch(() => {})
+    refreshing = processImports(catalog,refresh.signal).then(()=>refreshParsers(catalog,refresh.signal)).catch(() => {})
   })
   return { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup }
 }
@@ -514,6 +515,12 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     const released = cleanup.run(true)
     return { released, warning: cleanup.warning }
   }
+  if(op==='transfer.estimate'||op==='transfer.export')return exportLibrary(s,op,i)
+  if(['transfer.list','transfer.check','transfer.import'].includes(op)){
+    const value=importLibrary(catalog,op,i)
+    if(op==='transfer.import')await processImports(catalog,signal)
+    return value
+  }
   if (op === 'storage.preview') return storage.preview(s, i)
   if (op === 'storage.move') {
     moving = migrate(i, signal)
@@ -523,7 +530,6 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
       moving = undefined
     }
   }
-  if (op.startsWith('backup.')) return backups(s, op, i)
   const l = i.libraryId
   if (op.startsWith('trash.')) return trash(catalog, op, i)
   if (op === 'library.sequence') return { seq: s.lib(required(l)).seq }
