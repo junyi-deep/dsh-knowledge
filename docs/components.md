@@ -4,15 +4,32 @@ DSH 在打开知识库之前检查托管组件。所有库共用本配置的组�
 
 ## 有网设备准备，离线设备安装
 
-从本项目对应的组件发行页选择平台 ZIP 包。文件名为 `components-v1-<平台>.zip`。macOS 使用 `darwin`，Windows 使用 `win32`，Linux GNU 使用 `linux`。平台名末尾为 `-arm64` 或 `-x64`。需要系统 `tar` 和至少 3 GiB 可用空间。打开侧栏「知识库」或点 DSH 会话中的知识库按钮，选择「离线安装」或拖入 ZIP 包。安装不会修改原包。
+**0.9.0 发布页仅提供插件和校验文件。** 本次未附带组件 ZIP。联网时可直接在准备页点「下载并安装」。插件使用固定版本，项目镜像不可用时从 GitHub 上游发行页和 Hugging Face 获取。安装需要系统 `tar` 和至少 3 GiB 可用空间，索引和资料另占空间。发行清单含 macOS、Windows、Linux GNU 的 x64 和 ARM64，实测环境见[验证记录](validation.md)。
 
-没有已发布的离线包时，可在同平台联网设备上使用 Node 24+ 和项目源码运行以下命令。它只从固定的官方来源下载这一平台的引擎、模型文件和 CodeGraph 运行包，逐个核对内置摘要。将该目录复制到目标设备，将启动 DSH 的环境变量 `DSH_KNOWLEDGE_COMPONENTS` 指向该目录的绝对路径。也可以把这五个文件直接放在同一个 ZIP 的根目录，然后在准备页选择该文件。
+准备离线设备时，先在**系统和处理器架构相同**的联网设备上取得本版项目源码，用 Node 24.22.3 或兼容的新版本运行以下命令。请使用空目录，脚本从固定上游下载对应的五个文件，并逐个核对内置摘要。它仅准备知识库组件，首次安装 DSH 插件仍需取得 npm 依赖。
 
 ```sh
 node scripts/dsh-components.mjs cache .cache/components
 ```
 
+可以选择任一方式带到目标设备。
+
+- **ZIP 文件**　将下载的 XERJ 归档、CodeGraph 归档、`config.json`、`tokenizer.json`、`model.safetensors` 直接放在 ZIP 根目录，保持文件名和内容不变。不要展开里面的归档。安装 Info-ZIP 后可在项目根目录运行 `zip -0 -j .cache/components.zip .cache/components/*`。在目标设备从会话或侧栏进入知识库，选择「离线安装」或拖入 ZIP。安装不会修改原包。
+- **本地目录**　将目录复制到目标设备，在启动 DSH 的环境中把 `DSH_KNOWLEDGE_COMPONENTS` 设为该目录的绝对路径。
+
 不执行 PATH 中的同名脚本，不读取用户指定服务的凭据。已安装程序的复用方式见 [XERJ](xerj.md)。退出时未完成的在线下载会保留，重新打开 DSH 后检查并续传。手动取消后需选择「继续安装」。离线包接收未完成时退出 DSH，需重新选择原包。内置摘要和版本以[发行清单](../src/search/manifest.ts)为准，包内的说明不能修改校验规则。
+
+## 组件来源与再分发限制
+
+插件包不含以下独立发行物。下表列出固定版本与上游的许可信息，供核对下载来源和维护发行清单使用。
+
+| 组件              | 上游许可与核对范围                                                                                                                                                                                                                                                                                                     |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| XERJ 1.0.0-rc.107 | 项目采用 [Apache-2.0](https://github.com/xerj-org/xerj/blob/v1.0.0-rc.107/LICENSE)。另需核查随二进制链接的依赖                                                                                                                                                                                                         |
+| all-MiniLM-L6-v2  | 固定修订的[模型卡](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/blob/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/README.md)标注 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)                                                                                                                |
+| CodeGraph 1.6.0   | 项目采用 [MIT](https://github.com/colbymchenry/codegraph/blob/v1.6.0/LICENSE)。[打包脚本](https://github.com/colbymchenry/codegraph/blob/v1.6.0/scripts/build-bundle.sh)还包含 [Node 24.16.0 及其第三方声明](https://github.com/nodejs/node/blob/v24.16.0/LICENSE)、原生模块和生产依赖，需要逐项核对语言语法包等分发物 |
+
+项目尚未完成整套二进制及依赖的再分发审核。请勿将插件 [NOTICE](../NOTICE) 作为上述组件包的完整声明。
 
 ## 维护者打包
 

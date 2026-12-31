@@ -42,7 +42,7 @@
 2. 打开该连接。Claude Code 使用界面生成的 JSON，Codex 使用 TOML。将对应配置加入客户端的 MCP 配置。每个连接有独立的服务名 `knowledge_<连接 ID 去掉连字符后的前 12 位>`。多个库需分别创建连接。
 3. 保持 DSH 与插件运行。点击「测试连接」确认宿主可达，在客户端发起一次实际检索后，再测试可查看是否收到过调用。连接长期有效，可随时撤销。建议每个客户端单独创建连接。
 
-**连接文件含有本机访问凭据。** 请保留在本机，不要发送文件、上传到仓库或将其内容粘贴进会话。界面中的客户端配置只引用路径。撤销后，已启动的 MCP 进程和复制的连接文件也不能再访问。恢复备份后需要重新授权并新建连接。
+**连接文件含有本机访问凭据。** 请保留在本机，不要发送文件、上传到仓库或将其内容粘贴进会话。界面中的客户端配置只引用路径。撤销后，已启动的 MCP 进程和复制的连接文件也不能再访问。在其他设备导入知识库后需要重新授权并新建连接。
 
 在「CLI」中可复制完整命令。下列 POSIX shell 示例将知识库可执行文件和连接文件替换为面板中的路径。
 
@@ -128,28 +128,4 @@ node scripts/test-live-session-conflict.mjs "$KB_PACKAGE"
 node scripts/test-live-session-upload-race.mjs "$KB_PACKAGE"
 ```
 
-以下为既有的开发检查。
-
-```sh
-node scripts/test-agent.mjs
-node scripts/test-deep-read.mjs
-node scripts/test-scope.mjs
-node scripts/test-mcp-access.mjs
-node scripts/test-ipc.mjs --clients
-```
-
-前两项验证快照、命中定位与续读。其余测试使用本地构建的宿主及临时资料库，覆盖旧版授权、标签移除、跨库越权、管理写入和撤权。最后一项需要已安装 Claude Code 和 Codex，可用 `CLAUDE_BIN`、`CODEX_BIN` 指定路径。
-
-macOS 上可使用本机 DSH 运行以下端到端测试。参数为本地插件包路径，测试会创建隔离环境。
-
-```sh
-node scripts/test-live-dsh.mjs "$KB_PACKAGE"
-node scripts/test-live-dsh.mjs "$KB_PACKAGE" --documents
-node scripts/test-live-owner.mjs "$KB_PACKAGE"
-node scripts/test-live-mcp.mjs "$KB_PACKAGE"
-node scripts/test-live-bridge.mjs "$KB_PACKAGE" "$BRIDGE_PACKAGE"
-```
-
-上面的 Bridge 测试使用真实 Claude Code 进程和本机定序响应，验证工具发现、调用、权限及引用。它不能证明任意模型都能自主判断何时检索。独立客户端测试中，Claude Code 也使用本机定序响应，Codex 通过临时 app-server 线程调用工具。
-
-如需单独验证模型是否主动检索和连续阅读，可执行 `node scripts/test-claude-auto.mjs "$KB_PACKAGE" "$BRIDGE_PACKAGE" --live`。该测试会通过 Claude Code 向已配置的模型服务发送合成问题和合成资料，可能消耗额度。测试仅处理本轮单次审批，不修改日常会话策略。见[本次结果](validation.md)。
+也可按[隔离主会话验收说明](session-tests.md)运行 `pnpm test:live selected project-access session-coverage session-retention session-conflict session-upload-race citations`。以[验证记录](validation.md)中对应版本为准。早期版本的 Bridge、外部客户端和模型测试适用当时的内核与授权方式，不能代表当前模型会自动调用工具。

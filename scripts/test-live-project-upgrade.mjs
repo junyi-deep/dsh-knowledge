@@ -1,5 +1,5 @@
 // DSH_PROJECT_UPGRADE=/absolute/next.tgz node scripts/test-live-project-upgrade.mjs before.tgz
-// Use a pre-project build (0.8.2 with a distinct prerelease version). Only the
+// Use a pre-project build (v0.8.2). Only the
 // original main conversation and its visible knowledge panel are exercised.
 import assert from 'node:assert/strict'
 import { runSession } from './dsh-ui-test.mjs'
