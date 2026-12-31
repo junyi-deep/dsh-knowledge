@@ -18,7 +18,21 @@ await runSession(async function tips({ fixture, page, click, field, button }) {
     await page.keyboard.press('Escape')
     await tip.waitFor({ state: 'hidden', timeout: 2000 })
   }
-  await read(button('配置当前会话的知识库'), '配置当前会话的知识库')
+  const access = '配置当前会话的知识库'
+  const entryButton = button(access)
+  await read(entryButton, access)
+  // Leave keyboard focus, then leave and return with the pointer. A delayed
+  // dismissal from the earlier focus must not hide the new hover tip.
+  const entryTip = page.getByRole('tooltip').filter({ hasText: access })
+  await page.keyboard.press('Tab')
+  await entryButton.focus()
+  await entryButton.hover()
+  await entryTip.waitFor({ timeout: 3000 })
+  await page.locator('[data-composer-input=true]').first().focus()
+  await page.mouse.move(1, 1)
+  await entryButton.hover()
+  await page.waitForTimeout(350)
+  assert(await entryTip.isVisible(), '重新悬停后，早先失焦不应关闭当前提示')
   await click('知识库')
   await button('新建知识库').waitFor({ timeout: 120000 })
   await click('新建知识库')
