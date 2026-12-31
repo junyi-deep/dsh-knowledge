@@ -4,13 +4,11 @@ import { systemPaths, environment } from '../shared/tool-paths.ts'
 
 export class SyncFailure extends Error {
   retry: boolean
-  constructor(
-    message: string,
-    retry = false,
-    readonly retryAfter = 0,
-  ) {
+  readonly retryAfter: number
+  constructor(message: string, retry = false, retryAfter = 0) {
     super(message)
     this.retry = retry
+    this.retryAfter = retryAfter
   }
 }
 export const ensure = (ok: unknown, message: string) => {
