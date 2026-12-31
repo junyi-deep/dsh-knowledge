@@ -28,10 +28,13 @@ export function visionModel(ctx: Context, lifetime: AbortSignal) {
   return async ({ provider, model, data }: VisionInput, signal: AbortSignal) => {
     const llm = ctx.get('llm'),
       store = ctx.get('attachments')
-    if (!llm || !store) throw Error('当前 DSH 缺少图片附件或模型服务')
+    const unavailable = () => Object.assign(Error('所选视觉模型不可用'), { code: 'VISION_UNAVAILABLE' })
+    if (!llm || !store) throw unavailable()
     const control = AbortSignal.any([signal, lifetime, AbortSignal.timeout(120000)])
-    const request = await llm.prepareCall({ provider, model }, control)
-    if (!request.inputModalities?.includes('image')) throw Error('所选模型不支持图片输入')
+    const request = await llm.prepareCall({ provider, model }, control).catch(() => {
+      throw unavailable()
+    })
+    if (!request.inputModalities?.includes('image')) throw unavailable()
     control.throwIfAborted()
     const attachment = await store.saveImage({
       mediaType: 'image/jpeg',

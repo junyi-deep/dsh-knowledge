@@ -1,3 +1,4 @@
+import { priority, demandTable } from '../core/demand.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { needsParser } from './formats.ts'
 import { randomUUID } from 'node:crypto'
@@ -59,6 +60,7 @@ export class Runner {
   constructor(env: Environment, store: SyncStore) {
     this.env = env
     this.db = store
+    demandTable(env.db)
   }
   private held(sourceId: string) {
     return this.db.one('SELECT runId FROM sync_holds WHERE sourceId=?', sourceId)?.runId
@@ -255,11 +257,14 @@ export class Runner {
     const rows = this.db.rows(
       `SELECT r.* FROM sync_runs r WHERE status='queued' AND readyAt<=?
       AND NOT EXISTS (SELECT 1 FROM sync_runs a WHERE a.sourceId=r.sourceId AND a.status='running')
-      ORDER BY r.readyAt,r.created LIMIT 128`,
+      ORDER BY (r.created<?) DESC,${priority('r.libraryId', 'r.sourceId')} DESC,
+        (r.libraryId=?), (r.reason='initial') DESC,r.created LIMIT 64`,
       now,
+      now - 120000,
+      this.lastLibrary,
     )
     const eligible = rows.filter((row) => ![...this.active.values()].some((a) => a.sourceId === row.sourceId))
-    return eligible.find((row) => row.libraryId !== this.lastLibrary) || eligible[0]
+    return eligible[0]
   }
   private take(row: Row) {
     const source = this.db.source(row.libraryId, row.sourceId)

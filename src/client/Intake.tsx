@@ -41,7 +41,15 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
   const input = useRef<HTMLInputElement>(null)
   const ctrl = useRef<AbortController | null>(null)
   const library = useRef<string>(lib?.id)
-  useEffect(() => () => ctrl.current?.abort(), [])
+  // Once submitted, File objects stay alive in the transfer even if the
+  // panel is unmounted. Only the explicit stop button cancels reception.
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const ensure = async () =>
     (library.current ??= (
       await call('library.create', { name: '个人资料', requestId: crypto.randomUUID() })
@@ -73,13 +81,14 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
             signal: c.signal,
             onProgress: progress,
           })
-          added.push(r)
+          if (!added.some((entry) => entry.id === r.id)) added.push(r)
           if (r.status !== 'available' && !waitingForImage(r))
             issues.push(file.name + ' · ' + (r.error || '提取失败'))
         } catch (e: any) {
           if (!c.signal.aborted) issues.push(file.name + ' · ' + e.message)
         }
       }
+      if (!mounted.current) return
       if (added.length === 1 && !issues.length && !c.signal.aborted) done(l, added[0])
       else {
         results(added)
@@ -95,7 +104,7 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
       title="添加资料"
       className="reading"
       close={() => {
-        if (busy) ctrl.current?.abort()
+        if (busy) close()
         else if (library.current && !lib) done(library.current, rows[0] || {})
         else close()
       }}
@@ -109,7 +118,7 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
       {rows.length ? (
         <>
           <b>
-            已收录 {rows.length} 份 · 可提问 {rows.filter((r) => r.status === 'available').length} 份
+            已添加 {rows.length} 份 · 可提问 {rows.filter((r) => r.status === 'available').length} 份
           </b>
           {rows.some((r) => r.partial) && (
             <p className="k-hint">
@@ -158,7 +167,7 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
               {formatLabels} · 单份最多 {fileLimitMiB} MiB
             </span>
           </Btn>
-          {batch.some(imageFile) && (
+          {batch.some(imageFile) && !media.value?.config?.ocr && (
             <label className="k-proc-toggle">
               <input type="checkbox" checked={ocr} onChange={(e) => recognize(e.target.checked)} />
               使用本机识别图片文字，保留原图作为出处
@@ -167,7 +176,7 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
           {busy ? (
             <div role="status" className="k-upload">
               <span>
-                {state.index} / {batch.length}　{state.file} ·{' '}
+                已接收 {state.index - 1} 份 · {state.index} / {batch.length}　{state.file} ·{' '}
                 {state.value >= 95 ? '正在提取正文' : (state.value || 0) + '%'}
               </span>
               <progress value={state.value || 0} max={100} />

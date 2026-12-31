@@ -621,6 +621,12 @@ port.on('message', async (message) => {
   requests.set(id, ctrl)
   try {
     const value = await dispatch(message.op, message.input, message.actor, id, ctrl.signal)
+    if (
+      !closed &&
+      !moving &&
+      /^(source\.(save|change)|item\.(manage|batch)|library\.delete)$/.test(message.op)
+    )
+      processing.reconcile()
     port.postMessage({ id, value })
   } catch (err: any) {
     const error =

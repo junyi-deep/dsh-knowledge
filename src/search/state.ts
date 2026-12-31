@@ -1,3 +1,4 @@
+import { priority, demandTable } from '../core/demand.ts'
 import { localRef } from './managed.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { randomBytes } from 'node:crypto'
@@ -30,6 +31,7 @@ export function generation() {
 }
 
 export function state(db: DatabaseSync) {
+  demandTable(db)
   db.exec(`
     CREATE TABLE IF NOT EXISTS kb_xerj(
       libraryId TEXT PRIMARY KEY, enabled INTEGER NOT NULL, url TEXT NOT NULL,
@@ -144,7 +146,7 @@ export function state(db: DatabaseSync) {
       return db
         .prepare(
           `SELECT libraryId FROM kb_xerj x WHERE enabled=1 AND includeRaw=1 AND retryAt<=? AND
-        (active='' OR error<>'' OR EXISTS(SELECT 1 FROM kb_xerj_queue q WHERE q.libraryId=x.libraryId))`,
+        (active='' OR error<>'' OR EXISTS(SELECT 1 FROM kb_xerj_queue q WHERE q.libraryId=x.libraryId)) ORDER BY ${priority('x.libraryId')} DESC,updatedAt,libraryId`,
         )
         .all(Date.now())
         .map((r) => String(r.libraryId))
