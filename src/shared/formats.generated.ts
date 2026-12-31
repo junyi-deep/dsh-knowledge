@@ -13,7 +13,13 @@ export const formats = [
     image: false,
     word: false,
   },
+  { label: 'EPUB', extensions: ['epub'], media: false, image: false, word: false },
   { label: 'HTML', extensions: ['htm', 'html'], media: false, image: false, word: false },
+  { label: 'Jupyter Notebook', extensions: ['ipynb'], media: false, image: false, word: false },
   { label: 'Excel', extensions: ['xls', 'xlsx'], media: false, image: false, word: false },
   { label: 'PowerPoint', extensions: ['ppt', 'pptx'], media: false, image: false, word: false },
+  { label: 'TIFF', extensions: ['tif', 'tiff'], media: true, image: true, word: false },
+  { label: 'BMP', extensions: ['bmp'], media: true, image: true, word: false },
+  { label: 'SVG 文字', extensions: ['svg'], media: false, image: false, word: false },
+  { label: 'ZIP 文档', extensions: ['zip'], media: false, image: false, word: false },
 ]

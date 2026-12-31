@@ -259,6 +259,16 @@ export function visibility(s: Store, g?: Row) {
 export function publicLocator(value: unknown) {
   if (
     typeof value === 'string' &&
+    value.length <= 160 &&
+    /^(?:第 [1-9]\d{0,3} 章 · [\p{L}\p{M}\p{N} ._()（）-]{1,96}\.(?:x?html?|svg)|文件 [1-9]\d{0,3} · [\p{L}\p{M}\p{N} ._()（）-]{1,96}\.[a-z]{2,8} · 第 [1-9]\d{0,7}(?:–[1-9]\d{0,7} 行| 段))$/iu.test(
+      value,
+    )
+  )
+    return value
+  if (typeof value === 'string' && /^第 [1-9]\d{0,5} 个单元格 · 第 [1-9]\d{0,7}–[1-9]\d{0,7} 行$/.test(value))
+    return value
+  if (
+    typeof value === 'string' &&
     /^(?:第 [1-9]\d{0,4} 张幻灯片|工作表 [\p{L}\p{N} ._()（）-]{1,64} · [A-Z]{1,3}[1-9]\d{0,6})$/u.test(value)
   )
     return value

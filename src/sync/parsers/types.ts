@@ -8,7 +8,12 @@ export type Parser = {
   // Only formats with unchanged results from the unversioned catalog set this.
   legacy?: boolean
 } & (
-  | { kind: 'text' | 'markdown' | 'word' | 'image' | 'pdf' }
+  | { kind: 'text' | 'markdown' | 'word' | 'pdf' }
+  | {
+      kind: 'image'
+      // Optional bounded, single-frame adapter for the existing raster pipeline.
+      preview?: (bytes: Buffer, signal: AbortSignal) => Promise<Buffer>
+    }
   | {
       kind: 'isolated'
       parse: (bytes: Buffer, format: string) => Parsed | Promise<Parsed>

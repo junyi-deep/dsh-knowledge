@@ -1,4 +1,5 @@
 import { SourceName } from './SourceName'
+import { formats } from '../shared/formats.generated'
 import { fileLimitMiB } from '../shared/file-limits'
 import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
 import {
@@ -815,7 +816,12 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                 {c.content === 'auto'
                   ? '自动识别文档、图片与源码，源码需单独确认。'
                   : c.content === 'images'
-                    ? '仅同步静态 PNG、JPEG 和 WebP。'
+                    ? '仅同步静态图片（' +
+                      formats
+                        .filter((f) => f.image)
+                        .flatMap((f) => f.extensions)
+                        .join('、') +
+                      '）。'
                     : c.content === 'documents'
                       ? '跳过独立图片和源码，保留 PDF 等文档。'
                       : c.content === 'docs'

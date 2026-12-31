@@ -15,23 +15,16 @@ import { externalPath, isPrivate } from './storage.ts'
 import { recognizeMedia } from './ocr.ts'
 import { isImage, mediaLevel, scanMedia, type MediaQuality } from './media.ts'
 
-import { excludedPath, language, omittedCode } from './code.ts'
+import { protectedName } from './path-filter.ts'
+import { language, omittedCode } from './code.ts'
 import { parserFor } from './formats.ts'
 import { parseIsolated } from './isolated.ts'
-const sensitive =
-  /^(?:\.|~|node_modules$|credentials?(?:\.|$)|secrets?(?:\.|$)|id_(?:rsa|dsa|ed25519|ecdsa)|.*(?:\.(?:bak|tmp|part|swp)(?:\.|$)|~$))/i
-
 export const formatOf = (file: string) =>
   /^readme$/i.test(basename(file)) ? 'txt' : extname(file).slice(1).toLowerCase()
 const relativeName = (base: string, file: string) => relative(base, file).split(sep).join('/')
 const inside = (base: string, file: string) => {
   const path = relative(base, file)
   return !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep)
-}
-function protectedName(name: string) {
-  if (name.startsWith('.')) return '隐藏文件或目录'
-  if (excludedPath(name)) return excludedPath(name)
-  if (sensitive.test(name)) return '临时、依赖或敏感文件'
 }
 // Bases use slash-separated paths relative to the source and end in '/'.
 // Test each ancestor so a nested negation cannot resurrect a pruned directory.

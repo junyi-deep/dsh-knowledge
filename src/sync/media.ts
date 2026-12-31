@@ -104,7 +104,9 @@ async function resizer() {
 
 // A 2100px preview loses small labels on large diagrams. Keep a bounded
 // 64 MiB luminance plane for OCR, and encode only one tile at a time.
-export async function imageTiles(bytes: Buffer, signal: AbortSignal) {
+export async function imageTiles(bytes: Buffer, signal: AbortSignal, format?: string) {
+  const parser = format && parserFor(format)
+  if (parser && parser.kind === 'image' && parser.preview) return
   if (checkImageHeader(bytes) <= 32_000_000) return
   const sharp = await resizer()
   const { data, info } = await sharp(bytes, { limitInputPixels: maxPixels, sequentialRead: true })
@@ -139,7 +141,9 @@ export async function imageTiles(bytes: Buffer, signal: AbortSignal) {
   }
 }
 
-async function decodeImage(bytes: Buffer, signal: AbortSignal) {
+async function decodeImage(bytes: Buffer, format: string, signal: AbortSignal) {
+  const parser = parserFor(format)
+  if (parser?.kind === 'image' && parser.preview) bytes = await parser.preview(bytes, signal)
   const pixels = checkImageHeader(bytes)
   if (pixels > 32_000_000) {
     // Downsample in the decoder before allocating a full-size canvas.
@@ -231,7 +235,7 @@ export function mediaLevel(
 
 function validate(bytes: Buffer, format: string, signal: AbortSignal) {
   signal.throwIfAborted()
-  ensure(format === 'pdf' || isImage(format), '请选择 PDF、PNG、JPEG 或 WebP')
+  ensure(format === 'pdf' || isImage(format), '请选择 PDF 或支持的图片格式')
   ensure(
     Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= 100 * 1024 * 1024,
     '请选择非空文件，单份最大 100 MB',
@@ -262,7 +266,7 @@ export async function scanMedia(
   }
   const segments: MediaScan['segments'] = []
   if (isImage(format)) {
-    await decodeImage(bytes, signal)
+    await decodeImage(bytes, format, signal)
     quality.emptyPages.push(1)
     quality.imagePages.push(1)
   } else {
@@ -369,7 +373,7 @@ export async function renderMedia(
     return { mimeType: 'image/jpeg', data: data.toString('base64') }
   }
   if (isImage(format)) {
-    const img = await decodeImage(bytes, signal)
+    const img = await decodeImage(bytes, format, signal)
     const scale = Math.min(1, maxEdge / Math.max(img.width, img.height))
     const canvas = create(img.width * scale, img.height * scale)
     const ctx = canvas.getContext('2d')
