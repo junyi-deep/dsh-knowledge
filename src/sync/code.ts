@@ -49,22 +49,7 @@ export function language(file: string) {
   if (/Mapper\.xml$/i.test(name)) return 'Mapper XML'
   return languages.get(extname(name).slice(1).toLowerCase())
 }
-export function excludedPath(key: string) {
-  if (/[\p{Cc}\\]|(?:^|\/)\.{1,2}(?:\/|$)/u.test(key)) return '不安全的文件路径'
-  if (
-    /(?:^|\/)(?:node_modules|vendor|dist|build|target|coverage|out|__pycache__|venv|Pods|bower_components|site-packages|__pypackages__|[^/]+\.egg-info|obj|bin|Debug|Release|DerivedData|CMakeFiles|cmake-build-[^/]+|zig-out|zig-cache|_build|deps|generated-sources|generated-test-sources|__generated__|storybook-static|web_modules|htmlcov|dist-newstyle|bazel-[^/]+)(?:\/|$)/i.test(
-      key,
-    ) ||
-    /\.(?:min|bundle|generated|gen)\.[a-z0-9]+$/i.test(key)
-  )
-    return '依赖、构建或生成文件'
-  if (
-    /(?:^|[._/-])(?:secrets?|credentials?|private[_-]?key|passwords?|keystore|api[_-]?keys?|\.?env)(?:[._/-]|$)/i.test(
-      key,
-    )
-  )
-    return '敏感文件或目录'
-}
+export { excludedPath } from './path-filter.ts'
 export const omittedCode = '未纳入源码，请编辑来源并确认'
 export function contentCounts(snapshot: Snapshot) {
   let code = 0,

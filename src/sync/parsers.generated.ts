@@ -2,7 +2,10 @@
 import p0 from './parsers/builtin.parser.ts'
 import p1 from './parsers/chm.parser.ts'
 import p2 from './parsers/config.parser.ts'
-import p3 from './parsers/html.parser.ts'
-import p4 from './parsers/notebook.parser.ts'
-import p5 from './parsers/office.parser.ts'
-export default [...p0, ...p1, ...p2, ...p3, ...p4, ...p5]
+import p3 from './parsers/epub.parser.ts'
+import p4 from './parsers/html.parser.ts'
+import p5 from './parsers/notebook.parser.ts'
+import p6 from './parsers/office.parser.ts'
+import p7 from './parsers/svg.parser.ts'
+import p8 from './parsers/zip.parser.ts'
+export default [...p0, ...p1, ...p2, ...p3, ...p4, ...p5, ...p6, ...p7, ...p8]
