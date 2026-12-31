@@ -17,7 +17,15 @@ import { useData, type PanelProps, type Shared } from './common'
 type Props = Pick<PanelProps, 'call' | 'pickDirectory'> &
   Pick<Shared, 'notify' | 'refresh' | 'epoch'> & { libraryId?: string }
 type Scope = 'root' | 'cache' | 'backup' | 'library'
-type Usage = { id: string; name: string; path: string; bytes: number; custom: boolean; offline: boolean }
+type Usage = {
+  deleted: boolean
+  id: string
+  name: string
+  path: string
+  bytes: number
+  custom: boolean
+  offline: boolean
+}
 type Status = {
   revision: string
   home: string
@@ -27,6 +35,18 @@ type Status = {
   custom: Partial<Record<Exclude<Scope, 'library'>, string>>
   libraries: Usage[]
   total: number
+  logical: number
+  releasable: number
+  busy: boolean
+  details: {
+    library: string
+    source: string
+    path: string
+    kind: string
+    bytes: number
+    logical: number
+    releasable: number
+  }[]
   sharedBytes: number
   cacheBytes: number
   backupBytes: number
@@ -172,7 +192,7 @@ function Migration({
               文件 <strong>{plan.files.toLocaleString('zh-CN')} 个</strong>
             </span>
             <span>
-              迁移大小 <strong>{size(plan.bytes)}</strong>
+              操作临时峰值约 <strong>{size(plan.bytes)}</strong>
             </span>
             <span>
               涉及 <strong>{plan.affected} 个库</strong>
@@ -281,7 +301,10 @@ function LibraryUsage({ libraries }: { libraries: Usage[] }) {
           <div className="k-settings-list scroll" key={current}>
             {libraries.slice(current * 10, current * 10 + 10).map((item) => (
               <div key={item.id} className="k-usage-line">
-                <span>{item.name}</span>
+                <span>
+                  {item.name}
+                  {item.deleted ? '（已移除）' : ''}
+                </span>
                 <span className={item.offline ? 'k-danger' : 'k-hint'}>
                   {item.offline ? '目录离线' : item.custom ? '独立目录' : '跟随全局'}
                 </span>
@@ -319,6 +342,90 @@ function LibraryUsage({ libraries }: { libraries: Usage[] }) {
   )
 }
 
+function Details({ status, call, reload }: { status: Status; call: Props['call']; reload: () => void }) {
+  const [open, show] = useState(false)
+  const [result, report] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [filter, search] = useState('')
+  const rows = status.details.filter((row) =>
+    [row.kind, row.library, row.source, row.path]
+      .join(' ')
+      .toLowerCase()
+      .includes(filter.trim().toLowerCase()),
+  )
+  async function clean() {
+    setBusy(true)
+    try {
+      const reply = await call('storage.clean', {})
+      report('本次释放 ' + size(reply.released) + (reply.warning ? ' · ' + reply.warning : ''))
+      reload()
+    } catch (error) {
+      report(error instanceof Error ? error.message : '清理失败，请重试。')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="k-usage">
+      <div className="k-storage-label">
+        <Btn tip={open ? '收起空间明细' : '查看空间明细'} aria-expanded={open} onClick={() => show(!open)}>
+          <ChevronDown />
+          空间明细
+        </Btn>
+        <span>可释放 {size(status.releasable)}</span>
+        <Btn tip="清理无引用数据" onClick={clean} disabled={busy}>
+          {busy ? '正在核对…' : '立即清理'}
+        </Btn>
+      </div>
+      {result && (
+        <p className="k-hint" role="status">
+          {result}
+        </p>
+      )}
+      {status.busy && <p className="k-hint">任务正在使用资料，结束后自动清理。</p>}
+      {open && (
+        <>
+          <p className="k-hint">
+            逻辑大小 {size(status.logical)}，实际占用 {size(status.total)}
+            。按已分配磁盘块统计，共享文件只计一次。
+          </p>
+          <Input
+            aria-label="筛选空间明细"
+            placeholder="筛选库、来源、类型或路径"
+            value={filter}
+            onChange={(e) => search(e.target.value)}
+          />
+          <div className="k-settings-list scroll">
+            {rows.map((r, i) => (
+              <div key={i} className="k-usage-line">
+                <span style={{ overflowWrap: 'anywhere' }}>
+                  {r.kind}
+                  {r.library ? ' · ' + r.library : ''}
+                  {r.source ? ' · ' + r.source : ''}
+                </span>
+                <span className="k-hint">{size(r.logical)}</span>
+                <strong>{size(r.bytes)}</strong>
+                <code>
+                  {r.path}
+                  {r.releasable ? ' · 可释放 ' + size(r.releasable) : ''}
+                </code>
+              </div>
+            ))}
+            {!rows.length && <p className="k-hint">没有匹配的位置</p>}
+          </div>
+          <p className="k-hint">
+            每行依次为逻辑大小、实际占用。操作临时峰值按迁移或导出预览核对，目录迁移需额外容纳一份所选文件。
+          </p>
+          <p className="k-hint">
+            保留当前资料、手动回退、任务进度和 30
+            天内的托管回收站。归属不明、旧版备份、用户导出和外部原件不清理。
+          </p>
+        </>
+      )}
+    </section>
+  )
+}
+
 export function Storage(props: Props) {
   const { call, epoch, libraryId, notify, refresh } = props
   const [selection, select] = useState<Selection>()
@@ -326,7 +433,9 @@ export function Storage(props: Props) {
   const [attempt, increment] = useState(0)
   const reload = () => increment((x) => x + 1)
   const { value, error } = useData(call, 'storage.status', libraryId ? { libraryId } : {}, epoch + attempt)
-  const status = value as Status | undefined
+  const last = useRef<Status | undefined>(undefined)
+  if (value) last.current = value
+  const status = last.current
   const current = status?.libraries.find((l) => l.id === libraryId)
 
   function directory(scope: Scope, path: string, bytes: number, custom: boolean, offline = false) {
@@ -399,6 +508,7 @@ export function Storage(props: Props) {
               {status.issue}
             </p>
           )}
+          <Details status={status} call={call} reload={reload} />
           <section>
             <h3>全局存储</h3>
             {directory('root', status.root, status.sharedBytes, !!status.custom.root)}

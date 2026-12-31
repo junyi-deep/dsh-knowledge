@@ -28,6 +28,7 @@ import {
   sweepUploads,
 } from './imports.ts'
 import { unsupported } from './passages.ts'
+import { Reclaimer, track, originalKey } from './reclaim.ts'
 import { Storage } from './storage.ts'
 import { loadPaths, check } from './paths.ts'
 import { DatabaseSync } from 'node:sqlite'
@@ -98,6 +99,7 @@ function continuityGuards(s: Store, l: string, ids: string[]) {
 function open() {
   const paths = storage.paths
   const s = new Store(paths)
+  const cleanup = new Reclaimer(s)
   sweepUploads(s)
   const db = s.db
   const managed = new ManagedXerj(paths.home)
@@ -161,6 +163,13 @@ function open() {
     },
     sourceEdited: (source, previous) => catalog.sourceSettings(source, undefined, previous),
     prepareVersion: s.prepareVersion.bind(s),
+    hasRoom(l, alone): boolean {
+      return cleanup.room(l, 0, alone && !requests.size && !graph.busy() && !processing.busy())
+    },
+    publishedOriginal(l, path) {
+      const key = originalKey(s, l, path)
+      if (key) track(s, key)
+    },
     continuityPath(libraryId, id, revision) {
       const row = s.one(
         `SELECT v.file FROM kb_versions v JOIN kb_items i USING(libraryId,id,revision)
@@ -213,6 +222,7 @@ function open() {
   }
   const init = clients.start().then(() => {
     storage.finish()
+    cleanup.run()
     sync.start()
     engine.start()
     graph.start()
@@ -220,9 +230,9 @@ function open() {
     map.wake()
     refreshing = refreshParsers(catalog, refresh.signal).catch(() => {})
   })
-  return { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh }
+  return { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup }
 }
-let { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh } = open()
+let { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup } = open()
 async function stop() {
   await stopRefresh()
   catalog.map?.stop()
@@ -251,12 +261,16 @@ async function migrate(i: Row, signal: AbortSignal) {
     signal.throwIfAborted()
     storage.move(plan)
   } finally {
-    ;({ s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh } = open())
+    ;({ s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup } = open())
     await init
   }
   return { ok: true, warning: storage.warning || undefined }
 }
 let closed = false
+setInterval(() => {
+  if (!closed && !moving && !sync.busy() && !graph.busy() && !processing.busy() && !requests.size)
+    cleanup.run()
+}, 1800).unref()
 setInterval(() => {
   if (!closed && !moving) {
     try {
@@ -497,7 +511,13 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   }
   if (op === 'grant.mode' || op === 'grant.batch') return s.tx(() => grantCall(s, op, i))
   if (op === 'grant.session' || op === 'grant.sources' || op === 'grant.choices') return grantCall(s, op, i)
-  if (op === 'storage.status') return storage.status(s)
+  if (op === 'storage.status' || op === 'storage.clean') {
+    const busy = requests.size > 1 || sync.busy() || graph.busy() || processing.busy()
+    if (op === 'storage.status') return storage.status(s, busy, cleanup.warning)
+    if (busy) return { released: 0, warning: '任务完成后将自动清理。' }
+    const released = cleanup.run(true)
+    return { released, warning: cleanup.warning }
+  }
   if (op === 'storage.preview') return storage.preview(s, i)
   if (op === 'storage.move') {
     moving = migrate(i, signal)
@@ -567,6 +587,11 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   if (op === 'network.set')
     check(!(await tool.status()).phase, 'CodeGraph 正在下载，请等待完成或取消后再修改网络设置')
   if (op.startsWith('index.') || op.startsWith('network.')) return engine.call(op, i, signal)
+  if (op === 'import.begin' && Number.isSafeInteger(i.size) && i.size > 0)
+    check(
+      cleanup.room(l, i.size, requests.size === 1 && !sync.busy() && !graph.busy() && !processing.busy()),
+      '磁盘空间不足。请释放空间后重新选择文件。',
+    )
   if (op.startsWith('import.')) return importCall(catalog, op, i, signal)
   if (op === 'item.reinclude') {
     const result = s.tx(() => reinclude(catalog, i))

@@ -28,7 +28,8 @@ export class LocalIndex {
       this.pending.delete(id)
       // Offline drives retain their durable queue. A query retries and surfaces the error.
       try {
-        this.read(id, () => {}, true)
+        if (this.store.one('SELECT 1 FROM kb_libraries WHERE id=? AND deleted=0', id))
+          this.read(id, () => {}, true)
       } catch {}
       const next = this.pending.values().next().value
       if (next) this.schedule(next)
