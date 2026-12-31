@@ -31,7 +31,7 @@ await runSession(
     await page.getByText('New Session', { exact: true }).nth(1).waitFor()
     await page.getByText('Synthetic fixture', { exact: true }).first().waitFor()
     await click(access)
-    const picker = page.getByRole('dialog').last()
+    const picker = page.getByRole('dialog', { name: '会话知识库', exact: true })
     const box = (name) => picker.getByRole('checkbox', { name })
     await picker
       .getByText(/最近使用/)
@@ -54,12 +54,16 @@ await runSession(
     assert.doesNotMatch(JSON.stringify(result), /OTHER493/)
     await click(access)
     await click('查看本轮引用')
-    await page
+    const citations = page.getByRole('dialog', { name: '本轮引用', exact: true })
+    await citations
       .getByText(/回答引用/)
       .first()
       .waitFor()
-    await page.keyboard.press('Escape')
-    await page.keyboard.press('Escape')
+    // Restoring focus to the picker can open a tooltip that consumes Escape.
+    await citations.getByRole('button', { name: '关闭窗口', exact: true }).click()
+    await citations.waitFor({ state: 'hidden' })
+    await picker.getByRole('button', { name: '取消更改', exact: true }).click()
+    await picker.waitFor({ state: 'hidden' })
     await ask('下一节讲了什么？', '已核对后续章节')
     const next = await until(
       () => calls.find((c) => c.prompt.includes('下一节') && c.results.length === 2),
