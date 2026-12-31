@@ -317,6 +317,18 @@ export function removeSource(c: Catalog, l: string, source: string) {
     l,
     source,
   )
+  // Keep the schedules, but require a fresh execution proof and explicit
+  // schedule consent before the runner can see this script again.
+  s.run(
+    "UPDATE sync_sources SET proof='',reconnect=coalesce(reconnect,enabled) WHERE id=? AND kind='wiki'",
+    source,
+  )
+  s.run(
+    `UPDATE kb_media_policy SET config=json_set(config,'$.autoVision',json('false')),version=version+1
+    WHERE l=? AND source=? AND json_extract(config,'$.autoVision')=1`,
+    l,
+    source,
+  )
   for (const p of s.all(
     "SELECT * FROM kb_items WHERE libraryId=? AND sourceId=? AND status NOT IN ('deleted','excluded')",
     l,
@@ -338,7 +350,7 @@ export function undoSource(c: Catalog, i: Row) {
     fail('已有同名知识源，请先改名')
   if (
     !s.run(
-      'UPDATE sync_sources SET deleted=0,enabled=?,revision=revision+1,lease=lease+1 WHERE libraryId=? AND id=? AND deleted=1',
+      "UPDATE sync_sources SET deleted=0,enabled=CASE WHEN kind='wiki' THEN 0 ELSE ? END,revision=revision+1,lease=lease+1 WHERE libraryId=? AND id=? AND deleted=1",
       old.enabled,
       l,
       id,

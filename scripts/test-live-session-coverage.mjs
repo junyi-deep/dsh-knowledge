@@ -75,6 +75,17 @@ await runSession(
     await click('保存选择')
     await click(access)
     await picker.getByText('2 份可用', { exact: true }).waitFor()
+    // Replace the entire library by a single explicit choice in one commit.
+    await click('从会话移除「个人资料」')
+    await box(/手册.md/).check()
+    await click('保存选择')
+    await ask('缩小范围后查 SyntheticOrbit', /来自 手册.md .*〔资料/)
+    const limited = await until(
+      () => calls.find((c) => c.prompt.includes('缩小范围') && c.results.length),
+      '缩小范围后未能读取明确选择的资料',
+    )
+    assert.match(JSON.stringify(limited), /SCOPE410/)
+    assert.doesNotMatch(JSON.stringify(limited), /OTHER493/)
   },
   {
     generator: fileURLToPath(new URL('./fixtures/selected-model.mjs', import.meta.url)),

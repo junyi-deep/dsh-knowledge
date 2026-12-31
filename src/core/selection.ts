@@ -188,15 +188,23 @@ export function recordSelection(
   )
   const before = new Map([...all].map(([l, items]) => [l, JSON.stringify(items)]))
   if (i.reset === true) for (const items of all.values()) for (const p of items) p.focus = false
+  // Explicit additions see surviving grants. Existing focus-only picks
+  // stay focus-only even if their covering grant is gone.
+  for (const { libraryId: l, changes: items } of changes) {
+    const picks = all.get(l)
+    if (!picks) continue
+    for (const { item, add } of items) {
+      if (add) continue
+      const index = picks.findIndex((p) => p.kind === item.kind && p.id === item.id)
+      if (index >= 0) picks.splice(index, 1)
+    }
+  }
   for (const { libraryId: l, changes: items } of changes) {
     s.lib(l)
     const picks = all.get(l) || []
     for (const { item: p, add, focus } of items) {
       const index = picks.findIndex((x) => x.kind === p.kind && x.id === p.id)
-      if (!add) {
-        if (index >= 0) picks.splice(index, 1)
-        continue
-      }
+      if (!add) continue
       if (index >= 0 && picks[index].code === p.code) {
         picks[index].focus = focus
         continue
