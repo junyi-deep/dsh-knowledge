@@ -658,6 +658,7 @@ export class Catalog {
     return {
       ...doc,
       lifecycle: lifecycle(s, l, id),
+      rollback: !!s.one('SELECT 1 FROM kb_rollback WHERE libraryId=? AND id=?', l, id),
       ...this.mediaInfo(l, p),
       code: codeMeta(s, l, id, v.revision),
       error: explainOldWordError(p.error),

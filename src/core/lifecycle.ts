@@ -5,6 +5,7 @@ import { type Store, type Row, guard, fail } from './store.ts'
 // paths already require kb_items.status='available', including stale indexes.
 export function initLifecycle(s: Store) {
   s.db.exec(`
+    CREATE TABLE IF NOT EXISTS kb_rollback(libraryId TEXT,id TEXT,revision TEXT,hash TEXT,format TEXT,size INTEGER,PRIMARY KEY(libraryId,id));
     CREATE TABLE IF NOT EXISTS kb_removed_sources(id TEXT PRIMARY KEY, libraryId TEXT, name TEXT, enabled INTEGER, removed INTEGER);
     CREATE TABLE IF NOT EXISTS kb_removed_libraries(libraryId TEXT PRIMARY KEY,name TEXT);
     CREATE TABLE IF NOT EXISTS kb_lifecycle(

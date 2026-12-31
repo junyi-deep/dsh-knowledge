@@ -1,3 +1,4 @@
+import type { Item } from '../sync/types.ts'
 import {
   exclusions,
   reinclude,
@@ -14,7 +15,14 @@ import { CodeGraphTool } from '../search/codegraph-tool.ts'
 import { Processing } from './processing.ts'
 import { KnowledgeMap } from './knowledge-map.ts'
 import { actorGrants, eligible, grantCall, initGrants, sessionPreflight } from './grants.ts'
-import { importCall, closeUploads, sweepUploads } from './imports.ts'
+import {
+  restorePrevious,
+  editable,
+  rememberPrevious,
+  importCall,
+  closeUploads,
+  sweepUploads,
+} from './imports.ts'
 import { unsupported } from './passages.ts'
 import { Storage } from './storage.ts'
 import { loadPaths, check } from './paths.ts'
@@ -392,9 +400,47 @@ function change(op: string, i: Row) {
       }),
     )
   }
-  if (op === 'doc.add') {
-    const text = required(i.text, 2000000)
+  if (op === 'doc.rollback') return restorePrevious(catalog, i)
+  if (op === 'doc.copy') {
+    const p = s.row(l, i.id)
+    if (
+      p.version !== i.expectedRevision ||
+      s.one('SELECT 1 FROM kb_code_files WHERE libraryId=? AND id=?', l, p.id) ||
+      !['available', 'archived', 'expired', 'replaced'].includes(p.status) ||
+      p.review
+    )
+      fail('不能独立保存，请核对原文')
+    const v = s.version(l, p.id, p.revision)
+    if (!v.text) fail('没有可保留的正文')
     const id = uid()
+    catalog.ingest({
+      libraryId: l,
+      id,
+      sourceId: 'manual',
+      title: p.title + ' · 独立副本',
+      text: v.text,
+      revision: uid(),
+      segments: v.segments as Item['segments'],
+      location: '独立保存正文 · ' + p.title,
+    })
+    s.run(
+      `UPDATE kb_lifecycle SET (archived,expires)=(SELECT archived,expires FROM kb_lifecycle WHERE libraryId=? AND id=?) WHERE libraryId=? AND id=?`,
+      l,
+      p.id,
+      l,
+      id,
+    )
+    if (p.status !== 'available') manage(catalog, { libraryId: l, id, expectedRevision: 1, archived: true })
+    return { id }
+  }
+  if (op === 'doc.add' || op === 'doc.update') {
+    const text = required(i.text, 2000000)
+    const previous = op === 'doc.update' ? editable(s, l, i) : undefined
+    if (previous) {
+      if (previous.path) fail('请更新托管原件')
+      rememberPrevious(s, previous)
+    }
+    const id = previous?.id || uid()
     catalog.ingest({
       libraryId: l,
       id,

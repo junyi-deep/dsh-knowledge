@@ -41,6 +41,7 @@ export async function importFile(
   file: File,
   options?: {
     ocr?: boolean
+    update?: { id: string; expectedRevision: number }
     signal?: AbortSignal
     onProgress?: (percent: number) => void
   },
@@ -60,7 +61,7 @@ export async function importFile(
     }
     const result = await call(
       'import.finish',
-      { libraryId, token, ...(options?.ocr ? { ocr: true, confirmed: true } : {}) },
+      { libraryId, token, update: options?.update, ...(options?.ocr ? { ocr: true, confirmed: true } : {}) },
       signal,
     )
     onProgress?.(100)

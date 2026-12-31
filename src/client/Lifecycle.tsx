@@ -1,6 +1,7 @@
+import { fileTypes, importFile, autoImageNotice, checkImagePolicy, hasMedia } from './upload'
 import { useState } from 'react'
 import { Ellipsis } from 'lucide-react'
-import { Btn, Input, Menu, Modal } from '../ui'
+import { Btn, Input, Menu, Modal, Textarea } from '../ui'
 import { useData, Choose, Filter, Save, usePages, type Row, type Shared } from './common'
 
 export const lifecycleLabels: Row = {
@@ -21,8 +22,25 @@ function endDate(value: string) {
 }
 type Actions = Pick<Shared, 'call' | 'refresh' | 'notify'> & { data: Row; close: () => void }
 export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
-  const a = d.lifecycle
   const [modal, show] = useState('')
+  const a = d.lifecycle
+  const update = { id: d.id, expectedRevision: d.version }
+  const [file, pick] = useState<File>(),
+    [body, type] = useState(d.text || '')
+  const policy = useData(call, modal === 'file' && file && hasMedia(file) ? 'media.policy' : '', {
+    sourceId: 'manual',
+  })
+  const documentAction = (label: string, op: string, message: string) => ({
+    label,
+    action: () =>
+      void call(op, update).then(
+        () => {
+          refresh()
+          notify(message)
+        },
+        (e) => notify(e.message),
+      ),
+  })
   const [date, set] = useState(a.expires ? localDate(a.expires - 1) : '')
   const [query, search] = useState('')
   const { items, pager } = usePages(call, modal === 'replacement' ? 'browse.list' : '', {
@@ -52,6 +70,18 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
       <Menu
         tip="管理资料有效性与收录"
         items={[
+          ...(d.selectedRevision && d.sourceId === 'manual'
+            ? [
+                {
+                  label: d.managed ? '更新托管原件' : '更新正文',
+                  action: () => show(d.managed ? 'file' : 'text'),
+                },
+                ...(d.rollback ? [documentAction('恢复上一版', 'doc.rollback', '已恢复上一版')] : []),
+              ]
+            : []),
+          ...(d.selectedRevision && a.ownership === 'synced' && !d.code && d.text
+            ? [documentAction('独立保存正文', 'doc.copy', '已独立保存，原资料仍跟随知识源')]
+            : []),
           action(a.archived ? '取消归档' : '归档', { archived: !a.archived }),
           ...(a.expires ? [action('清除有效期', { expires: 0 })] : []),
           ...(!a.expires || a.expires > Date.now() ? [action('标记过期', { expires: Date.now() })] : []),
@@ -67,6 +97,57 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
       <span className="k-hint">{a.ownership === 'managed' ? '托管资料' : '同步资料'}</span>
       {!!lifecycleLabels[d.status] && <span className="k-hint">{lifecycleLabels[d.status]}</span>}
       {a.expires > Date.now() && <span className="k-hint">有效至 {localDate(a.expires - 1)}</span>}
+      {modal === 'file' && (
+        <Modal
+          title="更新托管原件"
+          close={cancel}
+          description="验证后替换当前版本，沿用已有标签和访问范围，可回退一次。"
+        >
+          <input
+            type="file"
+            accept={fileTypes}
+            aria-label="选择新版原件"
+            onChange={(e) => pick(e.target.files?.[0])}
+          />
+          {policy.value && <p className="k-hint">{autoImageNotice(policy.value)}</p>}
+          <Save
+            tip="验证并更新原件"
+            disabled={!file}
+            run={async () => {
+              if (!file) return
+              if (hasMedia(file))
+                await checkImagePolicy(call, d.libraryId, policy.value, new AbortController().signal)
+              const result = await importFile(call, d.libraryId, file, { update })
+              if (result.duplicate) notify('原件未变化')
+              cancel()
+              refresh()
+            }}
+          >
+            更新
+          </Save>
+        </Modal>
+      )}
+      {modal === 'text' && (
+        <Modal title="更新正文" close={cancel} description="沿用已有标签和访问范围，可回退一次。">
+          <Textarea aria-label="新版正文" value={body} onChange={(e) => type(e.target.value)} />
+          <Save
+            tip="保存新版正文"
+            disabled={!body.trim() || body === d.text}
+            run={async () => {
+              await call('doc.update', {
+                ...update,
+                title: d.title,
+                text: body,
+                requestId: crypto.randomUUID(),
+              })
+              cancel()
+              refresh()
+            }}
+          >
+            保存
+          </Save>
+        </Modal>
+      )}
       {modal === 'date' && (
         <Modal
           title="设置有效期"
