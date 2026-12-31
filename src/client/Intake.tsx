@@ -33,6 +33,7 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
     { sourceId: 'manual' },
     epoch,
   )
+  const pending = useData(call, lib ? 'import.pending' : '', {}, epoch)
   const [state, set] = useState<Row>({})
   const [busy, wait] = useState(false)
   const [failed, errors] = useState<string[]>([])
@@ -71,9 +72,16 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
           throw e
         }
       }
+      for (let start = 0; start < batch.length; start += 500)
+        await call(
+          'import.batch',
+          { libraryId: l, files: batch.slice(start, start + 500).map(({ name, size }) => ({ name, size })) },
+          c.signal,
+        )
+      let received = 0
       for (const [i, file] of batch.entries()) {
         if (c.signal.aborted) break
-        const progress = (value: number) => set({ file: file.name, index: i + 1, value })
+        const progress = (value: number) => set({ file: file.name, index: i + 1, value, received })
         progress(0)
         try {
           const r = await importFile(call, l, file, {
@@ -81,6 +89,7 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
             signal: c.signal,
             onProgress: progress,
           })
+          received++
           if (!added.some((entry) => entry.id === r.id)) added.push(r)
           if (r.status !== 'available' && !waitingForImage(r))
             issues.push(file.name + ' · ' + (r.error || '提取失败'))
@@ -96,6 +105,7 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
         pick([])
       }
     } finally {
+      reload((n) => n + 1)
       wait(false)
     }
   }
@@ -114,6 +124,32 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
         <p className="k-scope-alert" role="status">
           {autoImageNotice(media.value)}
         </p>
+      )}
+      {!busy && !!pending.value?.items?.length && (
+        <section aria-label="尚未接收的文件" className="scroll k-filequeue">
+          <b>只需重新选择未接收的文件</b>
+          {pending.value.items.map((file: Row) => (
+            <div className="k-inline" key={JSON.stringify(file)}>
+              <span className="k-truncate">{file.name}</span>
+              <small>{Math.ceil(file.size / 1024)} KB</small>
+              <Save
+                className="icon ml-auto"
+                tip={'忽略未接收的「' + file.name + '」'}
+                run={async () => {
+                  await call('import.dismiss', file)
+                  reload((n) => n + 1)
+                }}
+              >
+                <X />
+              </Save>
+            </div>
+          ))}
+          {!!rows.length && (
+            <Btn tip="重新选择未接收的文件" onClick={() => results([])}>
+              重新选择
+            </Btn>
+          )}
+        </section>
       )}
       {rows.length ? (
         <>
@@ -176,7 +212,7 @@ export function Intake({ call, lib, files = [], close, done, paste, source }: Up
           {busy ? (
             <div role="status" className="k-upload">
               <span>
-                已接收 {state.index - 1} 份 · {state.index} / {batch.length}　{state.file} ·{' '}
+                已接收 {state.received || 0} 份 · {state.index} / {batch.length}　{state.file} ·{' '}
                 {state.value >= 95 ? '正在提取正文' : (state.value || 0) + '%'}
               </span>
               <progress value={state.value || 0} max={100} />

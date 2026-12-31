@@ -150,7 +150,7 @@ export class Processing {
       JOIN kb_libraries l ON l.id=p.libraryId AND l.deleted=0
       LEFT JOIN kb_extract e ON e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision
       LEFT JOIN kb_media_jobs j ON j.l=p.libraryId AND j.doc=p.id
-      WHERE ${currentSQL} AND lower(p.path) LIKE '%.pdf' AND j.doc IS NULL AND json_extract(e.meta,'$.pageCount') IS NULL
+      WHERE ${currentSQL} AND lower(p.path) LIKE '%.pdf' AND j.doc IS NULL AND coalesce(json_extract(e.meta,'$.parserVersion'),'')='' AND json_extract(e.meta,'$.pageCount') IS NULL
       AND (p.sourceId='manual' OR EXISTS (SELECT 1 FROM sync_sources a WHERE a.id=p.sourceId AND a.deleted=0 AND a.enabled=1))`)
     this.s.tx(() => {
       for (const row of rows) this.queue(row, 'audit')

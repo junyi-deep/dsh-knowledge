@@ -634,7 +634,7 @@ export class Catalog {
     if (!this.media || !issues) return { issues }
     const counts = this.s.one(
       `SELECT
-      count(*) FILTER(WHERE j.state='waiting' OR (j.state IS NULL AND p.error LIKE '图片已保存%')) waiting,
+      count(*) FILTER(WHERE p.error='原件已接收，正在提取正文' OR j.state='waiting' OR (j.state IS NULL AND p.error LIKE '图片已保存%')) waiting,
       count(*) FILTER(WHERE j.state IS NULL AND p.error LIKE '图片已识别%') blank,
       count(*) FILTER(WHERE j.state='queued') queued,
       count(*) FILTER(WHERE j.state='running') running,
@@ -659,6 +659,9 @@ export class Catalog {
     )
     return (
       job ||
+      (p.error === '原件已接收，正在提取正文'
+        ? { mediaState: 'queued', mediaMessage: p.error }
+        : undefined) ||
       (p.error?.startsWith('图片已保存')
         ? { mediaState: 'waiting' }
         : p.error?.startsWith('图片已识别')

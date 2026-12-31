@@ -22,7 +22,7 @@ await runSession([
       })),
     )
     await click('确认加入本库')
-    await page.getByText('已收录 3 份 · 可提问 2 份').waitFor()
+    await page.getByText('已添加 3 份 · 可提问 2 份').waitFor()
     await page.getByText(/broken.chm.*CHM 文件头/).waitFor()
     await click('查看已添加的资料')
     await button(filename('web.html')).waitFor()
