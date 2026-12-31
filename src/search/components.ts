@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, realpathSync, renameSync, rmSync, mkdtempSync, chmodSync } from 'node:fs'
+import { existsSync, lstatSync, watch, type FSWatcher, renameSync, rmSync, mkdtempSync, chmodSync } from 'node:fs'
 import { copyFile, cp } from 'node:fs/promises'
 import { dirname, join, isAbsolute } from 'node:path'
 import { assets, platform, type Asset } from './manifest.ts'
@@ -53,6 +53,41 @@ export class Components {
     this.managed = new ManagedXerj(home)
     this.tool = new CodeGraphTool(home, this.managed.network)
     this.root = join(home, 'components')
+  }
+  private watchers:FSWatcher[]=[]
+  private stamp=''
+  private fingerprint(){
+    const engine=this.managed.assets
+    const graph=this.tool.assets
+    const files=[join(engine,executable),...(assets?.model||[]).map(m=>join(engine,'model',m.name)),
+      ...[process.platform==='win32'?'node.exe':'node','lib/package.json','lib/dist/bin/codegraph.js','lib/kernel/codegraph-kernel.node'].map(p=>join(graph,p))]
+    try{
+      return files.map(file=>{
+        const st=lstatSync(file,{bigint:true})
+        if(!st.isFile())throw Error()
+        return st.ino+'/'+st.ctimeNs
+      }).join(',')
+    }catch{return ''}
+  }
+  valid(){
+    return !!this.stamp&&this.stamp===this.fingerprint()
+  }
+  unwatch(){
+    this.stamp=''
+    for(const watcher of this.watchers)watcher.close()
+    this.watchers=[]
+  }
+  observe(changed:()=>void){
+    this.unwatch()
+    this.stamp=this.fingerprint()
+    if(!this.stamp)throw new IndexError('本机组件已变化，请重新检测。')
+    for(const dir of [this.managed.assets,this.tool.assets]){
+      try{
+        const watcher=watch(dir,{persistent:false,recursive:true},changed)
+        watcher.on('error',changed)
+        this.watchers.push(watcher)
+      }catch{ /* Keep checking file stamps on requests and the timer. */ }
+    }
   }
   async prepare(signal: AbortSignal) {
     if (!assets || !existsSync(tar)) throw new IndexError('当前平台缺少组件包或系统 tar 工具 · ' + platform)
@@ -141,6 +176,7 @@ export class Components {
     }
   }
   async close() {
+    this.unwatch()
     await Promise.allSettled([this.managed.close(), this.tool.close()])
   }
 }

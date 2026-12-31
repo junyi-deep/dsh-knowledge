@@ -25,13 +25,30 @@ export async function createKnowledge(env: Environment) {
   const begin = async () => {
     if (!(await components.prepare(control.signal))) return
     if (!closed) {
-      service = await openKnowledge(env)
+      components.observe(invalidate)
+      const next=await openKnowledge(env)
+      if(closed||!components.valid()){
+        await next.close()
+        return
+      }
+      service=next
+      error=''
       onChange?.()
     }
   }
+  let stopping:Promise<void>|undefined
+  function invalidate(){
+    components.unwatch()
+    const previous=service
+    if(!previous)return
+    service=undefined
+    onChange?.()
+    stopping=previous.close().catch(()=>{}).finally(()=>{stopping=undefined;check()})
+  }
   let job: Promise<void> | undefined
   function check() {
-    if (closed || service || job) return
+    if(service&&!components.valid())invalidate()
+    if (closed || service || job || stopping) return
     job = begin()
       .catch((e) => {
         error = e.message
@@ -45,6 +62,7 @@ export async function createKnowledge(env: Environment) {
   const timer = setInterval(check, 12000)
   timer.unref()
   function requireReady() {
+    if(service&&!components.valid())invalidate()
     if (!service || closed)
       throw Object.assign(new Error('知识库组件尚未就绪，请打开 DSH「知识库」查看组件准备进度。'), {
         code: 'COMPONENTS',
@@ -58,19 +76,24 @@ export async function createKnowledge(env: Environment) {
     },
     async call(op: string, input: Row = {}, actor?: Actor, signal?: AbortSignal): Promise<any> {
       signal?.throwIfAborted()
+      if(service&&!components.valid())invalidate()
       if (!actor && op === 'components.status')
         return {
           ready: !!service,
           error,
           phase: components.phase || '需要安装本机 XERJ、语义模型和 CodeGraph。',
         }
-      return requireReady().call(op, input, actor, signal)
+      const current=requireReady()
+      const result=await current.call(op,input,actor,signal)
+      if(current!==requireReady())throw new Error('知识库组件已变化，请重试')
+      return result
     },
     async close() {
       closed = true
       clearInterval(timer)
       control.abort()
       await job
+      await stopping
       await Promise.allSettled([components.close(), service?.close()])
     },
   }

@@ -1,7 +1,7 @@
 // Public seam: isolated DSH main composer and the library panel reached from it.
 // No probe calls, direct knowledge operations or private database inspection.
 import { join } from 'node:path'
-import { symlinkSync, realpathSync } from 'node:fs'
+import { symlinkSync, realpathSync, renameSync, readdirSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { runSession } from './dsh-ui-test.mjs'
 
@@ -31,8 +31,17 @@ await runSession(
       assert(await opened.isVisible(), await page.locator('.dsk-root').first().innerText())
       assert.equal(await setup.count(), 0)
     },
-    async function restart({ click, button }) {
+    async function restart({ fixture,page,click, button }) {
       await click('配置当前会话的知识库')
+      await button('保存选择').waitFor({ timeout: 30000 })
+      const home=join(fixture.state,'knowledge','web')
+      const model=readdirSync(home,{recursive:true}).find(path=>path.endsWith('model.safetensors'))
+      assert(model)
+      const file=join(home,model)
+      renameSync(file,file+'.off')
+      await page.getByRole('heading',{name:'准备知识库组件',exact:true}).waitFor({timeout:6000})
+      assert.equal(await button('保存选择').count(),0)
+      renameSync(file+'.off',file)
       await button('保存选择').waitFor({ timeout: 30000 })
     },
   ],
