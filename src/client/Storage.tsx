@@ -560,9 +560,14 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
   const [imported, showLibraries] = useState<{ id: string; name: string }[]>([])
   const [checked, inspect] = useState<{
     stamp: string
-    libraries: { id: string; name: string; documents: number; sources: string[] }[]
+    available: number
+    reserve: number
+    libraries: { id: string; name: string; bytes: number; documents: number; sources: string[] }[]
   }>()
   const [selected, choose] = useState('')
+  const included = checked?.libraries.filter((l) => !selected || selected === l.id) || []
+  const requested = included.reduce((n, l) => n + l.bytes, checked?.reserve || 0)
+  const insufficient = !!checked && requested >= checked.available
   const [files, offer] = useState<string[]>([])
   const [mode, setMode] = useState('')
   const [path, setPath] = useState('')
@@ -681,7 +686,17 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
         >
           {checked ? (
             <>
-              <p>文件校验通过</p>
+              <p>
+                文件校验通过 · 导入预计需 {size(requested)} · 可用 {size(checked.available)}
+              </p>
+              {insufficient && (
+                <p className="k-danger" role="alert">
+                  可用空间不足。
+                  {checked.libraries.length > 1
+                    ? '请选择较小的库，或释放空间后重新检查。'
+                    : '请释放空间后重新检查。'}
+                </p>
+              )}
               {checked.libraries.length > 1 && (
                 <label>
                   选择导入范围
@@ -701,13 +716,11 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
                 </label>
               )}
               <div className="k-settings-list scroll">
-                {checked.libraries
-                  .filter((l) => !selected || selected === l.id)
-                  .map((l) => (
-                    <p key={l.id}>
-                      {l.name} · {l.documents} 份资料 · {l.sources.length} 个来源待连接
-                    </p>
-                  ))}
+                {included.map((l) => (
+                  <p key={l.id}>
+                    {l.name} · {l.documents} 份资料 · {l.sources.length} 个来源待连接
+                  </p>
+                ))}
               </div>
             </>
           ) : (
@@ -753,7 +766,7 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
             <Btn
               tip={checked ? '确认导入' : '检查迁移文件'}
               className="primary"
-              disabled={busy || !path}
+              disabled={busy || !path || insufficient}
               onClick={() => run(checked ? 'import' : 'check')}
             >
               {busy ? '正在处理…' : checked ? '确认导入' : '检查迁移文件'}

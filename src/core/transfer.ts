@@ -38,9 +38,13 @@ function encode(data: Manifest) {
   bytes.write(json, prefix)
   return bytes
 }
-function room(dir: string, bytes: number) {
+function available(dir: string) {
   const stats = statfsSync(dir)
-  check(stats.bavail * stats.bsize > bytes + 1048576, '可用空间不足，请释放空间或更换目录')
+  return stats.bavail * stats.bsize
+}
+const reserve = 1048576
+function room(dir: string, bytes: number) {
+  check(available(dir) > bytes + reserve, '可用空间不足，请释放空间或更换目录')
 }
 function copy(fd: number, offset: number, size: number, digest: string, dest?: number) {
   const hash = createHash('sha256')
@@ -155,6 +159,16 @@ function decode(fd: number) {
   return { data, offsets, stamp }
 }
 
+// Each destination library owns its own tree. An identical payload can
+// occur only once in the package but consume space on every selected tree.
+function estimate(lib: Manifest['libraries'][number]) {
+  const files = new Map<string, number>()
+  for (const { content } of lib.documents) {
+    if (content.kind !== 'external')
+      files.set(content.hash + (content.kind === 'original' ? '.' + content.format : ''), content.size)
+  }
+  return [...files.values()].reduce((n, size) => n + size, 4096 * lib.documents.length)
+}
 export function importLibrary(c: Catalog, op: string, i: Row) {
   const path = required(i.path, 4096)
   check(isAbsolute(path), '请填写完整路径')
@@ -169,22 +183,20 @@ export function importLibrary(c: Catalog, op: string, i: Row) {
     if (op === 'transfer.check')
       return {
         stamp,
+        available: available(c.s.paths.root),
+        reserve,
         libraries: data.libraries.map((l) => ({
           id: l.id,
           name: l.name,
           documents: l.documents.length,
+          bytes: estimate(l),
           sources: l.sources.map((r) => r.config.name),
         })),
       }
     check(i.stamp === stamp && i.confirmed === true, '文件已更改，请重新检查')
     const libraries = data.libraries.filter((l) => !i.selected || i.selected === l.id)
     check(libraries.length, '请选择要导入的知识库')
-    const bytes = libraries.reduce(
-      (n, l) =>
-        n +
-        l.documents.reduce((sum, d) => sum + 4096 + (d.content.kind === 'external' ? 0 : d.content.size), 0),
-      0,
-    )
+    const bytes = libraries.reduce((n, l) => n + estimate(l), 0)
     room(c.s.paths.root, bytes)
     return installLibraries(c, libraries, (file) => {
       const value = readBytes(fd, offsets.get(file.hash)!, file.size)
