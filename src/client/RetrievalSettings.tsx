@@ -56,7 +56,7 @@ const retrieval: Form = {
     rerankMinimum: '重排最低分',
   },
 }
-export function RetrievalSettings(props: Shared) {
+export function RetrievalSettings(props: Shared & { advanced?: boolean }) {
   const [retry, reload] = useState(0)
   const { value, error } = useData(props.call, 'retrieval.get', {}, retry)
   if (error)
@@ -71,10 +71,11 @@ export function RetrievalSettings(props: Shared) {
   if (!value) return <span role="status">正在读取检索设置…</span>
   return <RetrievalEditor {...props} initial={snapshot(value)} />
 }
-function RetrievalEditor(props: Shared & { initial: ReturnType<typeof snapshot> }) {
+function RetrievalEditor(props: Shared & { advanced?: boolean; initial: ReturnType<typeof snapshot> }) {
   const { lib } = props
   const form = useAutosave(props, retrieval, props.initial)
-  const [advanced, toggle] = useState(false)
+  const [advanced, toggle] = useState(!!props.advanced)
+  const [review, ask] = useState(false)
   const p = form.value as Retrieval
   const change = (patch: Partial<Retrieval>) => form.edit(patch, true)
   const level = (key: Level) => {
@@ -129,7 +130,7 @@ function RetrievalEditor(props: Shared & { initial: ReturnType<typeof snapshot> 
           className="k-ret-switch"
           aria-label={name}
           tip={(p[key] ? '关闭' : '开启') + name}
-          onClick={() => change({ [key]: !p[key] })}
+          onClick={() => (key === 'rerank' && !p.rerank ? ask(!review) : change({ [key]: !p[key] }))}
         >
           <span />
         </Btn>
@@ -289,6 +290,17 @@ function RetrievalEditor(props: Shared & { initial: ReturnType<typeof snapshot> 
             'AI 重排',
             '将问题与已授权的候选标题、每段最多 480 个字符交给 DSH 默认模型打分排序。最多等待 10 秒，失败时沿用检索排序。仅本地检索和会话预检查不会调用模型。',
           )}
+          {review && !p.rerank && (
+            <Btn
+              tip="确认启用模型重排"
+              onClick={() => {
+                ask(false)
+                change({ rerank: true })
+              }}
+            >
+              确认启用模型重排
+            </Btn>
+          )}
           {p.rerank && (
             <>
               {number(
@@ -312,7 +324,13 @@ function RetrievalEditor(props: Shared & { initial: ReturnType<typeof snapshot> 
         </>
       )}
       <div className="k-inline k-ret-actions">
-        <Btn tip="恢复自动检索和全部默认参数" onClick={() => change(preset())}>
+        <Btn
+          tip="恢复自动检索和全部默认参数"
+          onClick={() => {
+            ask(false)
+            change(preset())
+          }}
+        >
           <RotateCcw />
           恢复默认
         </Btn>

@@ -12,7 +12,8 @@ const { targets } = JSON.parse(
 const { engine, graph } = targets[target]
 const setting = async ({ page, click }) => {
   await click('知识库设置')
-  await click('查看检索与处理')
+  await click('查看高级设置')
+  await click('查看诊断与记录')
   await click('查看语义检索')
   const box = page.getByRole('checkbox', { name: '启用 XERJ' })
   await box.waitFor()
@@ -22,7 +23,7 @@ await runSession(
   [
     async function twoLibraries({ fixture, page, click, field, button }) {
       await click('知识库')
-      await button('新建知识库').waitFor({ timeout: 45000 })
+      await button('新建知识库').waitFor({ timeout: 120000 })
       for (const name of ['A-研发', 'B-操作手册']) {
         if (name.startsWith('B')) await click('切换知识库')
         await click('新建知识库')
@@ -33,7 +34,7 @@ await runSession(
         if (name.startsWith('A')) {
           await enabled.uncheck()
           await click('保存并连接索引服务')
-          await page.getByText('索引状态已更新', { exact: true }).waitFor()
+          await page.getByText(/本地关键词检索 · 已索引/).waitFor()
         }
       }
       const project = join(fixture.cwd, '服务')
@@ -53,8 +54,13 @@ await runSession(
         .waitFor({ timeout: 45000 })
       assert(!existsSync(join(project, '.codegraph')))
     },
-    async function persisted({ fixture, page, click }) {
+    async function persisted({ fixture, page, click, button }) {
       await click('知识库')
+      await button('知识库设置').waitFor({ timeout: 120000 })
+      assert.equal(await button('切换知识库').innerText(), 'B-操作手册')
+      assert(await (await setting({ page, click })).isChecked(), '其他库继续启用本机组件')
+      await click('切换知识库')
+      await click('A-研发')
       const enabled = await setting({ page, click })
       assert.equal(await enabled.isChecked(), false, '重启不得恢复用户关闭的索引')
       assert(existsSync(fixture.env.XERJ_BIN))

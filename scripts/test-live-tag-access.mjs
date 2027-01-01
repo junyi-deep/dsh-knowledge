@@ -26,7 +26,7 @@ await runSession(async function tagAccess({ click, button, field, page }) {
   await click('关闭详情')
   await click('知识库设置')
   await click('查看使用权限')
-  await click('查看CLI 与 MCP')
+  await click('查看高级设置')
   await click('新建连接，默认只读，可选管理知识')
   await field('连接名称').fill('研发助手')
   await click('选标签')

@@ -745,8 +745,13 @@ export function createSync(env: Environment) {
     try {
       abort.throwIfAborted()
       ensure(!closed, '同步服务已退出')
-      const l = idField.parse(x.libraryId)
-      ensure(env.hasLibrary(l), '知识库不可用')
+      const global =
+        !x.libraryId &&
+        !x.id &&
+        x.scope === 'type' &&
+        (op === 'source.preferences' || op === 'source.preference')
+      const l = global ? '' : idField.parse(x.libraryId)
+      ensure(global || env.hasLibrary(l), '知识库不可用')
       const view = op.split('.')[0] as View
       checkView(view)
       if (writes.has(op)) {

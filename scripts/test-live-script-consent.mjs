@@ -34,7 +34,7 @@ await runSession(async function scriptConsent({ click, field, button, page, fixt
   const title = field('修改来源名称')
   await title.fill('修订进展')
   await title.blur()
-  await page.getByText('名称已保存', { exact: true }).waitFor()
+  await page.getByText('正在保存…', { exact: true }).waitFor({ state: 'hidden' })
   writeFileSync(join(fixture.cwd, 'continue'), 'yes')
   await page
     .locator('.sync-recent')

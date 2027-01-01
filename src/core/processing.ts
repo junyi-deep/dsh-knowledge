@@ -929,6 +929,12 @@ export class Processing {
       })
   }
   async call(op: string, i: Row, signal: AbortSignal) {
+    if (op === 'media.total') return { limits: limits(this.s, '') }
+    if (op === 'media.setTotal') {
+      setLimits(this.s, '', { version: i.version, total: i.total, library: null })
+      this.wake()
+      return { limits: limits(this.s, '') }
+    }
     const s = this.s,
       l = required(i.libraryId)
     s.lib(l)

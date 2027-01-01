@@ -45,15 +45,16 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
   await until(async () => /2 份变更/.test(await result.innerText()), 'Git 文档和源码未就绪')
   await click('知识库设置')
   if (process.env.DSH_TEST_ENGINE === '1') {
-    await click('查看检索与处理')
+    await click('查看高级设置')
+    await click('查看诊断与记录')
     await click('查看语义检索')
     await page
       .getByText(/XERJ · neural · 已索引 2 · 排队 0/)
       .first()
       .waitFor({ timeout: 45000 })
   }
-  await click('查看插件设置')
-  await click('查看存储与迁移')
+  await click('查看全部知识库设置')
+  await click('查看存储空间')
   await click('查看存储位置与移动目录')
   const library = await page.locator('[data-storage-scope="library"] code').innerText()
   const cache = await page.locator('[data-storage-scope="cache"] code').innerText()
@@ -90,7 +91,8 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
     assert.equal(configs().length, 1)
     const previous = generations()
     assert.equal(previous.length, 1)
-    await click('查看检索与处理')
+    await click('查看高级设置')
+    await click('查看诊断与记录')
     await click('查看语义检索')
     await click('新建索引，成功后切换')
     await until(
@@ -98,7 +100,7 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
       '本机语义索引换版后旧代未退役',
     )
   }
-  await click('查看基本信息')
+  await click('查看本库设置')
   await click('移除知识库并撤销授权')
   await field('输入库名以确认移除').fill('代码项目库')
   await click('移除')
@@ -124,7 +126,8 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
     await click('保存到原始资料')
     await click('关闭详情')
     await click('知识库设置')
-    await click('查看检索与处理')
+    await click('查看高级设置')
+    await click('查看诊断与记录')
     await click('查看语义检索')
     await page
       .getByText(/XERJ · neural · 已索引 1 · 排队 0/)
@@ -134,7 +137,7 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
   const disable = async () => {
     await page.getByRole('checkbox', { name: '启用 XERJ' }).uncheck()
     await click('保存并连接索引服务')
-    await page.getByText('索引状态已更新', { exact: true }).waitFor()
+    await page.getByText(/本地关键词检索 · 已索引/).waitFor()
   }
   await addLibrary('共享甲')
   const active = generations()
@@ -147,13 +150,14 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
   await until(() => generations().length === 1, '未清理已停用的本机索引')
   assert.deepEqual(generations(), active)
   assert.deepEqual(configs(), processFiles)
-  await click('查看基本信息')
+  await click('查看本库设置')
   await click('移除知识库并撤销授权')
   await field('输入库名以确认移除').fill('共享乙')
   await click('移除')
   await button('切换知识库').filter({ hasText: '共享甲' }).waitFor()
   await click('知识库设置')
-  await click('查看检索与处理')
+  await click('查看高级设置')
+  await click('查看诊断与记录')
   await click('查看语义检索')
   await disable()
   await click('切换知识库')

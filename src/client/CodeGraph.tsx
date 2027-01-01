@@ -9,7 +9,13 @@ export function CodeProgress({
   sourceId,
   enabled = true,
   settings,
-}: Pick<Shared, 'call' | 'epoch'> & { sourceId?: string; enabled?: boolean; settings?: () => void }) {
+  diagnostics,
+}: Pick<Shared, 'call' | 'epoch'> & {
+  sourceId?: string
+  enabled?: boolean
+  diagnostics?: boolean
+  settings?: () => void
+}) {
   const [cycle, tick] = useState(0)
   const { value, error } = useData(call, 'code.status', { sourceId }, cycle + epoch)
   const [previous, remember] = useState<Row>()
@@ -31,11 +37,8 @@ export function CodeProgress({
               status.indexed +
               ' / ' +
               status.total +
-              ' 份源码 · ' +
-              status.symbols +
-              ' 个符号 · ' +
-              status.edges +
-              ' 条关系'
+              ' 份源码' +
+              (diagnostics ? ' · ' + status.symbols + ' 个符号 · ' + status.edges + ' 条关系' : '')
             : '源码 ' + (status.files ?? status.total) + ' 份 · 未启用代码关系'}
           {enabled && status.files > status.total && ' · ' + (status.files - status.total) + ' 份未启用建图'}
         </span>
@@ -78,7 +81,7 @@ export function CodeGraphSettings({ call, epoch }: Pick<Shared, 'call' | 'epoch'
       </div>
       <div>
         <h3>当前知识库</h3>
-        <CodeProgress call={call} epoch={epoch} key={String(local?.available)} />
+        <CodeProgress diagnostics call={call} epoch={epoch} key={String(local?.available)} />
         <p className="k-hint">
           在「知识源」添加本地目录或 Git
           仓库。选择「自动识别」或「仅源码」，确认源码范围后同步。已导入的文档来源可在编辑时调整。

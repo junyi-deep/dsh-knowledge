@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
 import { Btn } from '../ui'
 import type { Call, Row, Shared } from './common'
 
@@ -17,9 +17,7 @@ class Editor {
   private subscribers = new Set<() => void>()
   private revision = 0
   private busy = false
-  private queued = false
-  private timer?: ReturnType<typeof setTimeout>
-  private saved = false
+  private queued?: Row
   private error = ''
   private conflicts = new Set<string>()
   private changes: Row = {}
@@ -58,7 +56,6 @@ class Editor {
     this.base = next
   }
   edit = (patch: Row, immediate = false) => {
-    this.saved = false
     this.error = ''
     Object.assign(this.changes, patch)
     for (const key of Object.keys(patch)) {
@@ -68,40 +65,47 @@ class Editor {
       }
     }
     this.update()
-    clearTimeout(this.timer)
     if (immediate) void this.flush()
-    else if (!this.composing) this.timer = setTimeout(this.flush, 850)
   }
-  flush = async () => {
-    clearTimeout(this.timer)
+  flush = () => {
+    if (!this.composing && Object.keys(this.changes).length) return this.commit({ ...this.changes })
+  }
+  // A later keystroke waits for its own blur, even when another save is pending.
+  private async commit(submitted: Row) {
     if (this.busy) {
-      this.queued = true
+      this.queued = submitted
       return
     }
-    if (
-      this.composing ||
-      this.conflicts.size ||
-      !Object.keys(this.changes).length ||
-      this.form.validate(this.value)
-    )
-      return
     this.error = ''
     this.busy = true
     this.update()
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
-        const fields = this.value
+        const patch = Object.fromEntries(
+          Object.entries(submitted).filter(
+            ([key, value]) => !this.conflicts.has(key) && Object.is(value, this.changes[key]),
+          ),
+        )
+        if (!Object.keys(patch).length) return
+        let fields = { ...this.base.fields, ...patch }
+        if (this.form.validate(fields)) {
+          // Keep invalid inputs as drafts. In particular, a bad reference
+          // budget must never block revoking an existing model permission.
+          fields = this.base.fields
+          for (const [key, value] of Object.entries(patch)) {
+            const next = { ...fields, [key]: value }
+            if (!this.form.validate(next)) fields = next
+          }
+          if (fields === this.base.fields) return
+        }
         try {
           const result = await this.form.save(this.shared.call, { version: this.base.version, fields })
           this.merge(result, fields)
-          this.saved = true
           this.shared.refresh()
           return
         } catch (e: any) {
           if (e.code !== 'CONFLICT' || attempt === 2) throw e
           this.merge(await this.form.read(this.shared.call))
-          if (this.conflicts.size || this.form.validate(this.value) || !Object.keys(this.changes).length)
-            return
         }
       }
     } catch (e: any) {
@@ -110,23 +114,21 @@ class Editor {
       this.busy = false
       this.update()
       if (this.queued) {
-        this.queued = false
-        if (!this.error) void this.flush()
+        const next = this.queued
+        this.queued = undefined
+        if (!this.error) void this.commit(next)
       }
     }
   }
   input = {
     onBlur: () => {
-      this.composing = false
-      void this.flush()
+      if (!this.composing) void this.flush()
     },
     onCompositionStart: () => {
       this.composing = true
-      clearTimeout(this.timer)
     },
     onCompositionEnd: () => {
       this.composing = false
-      this.timer = setTimeout(this.flush, 850)
     },
     onKeyDown: (event: React.KeyboardEvent) => {
       if (
@@ -177,11 +179,11 @@ class Editor {
           </Btn>
         </div>
       )
-    return (
+    return this.busy ? (
       <small role="status" className="k-hint">
-        {this.busy ? '正在保存…' : Object.keys(this.changes).length ? '尚未保存' : this.saved ? '已保存' : ''}
+        正在保存…
       </small>
-    )
+    ) : null
   }
 }
 
@@ -191,6 +193,12 @@ export function useAutosave(shared: Shared, form: Form, initial: Snapshot) {
   let editor = editors.get(form)
   if (!editor) editors.set(form, (editor = new Editor(shared, form, initial)))
   useSyncExternalStore(editor.subscribe, editor.snapshot)
+  useLayoutEffect(
+    () => () => {
+      editor.input.onBlur()
+    },
+    [editor],
+  )
   useEffect(() => editor.receive(initial), [editor, initial.version])
   return editor
 }

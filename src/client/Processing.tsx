@@ -118,9 +118,14 @@ const visionScopes: Record<string, string> = {
   figures: '图片、扫描页和 PDF 插图页',
 }
 
-export function ModelCosts({ call, library }: { call: Call; library: string }) {
+export function ModelCosts({ call, library }: { call: Call; library?: string }) {
   const [epoch, reload] = useState(0)
-  const { value, error } = useData(call, 'media.status', { sourceId: 'manual' }, epoch)
+  const { value, error } = useData(
+    call,
+    library ? 'media.status' : 'media.total',
+    { sourceId: 'manual' },
+    epoch,
+  )
   const update = () => reload((n) => n + 1)
   if (error)
     return (
@@ -134,13 +139,14 @@ export function ModelCosts({ call, library }: { call: Call; library: string }) {
   return value ? (
     <>
       <p className="k-hint">
-        模型由 DSH 管理。所有知识库共享总额度，下方可单独限制「{library}」。设置额度不会授权外发。
+        模型由 DSH 管理。所有知识库共享总额度。{library && <>可单独限制「{library}」。</>}
+        设置额度不会授权外发。
       </p>
       <Limits
         key={value.limits.version}
         data={value.limits}
         call={call}
-        scope={{ sourceId: 'manual' }}
+        scope={library ? { sourceId: 'manual' } : {}}
         update={update}
       />
     </>
@@ -157,8 +163,13 @@ function Limits({ data, call, scope, update }: { data: Row; call: Call; scope: R
     <div className="k-proc-form">
       <strong>每日图片调用额度 · UTC</strong>
       <span>
-        全部知识库 {data.totalUsed}/{data.total} 次 · 本库 {data.libraryUsed}/
-        {Math.min(data.total, data.library ?? data.total)} 次
+        全部知识库 {data.totalUsed}/{data.total} 次
+        {scope.sourceId && (
+          <>
+            {' '}
+            · 本库 {data.libraryUsed}/{Math.min(data.total, data.library ?? data.total)} 次
+          </>
+        )}
       </span>
       <div className="k-proc-row">
         <label>
@@ -172,23 +183,25 @@ function Limits({ data, call, scope, update }: { data: Row; call: Call; scope: R
             onChange={(e) => limit(e.target.value)}
           />
         </label>
-        <label>
-          本库{' '}
-          <Input
-            aria-label="本库每日图片调用上限"
-            type="number"
-            min={1}
-            max={Number(total)}
-            placeholder="沿用总额度"
-            value={library}
-            onChange={(e) => cap(e.target.value)}
-          />
-        </label>
+        {scope.sourceId && (
+          <label>
+            本库{' '}
+            <Input
+              aria-label="本库每日图片调用上限"
+              type="number"
+              min={1}
+              max={Number(total)}
+              placeholder="沿用总额度"
+              value={library}
+              onChange={(e) => cap(e.target.value)}
+            />
+          </label>
+        )}
         {dirty && (
           <Save
             tip="保存每日图片额度"
             run={async () => {
-              await call('media.limits', {
+              await call(scope.sourceId ? 'media.limits' : 'media.setTotal', {
                 ...scope,
                 version: data.version,
                 total: Number(total),

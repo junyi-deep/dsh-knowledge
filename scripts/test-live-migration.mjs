@@ -82,8 +82,8 @@ await runSession(async function migration({ page, click, button, field, fixture 
   const future = extension('dshexample', '无解析器')
   // A single de-duplicated asset would require one independent copy per
   // destination library. Never fill the test disk, even on a failed check.
-  await click('查看插件设置')
-  await click('查看存储与迁移')
+  await click('查看全部知识库设置')
+  await click('查看存储空间')
   await click('查看存储位置与移动目录')
   const storage = await page.locator('[data-storage-scope="root"] code').innerText()
   await click('查看本库设置')
@@ -200,8 +200,8 @@ await runSession(async function migration({ page, click, button, field, fixture 
   assert.equal(await page.getByRole('button', { name: /集合|旧查询/ }).count(), 0)
   assert.deepEqual(readFileSync(future), previous)
   await click('知识库设置')
-  await click('查看插件设置')
-  await click('查看存储与迁移')
+  await click('查看全部知识库设置')
+  await click('查看存储空间')
   await click('查看存储位置与移动目录')
   const dir = await page.locator('[data-storage-scope="library"] code').innerText()
   const kept = readdirSync(dir, { recursive: true }).find((name) => name.endsWith('.dshexample'))

@@ -8,8 +8,8 @@ let volume, source
 const bodies = (dir) => readdirSync(dir, { recursive: true }).filter((n) => n.endsWith('.md'))
 const storage = async (click, button) => {
   await click('知识库设置')
-  await click('查看插件设置')
-  await click('查看存储与迁移')
+  await click('查看全部知识库设置')
+  await click('查看存储空间')
   await click('查看存储位置与移动目录')
 }
 await runSession([

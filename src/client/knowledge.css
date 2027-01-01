@@ -1171,6 +1171,12 @@ blockquote {
   min-height: 28px;
   cursor: pointer;
 }
+.k-answer-options summary {
+  cursor: pointer;
+}
+.k-answer-options[open] > * + * {
+  margin-top: 12px;
+}
 .modal.k-trash .k-inline {
   flex-wrap: wrap;
   gap: 8px;
@@ -1200,5 +1206,10 @@ blockquote {
 .k-storage-summary dd {
   margin: 2px 0;
   font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.k-diagnostic {
+  overflow-wrap: anywhere;
+  line-height: 1.7;
   font-variant-numeric: tabular-nums;
 }

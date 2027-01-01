@@ -5,7 +5,7 @@ export const uncertain = '模型请求结果不明，请先核对账单'
 const today = () => new Date().toISOString().slice(0, 10)
 export function limits(s: Store, l: string) {
   const global = s.one("SELECT * FROM kb_media_limits WHERE l=''")
-  const local = s.one('SELECT * FROM kb_media_limits WHERE l=?', l)
+  const local = l ? s.one('SELECT * FROM kb_media_limits WHERE l=?', l) : undefined
   const usage = s.one(
     'SELECT coalesce(sum(n),0) totalUsed,coalesce(sum(n) FILTER(WHERE l=?),0) libraryUsed FROM kb_media_usage WHERE day=?',
     l,

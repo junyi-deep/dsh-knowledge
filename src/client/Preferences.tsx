@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import { Btn } from '../ui'
-import { useData, type Call, type Row } from './common'
+import { useData, type Call } from './common'
 import type { Choices, NewChoices } from '../sync/preferences'
 export type { NewChoices }
 const kinds = { local: '本地目录和文件', git: 'Git 仓库', wiki: '拉取脚本' }
@@ -118,6 +118,38 @@ export function NewPreferences({
   )
 }
 
+// A failed write belongs to its own library, source kind and field.
+// Switching pages never retries it or transfers it to another scope.
+type Patch = {
+  scope: Scope
+  kind: Kind
+  id?: string
+  key: Key
+  expected: unknown
+  value: unknown
+  requestId: string
+}
+type Pending = { patch: Patch; error?: string }
+const writes = new WeakMap<Call, Map<string, ReturnType<typeof pendingWrites>>>()
+function pendingWrites() {
+  const listeners = new Set<() => void>()
+  let current: Pending[] = []
+  return {
+    subscribe(fn: () => void) {
+      listeners.add(fn)
+      return () => {
+        listeners.delete(fn)
+      }
+    },
+    read: () => current,
+    change(patch: Patch, next?: Pending) {
+      current = current.filter(({ patch: other }) => other.scope !== patch.scope || other.key !== patch.key)
+      if (next) current.push(next)
+      listeners.forEach((fn) => fn())
+    },
+  }
+}
+
 function Editor({
   call,
   kind,
@@ -132,23 +164,32 @@ function Editor({
   version?: number
 }) {
   const [epoch, reload] = useState(0)
-  const load = useData(call, 'source.preferences', { kind, id, showFollowers: !id }, version + epoch)
+  const load = useData(
+    call,
+    'source.preferences',
+    { kind, id, scope: visible[0], showFollowers: !id },
+    version + epoch,
+  )
   const [saved, set] = useState<{ data: Data; key: string }>()
-  const [pending, retain] = useState<Row>()
-  const [saving, wait] = useState(false)
-  const [error, report] = useState('')
+  const scopeKey = JSON.stringify([kind, id, visible])
+  const queue = useMemo(() => {
+    let map = writes.get(call)
+    if (!map) writes.set(call, (map = new Map()))
+    let q = map.get(scopeKey)
+    if (!q) map.set(scopeKey, (q = pendingWrites()))
+    return q
+  }, [call, scopeKey])
+  const pending = useSyncExternalStore(queue.subscribe, queue.read)
+  const saving = pending.some((item) => !item.error)
   const data: Data = (saved?.key === load.key ? saved.data : load.value) || saved?.data
-  async function save(patch: Row) {
-    wait(true)
-    report('')
-    retain(patch)
+  async function save(patch: Patch) {
+    queue.change(patch, { patch })
     try {
       set({ data: await call('source.preference', { ...patch, showFollowers: !id }), key: load.key })
-      retain(undefined)
+      queue.change(patch)
     } catch (e: any) {
-      report(e.message || '保存失败')
-    } finally {
-      wait(false)
+      queue.change(patch, { patch, error: e.message || '保存失败' })
+      reload((n) => n + 1)
     }
   }
   if (!data)
@@ -183,7 +224,14 @@ function Editor({
             scope={scope}
             data={data}
             disabled={saving}
-            value={pending?.scope === scope ? { ...data[scope], [pending.key]: pending.value } : data[scope]}
+            value={{
+              ...data[scope],
+              ...Object.fromEntries(
+                pending
+                  .filter(({ patch }) => patch.scope === scope)
+                  .map(({ patch }) => [patch.key, patch.value]),
+              ),
+            }}
             change={(key, v) =>
               void save({
                 id,
@@ -225,16 +273,36 @@ function Editor({
                 : Math.round((data.nextAt - Date.now()) / 3600000) + ' 小时后')}
         </p>
       )}
-      {error ? (
-        <div role="alert">
-          {error}
-          <Btn tip="重试保存此项偏好" onClick={() => pending && void save(pending)}>
-            重试
-          </Btn>
-        </div>
-      ) : (
-        <small role="status">{saving ? '正在保存…' : saved ? '偏好已保存' : ''}</small>
-      )}
+      {pending.map(({ patch, error }) => {
+        if (!error) return null
+        const latest = data[patch.scope][patch.key] ?? null
+        const changed = latest !== patch.expected
+        return (
+          <div key={patch.scope + patch.key} role="alert" className="k-inline">
+            {labels[patch.key]}未生效。{changed ? '其他窗口已修改此项。' : error}
+            <Btn
+              tip={'重试保存' + labels[patch.key]}
+              disabled={saving}
+              disabledReason="正在保存其他偏好"
+              onClick={() =>
+                void save(changed ? { ...patch, expected: latest, requestId: crypto.randomUUID() } : patch)
+              }
+            >
+              {changed ? '保留我的' : '重试'}
+            </Btn>
+            <Btn
+              tip={'采用最新' + labels[patch.key]}
+              onClick={() => {
+                queue.change(patch)
+                reload((n) => n + 1)
+              }}
+            >
+              采用最新
+            </Btn>
+          </div>
+        )
+      })}
+      {saving && <small role="status">正在保存…</small>}
     </>
   )
 }

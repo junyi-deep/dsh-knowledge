@@ -1,3 +1,4 @@
+import { Diagnostics } from './Diagnostics'
 import { SessionAccess } from './SessionAccess'
 import { basic, librarySnapshot, useAutosave } from './Autosave'
 import { Preferences } from './Preferences'
@@ -91,30 +92,35 @@ const permissions = {
 }
 type Permission = keyof typeof permissions
 function CreateConnection({
+  initial,
+  suggestion,
   call,
   library,
   close,
   save,
 }: {
+  initial?: Row
+  suggestion: string
   library: string
   close: () => void
   call: Call
   save: (name: string, access: Permission, raw: Row) => Promise<void>
 }) {
   const group = useId()
-  const [access, setAccess] = useState<Permission>('read')
-  const [raw, setRaw] = useState(selected(undefined))
-  const [name, setName] = useState('')
+  const [access, setAccess] = useState<Permission>(initial?.access === 'manage' ? 'manage' : 'read')
+  const [raw, setRaw] = useState(selected(initial))
+  const [name, setName] = useState<string>(initial?.name || suggestion)
   const [pending, setPending] = useState(false)
   const manage = access === 'manage'
   return (
     <Modal
-      title="新建连接"
+      title={initial ? '重新配置连接' : '新建连接'}
       description={
         '授权外部 Agent 访问「' + library + '」内所选资料。片段可能发送给外部模型。连接长期有效，可随时撤销。'
       }
       close={() => !pending && close()}
     >
+      {initial && <p>确认后原连接立即失效。请在客户端替换原配置。</p>}
       <Input
         aria-label="连接名称"
         placeholder="输入连接名称"
@@ -150,7 +156,7 @@ function CreateConnection({
           取消
         </Btn>
         <Save
-          tip="创建"
+          tip={initial ? '确认替换连接' : '创建'}
           run={async () => {
             if (!name.trim()) throw new Error('请输入连接名称')
             const scope = serialize(manage ? { ...raw, sources: [] } : raw)
@@ -163,7 +169,7 @@ function CreateConnection({
             }
           }}
         >
-          创建
+          {initial ? '确认替换连接' : '创建'}
         </Save>
       </footer>
     </Modal>
@@ -171,15 +177,26 @@ function CreateConnection({
 }
 
 function ClientConfig({
+  replace,
+  target,
+  choose,
   call,
   row,
   bin,
   file,
   notify,
-}: { bin: string; file: string; call: Call; row: Row } & Pick<Shared, 'notify'>) {
-  const [target, setTarget] = useState('Claude Code')
+}: {
+  replace: () => void
+  target: string
+  choose: (value: string) => void
+  bin: string
+  file: string
+  call: Call
+  row: Row
+} & Pick<Shared, 'notify'>) {
   const server = 'knowledge_' + row.id.replaceAll('-', '').slice(0, 12)
-  const [status, report] = useState('')
+  const [test, report] = useState<Row>()
+  const lastCall = test?.lastCall || row.lastCall
   const permission = row.access === 'manage' ? permissions.manage : permissions.read
   const windows = /^(?:[a-z]:[\\/]|\\\\)/i.test(bin)
   const shell = (value: string) => "'" + value.replaceAll("'", windows ? "''" : "'\\''") + "'"
@@ -197,7 +214,7 @@ function ClientConfig({
     <section className="k-connection-code">
       <p className="k-connection-scope scroll">
         <strong>{permission.label}</strong> · {scopeLabel(row)} ·{' '}
-        {row.raw?.includeCode ? '含已纳入的源码' : '不含源码，需新建连接以授权源码'}
+        {row.raw?.includeCode ? '含已纳入的源码' : '不含源码'}
       </p>
       {row.access === 'manage' && <p className="k-hint">{permission.hint}请保管好连接文件。</p>}
       <div className="k-inline">
@@ -205,21 +222,19 @@ function ClientConfig({
           className=""
           tip="测试连接"
           run={async () => {
-            report('')
-            const test = await call('connection.test', { id: row.id })
-            const current = (await call('connection.list')).items.find((r: Row) => r.id === row.id)
-            report(
-              '宿主可达 · ' +
-                (current?.lastCall ? '客户端已调用' : '尚未收到客户端调用') +
-                (test.readable ? '' : ' · 当前范围无可读资料'),
-            )
+            report(undefined)
+            report(await call('connection.test', { id: row.id }))
           }}
         >
           测试连接
         </Save>
+        <Btn tip="重新配置连接" onClick={replace}>
+          重新配置
+        </Btn>
         <span role="status" className="k-hint">
-          {status ||
-            (row.lastCall ? '客户端已调用 · ' + date(row.lastCall) : '配置已生成 · 请在客户端完成接入')}
+          {test ? '宿主可达' : '配置已生成'} ·{' '}
+          {lastCall ? '本连接收到调用 · ' + date(lastCall) : '尚未收到调用'}
+          {test && !test.readable && ' · 当前范围无可读资料'}
         </span>
       </div>
       <div className="k-tabs">
@@ -228,7 +243,7 @@ function ClientConfig({
             key={label}
             tip={'查看' + label + '配置'}
             aria-pressed={target === label}
-            onClick={() => setTarget(label)}
+            onClick={() => choose(label)}
           >
             {label}
           </Btn>
@@ -260,13 +275,37 @@ function ClientConfig({
 function Connections({ call, epoch, refresh, lib, notify }: Shared) {
   const { value, error } = useData(call, 'connection.list', {}, epoch)
   const [snapshot, preview] = useState<Row>()
-  const [create, show] = useState(false),
-    [active, select] = useState('')
+  const [create, show] = useState<{ initial?: Row }>()
+  const [preference, selectClient] = useState('')
+  const [failure, fail] = useState('')
+  const target = preference || value?.target || 'Claude Code'
+  async function choose(label: string) {
+    selectClient(label)
+    fail('')
+    try {
+      await call('connection.preference', { target: label })
+    } catch {
+      fail('未能记住客户端类型。')
+    }
+  }
+  const used = new Set(value?.items.map((item: Row) => item.name))
+  let suggestion = target
+  for (let n = 2; used.has(suggestion); n++) suggestion = target + ' ' + n
+  const [active, select] = useState('')
   return (
     <>
-      <p className="k-hint">连接需要 DSH 保持运行。连接文件含访问凭据，请仅保留在本机。</p>
+      <p className="k-hint">
+        仅授权访问「{lib.name}」。连接文件含凭据，请保留在本机。DSH
+        需保持运行，调用记录无法区分使用同一配置的客户端。
+      </p>
       <div className="k-inline">
-        <Btn className="primary" tip="新建连接，默认只读，可选管理知识" onClick={() => show(true)}>
+        <Btn
+          className="primary"
+          tip="新建连接，默认只读，可选管理知识"
+          disabled={!value}
+          disabledReason="正在读取连接"
+          onClick={() => show({})}
+        >
           <Plus /> 新建连接
         </Btn>
         <Save
@@ -277,7 +316,22 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
           <Download /> 导出离线快照
         </Save>
       </div>
-      {error && <span role="alert">{error}</span>}
+      {error && (
+        <span role="alert">
+          {error}
+          <Btn tip="重新读取连接" onClick={refresh}>
+            重试
+          </Btn>
+        </span>
+      )}
+      {failure && (
+        <span role="alert">
+          {failure}
+          <Btn tip="重试保存客户端类型" onClick={() => void choose(target)}>
+            重试
+          </Btn>
+        </span>
+      )}
       {snapshot && (
         <Modal
           title="导出离线快照"
@@ -350,7 +404,16 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
                 </Save>
               </div>
               {!expired && active === r.id && (
-                <ClientConfig call={call} row={r} bin={value.bin} file={r.file} notify={notify} />
+                <ClientConfig
+                  replace={() => show({ initial: r })}
+                  target={target}
+                  choose={choose}
+                  call={call}
+                  row={r}
+                  bin={value.bin}
+                  file={r.file}
+                  notify={notify}
+                />
               )}
             </div>
           )
@@ -360,11 +423,18 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
         <CreateConnection
           call={call}
           library={lib.name}
-          close={() => show(false)}
+          initial={create.initial}
+          suggestion={suggestion}
+          close={() => show(undefined)}
           save={async (name, access, raw) => {
-            const result = await call('connection.create', { name, access, raw })
+            const result = await call('connection.create', {
+              name,
+              access,
+              raw,
+              replaceId: create.initial?.id,
+            })
             select(result.createdId ?? result.items[0].id)
-            show(false)
+            show(undefined)
             refresh()
           }}
         />
@@ -373,7 +443,6 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
   )
 }
 function Engine({ call, epoch, refresh }: Shared) {
-  const [note, inform] = useState('')
   const { value, error } = useEngineStatus(call, 'index.status', epoch)
   const [cfg, set] = useState<Row>({})
   const { value: local, error: problem } = useEngineStatus(call, 'index.local', epoch)
@@ -388,10 +457,9 @@ function Engine({ call, epoch, refresh }: Shared) {
       credentialRef: value?.managed ? '' : value?.credentialRef,
     })
   const save = async (op: string) => {
-    inform('')
     if (op === 'index.config' && config.enabled && !config.includeRaw)
       throw Error('请先同意将本库原文用于索引')
-    const r = await call(
+    await call(
       op,
       op === 'index.config'
         ? {
@@ -405,12 +473,10 @@ function Engine({ call, epoch, refresh }: Shared) {
     )
     set({})
     refresh()
-    inform(r.error || r.activity ? '' : '索引状态已更新')
   }
   return (
     <>
       <h3>原文语义检索</h3>
-      {note && !error && !value?.error && <span role="status">{note}</span>}
       <p className="k-hint">新建库默认使用已验证的本机组件。这里仅设置当前库的语义索引。</p>
       {error && <span role="alert">{error}</span>}
       {value && (
@@ -451,7 +517,7 @@ function Engine({ call, epoch, refresh }: Shared) {
           )}
           {!!value.logs?.length && (
             <details>
-              <summary>索引日志（最近 {value.logs.length} 条）</summary>
+              <summary data-tip="查看本库最近索引日志">索引日志（最近 {value.logs.length} 条）</summary>
               {value.logs.map((entry: Row, i: number) => (
                 <div key={i} className="k-hint">
                   {new Date(entry.time).toLocaleTimeString()} · {entry.message}
@@ -570,26 +636,11 @@ function Engine({ call, epoch, refresh }: Shared) {
                     </Save>
                   </>
                 )}
-                <Btn className="icon" tip="刷新索引状态" onClick={refresh}>
-                  <RefreshCw />
-                </Btn>
               </div>
             </>
           )}
         </>
       )}
-    </>
-  )
-}
-function Access(props: Shared & { sessionId?: string }) {
-  const [tab, set] = useState('DSH 会话')
-  useEffect(() => {
-    if (props.sessionId) set('DSH 会话')
-  }, [props.sessionId])
-  return (
-    <>
-      <Tabs tab={tab} set={set} names={['DSH 会话', 'CLI 与 MCP']} />
-      {tab === 'DSH 会话' ? <Session {...props} /> : <Connections {...props} />}
     </>
   )
 }
@@ -634,6 +685,152 @@ function Log({ call, epoch }: Shared) {
     </>
   )
 }
+const localTabs = ['基本信息', '使用权限', '检索与处理', '数据管理']
+const globalTabs = ['通用偏好', '模型与外发', '存储空间', '组件与网络']
+const advancedTabs = ['外部连接', '诊断与记录', '关于']
+type Navigation = { tab: string; set: (tab: string) => void }
+function SettingsNav({ tab, set, library }: Navigation & { library?: string }) {
+  const parent =
+    tab === '手动资料与图片' || tab === '重排'
+      ? '检索与处理'
+      : ['XERJ', 'CodeGraph'].includes(tab)
+        ? '诊断与记录'
+        : tab
+  const groups = [
+    ...(library ? [{ name: '本库', tabs: localTabs }] : []),
+    { name: '全部知识库', tabs: globalTabs },
+    { name: '高级', tabs: library ? advancedTabs : advancedTabs.slice(1) },
+  ]
+  const group = groups.find((g) => g.tabs.includes(parent)) || groups[0]
+  return (
+    <>
+      <div className="k-inline k-settings-scope">
+        <div className="k-tabs">
+          {groups.map(({ name, tabs }) => (
+            <Btn
+              key={name}
+              tip={'查看' + name + '设置'}
+              aria-pressed={group.name === name}
+              onClick={() => set(tabs[0])}
+            >
+              {name}
+            </Btn>
+          ))}
+        </div>
+        {library && !globalTabs.includes(parent) && tab !== '关于' && (
+          <strong className="k-truncate">{library}</strong>
+        )}
+      </div>
+      <Tabs names={group.tabs} tab={parent} set={set} />
+      {parent === '检索与处理' && (
+        <div className="k-tabs">
+          <Btn
+            tip="查看检索方式"
+            aria-pressed={tab === '检索与处理' || tab === '重排'}
+            onClick={() => set('检索与处理')}
+          >
+            检索方式
+          </Btn>
+          <Btn
+            tip="查看手动资料与图片"
+            aria-pressed={tab === '手动资料与图片'}
+            onClick={() => set('手动资料与图片')}
+          >
+            手动资料与图片
+          </Btn>
+        </div>
+      )}
+      {parent === '诊断与记录' && library && (
+        <div className="k-tabs">
+          <Btn tip="查看操作记录" aria-pressed={tab === '诊断与记录'} onClick={() => set('诊断与记录')}>
+            操作记录
+          </Btn>
+          <Btn tip="查看语义检索" aria-pressed={tab === 'XERJ'} onClick={() => set('XERJ')}>
+            语义检索
+          </Btn>
+          <Btn tip="查看代码关系分析" aria-pressed={tab === 'CodeGraph'} onClick={() => set('CodeGraph')}>
+            代码关系分析
+          </Btn>
+        </div>
+      )}
+    </>
+  )
+}
+
+type GlobalProps = Omit<Shared, 'lib'> &
+  Pick<PanelProps, 'pickDirectory'> & {
+    openLibrary?: (id: string) => void
+    lib?: Row
+    storageCall?: Call
+  }
+function GlobalSection(props: GlobalProps & Navigation) {
+  const { call, lib, tab, set } = props
+  if (tab === '通用偏好')
+    return (
+      <>
+        <p className="k-hint">同类来源共用这些偏好。本库设置、来源例外优先生效。</p>
+        <Preferences call={call} scope="type" />
+      </>
+    )
+  if (tab === '模型与外发')
+    return (
+      <>
+        <ModelCosts call={call} library={lib?.name} />
+        {lib && (
+          <>
+            <strong>本库授权设置 · {lib.name}</strong>
+            <div className="k-inline">
+              <Btn tip="调整本库模型问答授权" onClick={() => set('基本信息')}>
+                模型问答
+              </Btn>
+              <Btn tip="调整本库模型重排授权" onClick={() => set('重排')}>
+                模型重排
+              </Btn>
+              <Btn tip="调整本库语义索引授权" onClick={() => set('XERJ')}>
+                语义索引
+              </Btn>
+              <Btn tip="查看本库手动资料与图片" onClick={() => set('手动资料与图片')}>
+                本库手动资料与图片
+              </Btn>
+            </div>
+          </>
+        )}
+      </>
+    )
+  if (tab === '存储空间')
+    return (
+      <Storage
+        {...props}
+        call={props.storageCall || call}
+        section={lib ? 'plugin' : undefined}
+        libraryId={lib?.id}
+      />
+    )
+  if (tab === '组件与网络')
+    return (
+      <>
+        <div className="k-inline">
+          <span>本机组件已验证，按需启动。</span>
+          <Btn tip="查看组件版本与运行状态" onClick={() => set('关于')}>
+            组件详情
+          </Btn>
+        </div>
+        <NetworkSettings {...props} />
+      </>
+    )
+  return <Diagnostics call={call} about={tab === '关于'} jump={set} />
+}
+
+export function GlobalSettings(props: GlobalProps) {
+  const [tab, set] = useState('存储空间')
+  return (
+    <>
+      <SettingsNav tab={tab} set={set} />
+      <GlobalSection {...props} tab={tab} set={set} />
+    </>
+  )
+}
+
 export function Settings(
   props: Shared &
     Pick<PanelProps, 'pickDirectory'> & {
@@ -650,39 +847,11 @@ export function Settings(
   const config = form.value
   const [tab, set] = useState(props.initialTab || '基本信息'),
     [del, show] = useState(false)
-  const pluginTabs = ['通用偏好', '模型与费用', '存储与迁移', '高级']
-  const plugin = pluginTabs.includes(tab)
-  const group = plugin ? tab : ['手动资料与图片', 'XERJ', 'CodeGraph'].includes(tab) ? '检索与处理' : tab
+  const [options, expand] = useState(false)
+  const [authorize, review] = useState(false)
   return (
     <div className="k-settings scroll">
-      <div className="k-inline k-settings-scope">
-        <strong className="k-truncate">{plugin ? '插件 · 全部知识库' : '本库 · ' + lib.name}</strong>
-        <Btn
-          tip={plugin ? '查看本库设置' : '查看插件设置'}
-          onClick={() => set(plugin ? '基本信息' : '通用偏好')}
-        >
-          {plugin ? '本库设置' : '插件设置'}
-        </Btn>
-      </div>
-      <Tabs
-        names={plugin ? pluginTabs : ['基本信息', '使用权限', '检索与处理', '数据管理', '操作记录']}
-        tab={group}
-        set={set}
-      />
-      {group === '检索与处理' && (
-        <div className="k-tabs">
-          {Object.entries({
-            检索与处理: '检索方式',
-            手动资料与图片: '手动资料与图片',
-            XERJ: '语义检索',
-            CodeGraph: '代码关系分析',
-          }).map(([key, text]) => (
-            <Btn key={key} tip={'查看' + text} aria-pressed={tab === key} onClick={() => set(key)}>
-              {text}
-            </Btn>
-          ))}
-        </div>
-      )}
+      <SettingsNav tab={tab} set={set} library={lib.name} />
       {tab === '基本信息' ? (
         <>
           <label>
@@ -694,33 +863,42 @@ export function Settings(
               onChange={(e) => form.edit({ name: e.target.value })}
             />
           </label>
-          <label>
-            问答要求
-            <Textarea
-              rows={5}
-              placeholder="例如，保留术语原文，注明冲突信息的来源和日期。"
-              {...form.input}
-              maxLength={5000}
-              value={config.rules}
-              onChange={(e) => form.edit({ rules: e.target.value })}
-            />
-          </label>
-          <label>
-            单次引用上限（字符）
-            <Input
-              type="number"
-              min={1000}
-              max={20000}
-              {...form.input}
-              value={Number.isNaN(config.budget) ? '' : config.budget}
-              onChange={(e) => form.edit({ budget: e.target.valueAsNumber })}
-            />
-          </label>
+          <details className="k-answer-options" open={options} onToggle={(e) => expand(e.currentTarget.open)}>
+            <summary data-tip="调整本库问答要求和单次引用上限">问答要求与引用</summary>
+            <label>
+              问答要求
+              <Textarea
+                rows={5}
+                placeholder="例如，保留术语原文，注明冲突信息的来源和日期。"
+                {...form.input}
+                maxLength={5000}
+                value={config.rules}
+                onChange={(e) => form.edit({ rules: e.target.value })}
+              />
+            </label>
+            <label>
+              单次引用上限（字符）
+              <Input
+                type="number"
+                min={1000}
+                max={20000}
+                {...form.input}
+                value={Number.isNaN(config.budget) ? '' : config.budget}
+                onChange={(e) => form.edit({ budget: e.target.valueAsNumber })}
+              />
+            </label>
+            <Btn tip="恢复问答要求与引用默认值" onClick={() => form.edit({ rules: '', budget: 6000 }, true)}>
+              恢复默认
+            </Btn>
+          </details>
           <label>
             <input
               type="checkbox"
-              checked={!!config.model}
-              onChange={(e) => form.edit({ model: e.target.checked }, true)}
+              checked={!!config.model || authorize}
+              onChange={(e) => {
+                review(e.target.checked)
+                if (!e.target.checked && config.model) form.edit({ model: false }, true)
+              }}
             />{' '}
             允许使用 DSH 默认模型回答库内提问
           </label>
@@ -728,6 +906,17 @@ export function Settings(
             开启后，提问时会把问题、问答要求和命中的资料发送至当前 DSH
             模型提供商，可能产生费用。关闭时仅在本地提取片段。
           </p>
+          {authorize && !config.model && (
+            <Btn
+              tip="确认启用模型问答"
+              onClick={() => {
+                review(false)
+                form.edit({ model: true }, true)
+              }}
+            >
+              确认启用模型问答
+            </Btn>
+          )}
           {form.feedback()}
           <div className="k-inline">
             <Btn tip="移除知识库并撤销授权" className="k-danger" onClick={() => show(true)}>
@@ -750,39 +939,27 @@ export function Settings(
           )}
         </>
       ) : tab === '使用权限' ? (
-        <Access {...props} />
-      ) : tab === '检索与处理' ? (
-        <RetrievalSettings {...props} />
+        <Session {...props} />
+      ) : tab === '外部连接' ? (
+        <Connections {...props} />
+      ) : tab === '检索与处理' || tab === '重排' ? (
+        <RetrievalSettings {...props} advanced={tab === '重排'} />
       ) : tab === '手动资料与图片' ? (
-        <Processing call={call} sourceId="manual" refresh={refresh} costs={() => set('模型与费用')} />
-      ) : tab === '通用偏好' ? (
+        <Processing call={call} sourceId="manual" refresh={refresh} costs={() => set('模型与外发')} />
+      ) : tab === '数据管理' ? (
         <>
-          <p className="k-hint">同类来源共用这些偏好。本库设置、来源例外优先生效。</p>
-          <Preferences call={call} scope="type" />
-        </>
-      ) : tab === '模型与费用' ? (
-        <>
-          <ModelCosts call={call} library={lib.name} />
-          <Btn tip="查看本库手动资料与图片" onClick={() => set('手动资料与图片')}>
-            本库手动资料与图片
-          </Btn>
-        </>
-      ) : tab === '数据管理' || tab === '存储与迁移' ? (
-        <>
-          {!plugin && (
-            <div className="k-inline">
-              <Btn tip="打开托管资料回收站" onClick={props.trash}>
-                <Trash2 />
-                托管资料回收站
-              </Btn>
-              <span className="k-hint">默认保留 30 天</span>
-              <Btn tip="查看所有知识库的空间和存储目录" onClick={() => set('存储与迁移')}>
-                空间明细
-              </Btn>
-            </div>
-          )}
+          <div className="k-inline">
+            <Btn tip="打开托管资料回收站" onClick={props.trash}>
+              <Trash2 />
+              托管资料回收站
+            </Btn>
+            <span className="k-hint">默认保留 30 天</span>
+            <Btn tip="查看所有知识库的空间和存储目录" onClick={() => set('存储空间')}>
+              空间明细
+            </Btn>
+          </div>
           <Storage
-            section={plugin ? 'plugin' : 'library'}
+            section="library"
             openLibrary={props.openLibrary}
             call={props.storageCall}
             libraryId={lib.id}
@@ -796,10 +973,14 @@ export function Settings(
         <Engine {...props} />
       ) : tab === 'CodeGraph' ? (
         <CodeGraphSettings {...props} />
-      ) : tab === '高级' ? (
-        <NetworkSettings {...props} />
+      ) : tab === '诊断与记录' ? (
+        <>
+          <Diagnostics call={call} about={false} jump={set} />
+          <h3>本库操作记录</h3>
+          <Log {...props} />
+        </>
       ) : (
-        <Log {...props} />
+        <GlobalSection {...props} tab={tab} set={set} />
       )}
     </div>
   )

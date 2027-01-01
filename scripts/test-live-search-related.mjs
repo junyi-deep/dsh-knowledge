@@ -37,6 +37,7 @@ await runSession(
     }
     await click('知识库设置')
     await page.getByLabel('允许使用 DSH 默认模型回答库内提问').check()
+    await click('确认启用模型问答')
     await click('知识搜索 · ⌘ K / Ctrl K')
     await click('调整搜索范围和外发限制')
     await page.getByLabel('禁止外发', { exact: true }).check()
