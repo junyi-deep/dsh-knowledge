@@ -28,6 +28,8 @@ pnpm test:live
 
 ## 覆盖与维护
 
+[大库与持续运行验收](session-scale.md)另行执行，包含十万份资料的热态翻页、键入反馈和同步期间切会话、撤权及空间回收的实测。
+
 `pnpm test:live --list` 展示本次实际清单和特殊条件，无需准备宿主。新增用例放入 `scripts/test-live-<名称>.mjs` 并通过 `await runSession(...)` 启动，即可加入全量运行。需要特殊安装流程时同步更新 `scripts/test-sessions.mjs`。
 
 | 路径             | 代表性用例与环境                                                                                                                                                                                                                                |
