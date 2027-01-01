@@ -14,19 +14,24 @@ type EditorProps = Pick<Shared, 'call'> & {
   close: () => void
   refresh?: () => void
   first?: boolean
+  lib?: Row
 }
-export function Editor({ seed, call, done, close, refresh, first }: EditorProps) {
+export function Editor({ seed, call, done, close, refresh, first, lib }: EditorProps) {
   const [title, setTitle] = useState(seed.title || ''),
     [body, setBody] = useState(seed.body || '')
+  const [exposure, review] = useState<Row | undefined>(lib?.intakeExposure)
   const [preview, view] = useState(false)
   const [leaving, leave] = useState(false)
   const dirty = title !== (seed.title || '') || body !== (seed.body || '')
   async function save() {
     const r = await call(first ? 'doc.first' : 'doc.add', {
       title,
+      libraryId: lib?.id,
+      signature: exposure?.signature,
       text: body,
       requestId: crypto.randomUUID(),
     })
+    if (r.exposure) return review(r.exposure)
     refresh?.()
     done(r.id, 'doc', r.libraryId)
   }
@@ -60,9 +65,14 @@ export function Editor({ seed, call, done, close, refresh, first }: EditorProps)
           onChange={(e) => setBody(e.target.value)}
         />
       )}
+      {exposure && (
+        <p className="k-scope-alert" role="alert">
+          {exposure.notice}
+        </p>
+      )}
       <footer>
         <Save tip="保存到原始资料" run={save}>
-          保存资料
+          {exposure ? '确认范围并保存' : '保存资料'}
         </Save>
       </footer>
       {leaving && (

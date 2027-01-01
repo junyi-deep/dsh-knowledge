@@ -1,3 +1,4 @@
+import { Editor } from './Reader'
 import { SourceBatch } from './SourceBatch'
 import { fileLimitMiB } from '../shared/file-limits'
 import { useEffect, useRef, useState } from 'react'
@@ -22,7 +23,6 @@ type UploadProps = {
   files?: File[]
   close: () => void
   done: (l: string, r: Row) => void
-  paste: (libraryId?: string) => void
   background?: (id: string) => void
   source: (libraryId: string, initialSource: string) => void
 }
@@ -32,12 +32,12 @@ export function Intake({
   files = [],
   close,
   done,
-  paste,
   background,
   source,
   pickDirectory,
   changed,
 }: UploadProps) {
+  const [editing, paste] = useState(false)
   const [epoch, reload] = useState(0)
   const [review, confirm] = useState<{ files: File[]; media?: Row; signature?: string; notice: string }[]>([])
   const [duplicates, countReuse] = useState(0)
@@ -307,7 +307,7 @@ export function Intake({
       />
       {!busy && (
         <div className="k-inline">
-          <Btn tip="粘贴文字作为原始资料" onClick={() => paste(published)}>
+          <Btn tip="粘贴文字作为原始资料" onClick={() => paste(true)}>
             <Clipboard />
             粘贴文字
           </Btn>
@@ -323,6 +323,16 @@ export function Intake({
             <p key={i}>{v}</p>
           ))}
         </div>
+      )}
+      {editing && (
+        <Editor
+          call={call}
+          seed={{}}
+          first={!published}
+          lib={lib || (published ? { id: published, intakeExposure: pending.value?.exposure } : undefined)}
+          close={() => paste(false)}
+          done={(id, kind, l) => done(published || l, { id, kind })}
+        />
       )}
     </Modal>
   )

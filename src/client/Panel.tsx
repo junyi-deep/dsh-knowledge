@@ -1060,7 +1060,6 @@ function Workspace(
             if (r?.id) open({ ...r, kind: 'doc' })
             if (r.duplicate) notify('已收录，打开已有资料')
           }}
-          paste={() => modal('edit', { manual: true })}
           source={(_, initialSource) => {
             close()
             startSource(initialSource)
@@ -1366,25 +1365,9 @@ function LibraryPanel(props: PanelProps) {
           )}
         </div>
       )}
-      {dialog === 'edit' && (
-        <Editor
-          first={!firstLibrary}
-          seed={{}}
-          call={firstCall}
-          close={close}
-          done={(id, kind, libraryId) => {
-            change(firstLibrary || libraryId)
-            init({ id, kind })
-          }}
-        />
-      )}
       {dialog === 'upload' && (
         <Intake
           call={call}
-          paste={(id) => {
-            setFirstLibrary(id)
-            modal('edit')
-          }}
           background={(l) => select((current) => (current === '' ? l : current))}
           pickDirectory={props.pickDirectory}
           files={dropped}

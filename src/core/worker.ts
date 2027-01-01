@@ -703,6 +703,10 @@ function mutate(op: string, i: Row) {
   }
   if (op === 'doc.add' || op === 'doc.update') {
     const text = required(i.text, 2000000)
+    if (op === 'doc.add') {
+      const exposure = intakeExposure(s, l)
+      if (exposure && exposure.signature !== i.signature) return { exposure }
+    }
     const previous = op === 'doc.update' ? editable(s, l, i) : undefined
     if (previous) {
       if (previous.path) fail('请更新托管原件')

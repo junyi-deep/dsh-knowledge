@@ -28,6 +28,10 @@ await runSession(async function risk({ fixture, page, click, button, field, unti
   await other('知识库').click()
   await other('添加资料').click()
   await peer.getByLabel('本地路径或 Git 地址').fill('/未提交')
+  await other('粘贴文字作为原始资料').click()
+  await peer.getByRole('textbox', { name: '标题', exact: true }).fill('共享前粘贴')
+  const text = peer.getByRole('textbox', { name: '正文', exact: true })
+  await text.fill('待核对的正文')
   await click('配置当前会话的知识库')
   const picker = page.getByRole('dialog').last()
   await picker.getByRole('checkbox', { name: /个人资料/ }).check()
@@ -46,6 +50,15 @@ await runSession(async function risk({ fixture, page, click, button, field, unti
     .first()
     .waitFor()
   assert(!(await button('撤销添加 新增').isVisible()))
+  await other('保存到原始资料').click()
+  await peer
+    .getByRole('dialog', { name: '添加原始资料' })
+    .getByText(/整库授权/)
+    .waitFor()
+  assert.equal(await text.inputValue(), '待核对的正文')
+  await other('关闭窗口').click()
+  await other('放弃本次修改').click()
+  assert.equal(await peer.getByLabel('本地路径或 Git 地址').inputValue(), '/未提交')
   await peer.getByLabel('选择本地文档').setInputFiles({
     name: '共享前打开.md',
     mimeType: 'text/markdown',
@@ -58,6 +71,7 @@ await runSession(async function risk({ fixture, page, click, button, field, unti
   await other('查看全部资料').click()
   await other('打开「首页.md」').waitFor()
   assert.equal(await other('打开「共享前打开.md」').count(), 0)
+  assert.equal(await other('打开「共享前粘贴」').count(), 0)
   await peer.close()
   // A changed decision cannot turn a documents-only preview into source approval.
   writeFileSync(join(dir, 'later.ts'), 'export const later = true')

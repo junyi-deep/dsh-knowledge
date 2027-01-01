@@ -461,7 +461,7 @@ export class Catalog {
         hasSources: !!s.one('SELECT 1 FROM sync_sources WHERE libraryId=? AND deleted=0 LIMIT 1', l),
         pendingSources: s.one('SELECT count(*) n FROM kb_intake_sources WHERE l=?', l)!.n,
         pendingFiles: s.one(`SELECT count(*) n FROM kb_intake_pending WHERE l=? AND session=''`, l)!.n,
-        intakeNotice: intakeExposure(s, l)?.notice,
+        intakeExposure: intakeExposure(s, l),
         retrieval: retrievalSettings(s, l).settings,
         codeCount: s.one(
           "SELECT count(*) n FROM kb_code_files c JOIN kb_items p ON p.libraryId=c.libraryId AND p.id=c.id WHERE p.libraryId=? AND p.status NOT IN ('deleted','excluded')",
