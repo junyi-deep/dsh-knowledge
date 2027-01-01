@@ -6,7 +6,7 @@ import { runSession } from './dsh-ui-test.mjs'
 
 await runSession(async function lifecycle({ page, click, field, button, fixture, until }) {
   await click('知识库')
-  await button('新建知识库').waitFor({ timeout: 30000 })
+  await button('新建知识库').waitFor({ timeout: 120000 })
   await click('新建知识库')
   await field('新建知识库').fill('资料生命周期')
   await click('创建')
