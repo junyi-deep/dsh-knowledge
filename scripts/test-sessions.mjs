@@ -3,12 +3,18 @@
 // into a test host. Each script installs a fresh profile, including on failure.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import assert from 'node:assert/strict'
 
 const { values, positionals } = parseArgs({
-  options: { list: { type: 'boolean' }, shard: { type: 'string' }, package: { type: 'string' } },
+  options: {
+    list: { type: 'boolean' },
+    commit: { type: 'string' },
+    shard: { type: 'string' },
+    package: { type: 'string' },
+  },
   allowPositionals: true,
 })
 const upgrades = {
@@ -39,6 +45,21 @@ for (const name of cases) {
         ? 'DSH_TEST_ENGINE=1'
         : ''
   console.log(name, fixture)
+}
+if (values.commit !== undefined) {
+  assert.match(values.commit, /^[a-f0-9]{40}$/)
+  assert(!values.package && !values.shard, '--commit must be tested separately from the packaged build')
+  assert.deepEqual(cases, ['release'], 'Use --commit <full commit> release')
+  const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
+  execFileSync('git', [
+    'diff',
+    '--exit-code',
+    '--quiet',
+    values.commit,
+    '--',
+    'package.json',
+    ...manifest.files,
+  ])
 }
 if (values.list) process.exit(0)
 
@@ -80,7 +101,17 @@ mkdirSync('.cache', { recursive: true })
 const temp = mkdtempSync('.cache/session-')
 const failures = []
 try {
-  const pkg = values.package ? realpathSync(values.package) : pack(process.cwd(), temp)
+  const pkg = values.commit
+    ? 'git+https://github.com/junyi-deep/dsh-knowledge.git#' + values.commit
+    : values.package
+      ? realpathSync(values.package)
+      : pack(process.cwd(), temp)
+  if (values.commit) console.log('DSH Git install', pkg)
+  else {
+    const sha256 = createHash('sha256').update(readFileSync(pkg)).digest('hex')
+    console.log('DSH plugin SHA-256', sha256)
+    if (process.env.DSH_TEST_SHA256) assert.equal(sha256, process.env.DSH_TEST_SHA256)
+  }
   let old
   for (const [i, name] of cases.entries()) {
     console.log(`[${i + 1}/${cases.length}] ${name}`)

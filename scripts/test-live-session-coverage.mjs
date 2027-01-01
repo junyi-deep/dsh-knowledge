@@ -63,7 +63,7 @@ await runSession(
       .getByText(/回答引用/)
       .first()
       .waitFor()
-    await citations.getByRole('button', { name: '关闭窗口', exact: true }).click()
+    await page.keyboard.press('Escape')
     await citations.waitFor({ state: 'hidden' })
     await page.keyboard.press('Escape')
     await picker.waitFor({ state: 'hidden' })
