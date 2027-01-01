@@ -165,6 +165,7 @@ export function useDocumentBatch(call: Call, refresh: () => void, rule: Row, mor
         <input
           type="checkbox"
           aria-label={label}
+          data-tip={label}
           checked={!!count && count === rows.length}
           ref={(el) => {
             if (el) el.indeterminate = count > 0 && count < rows.length
@@ -325,6 +326,7 @@ export function useDocumentBatch(call: Call, refresh: () => void, rule: Row, mor
             <Input
               type="date"
               aria-label="有效期截止日"
+              data-tip="选择有效期截止日期"
               value={date}
               onChange={(e) => setDate(e.target.value)}
             />

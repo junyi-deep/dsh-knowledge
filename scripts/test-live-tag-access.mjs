@@ -15,6 +15,8 @@ await runSession(async function tagAccess({ click, button, field, page }) {
     await click('保存到原始资料')
   }
   async function tag(label) {
+    await button('整理标签和摘要').or(button('查看资料信息')).first().waitFor()
+    if (!(await button('整理标签和摘要').isVisible())) await click('查看资料信息')
     await click('整理标签和摘要')
     await field('输入标签').fill(label)
     await click('保存标签和摘要')

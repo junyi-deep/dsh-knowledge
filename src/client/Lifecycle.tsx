@@ -188,7 +188,13 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
           description="截止日当天仍有效。到期后退出默认问答，仍可从资料列表查阅。"
           close={cancel}
         >
-          <Input type="date" aria-label="有效期截止日" value={date} onChange={(e) => set(e.target.value)} />
+          <Input
+            type="date"
+            aria-label="有效期截止日"
+            data-tip="选择有效期截止日期"
+            value={date}
+            onChange={(e) => set(e.target.value)}
+          />
           <Save
             disabled={!date}
             disabledReason="请先选择日期"
@@ -293,7 +299,12 @@ export function LifecycleFilters({
   const select = (key: string, label: string) => (
     <label>
       {label}
-      <select aria-label={label} value={r[key] || ''} onChange={(e) => patch(key, e.target.value)}>
+      <select
+        aria-label={label}
+        data-tip={'按' + label + '筛选'}
+        value={r[key] || ''}
+        onChange={(e) => patch(key, e.target.value)}
+      >
         <option value="">全部</option>
         {Object.entries(choices[key]).map(([value, text]) => (
           <option key={value} value={value}>
@@ -359,6 +370,7 @@ export function LifecycleFilters({
               {dates[key]}
               <Input
                 type="date"
+                data-tip={'选择日期 · ' + dates[key]}
                 value={r[key] ? localDate(r[key] - (key === 'updatedSince' ? 0 : 1)) : ''}
                 onChange={(e) =>
                   patch(

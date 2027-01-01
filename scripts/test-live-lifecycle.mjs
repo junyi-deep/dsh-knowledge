@@ -28,10 +28,15 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
     await click('知识搜索 · ⌘ K / Ctrl K')
     await field('搜索知识').fill('ORBIT113')
     await field('搜索知识').press('Enter')
-    await page
-      .locator('.k-search-meta')
-      .getByText(new RegExp('^' + count + ' 条结果'))
-      .waitFor()
+    await page.locator('.k-search-meta').getByText('ORBIT113').waitFor()
+    const hits = page.locator('.k-hits .k-result')
+    if (count) await hits.getByText('付款说明', { exact: true }).waitFor()
+    else
+      await page
+        .locator('.k-hits h2')
+        .filter({ hasText: /当前没有可用正文|没有匹配的资料|筛选范围内没有可用资料/ })
+        .waitFor()
+    assert.equal(await hits.count(), count)
     await click('查看全部资料')
   }
   await paste('付款说明', '结算口令 ORBIT113')
@@ -42,7 +47,7 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await verifySearch(0)
   await click('打开「付款说明」')
   await manage('取消归档')
-  await button('同步分析').waitFor()
+  await page.locator('.k-reader').getByText('已归档', { exact: true }).waitFor({ state: 'hidden' })
   await manage('标记过期')
   await page.locator('.k-reader').getByText('已过期', { exact: true }).waitFor()
   await verifySearch(0)
@@ -131,7 +136,7 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await click('打开「改名.txt」')
   await page.locator('.k-reader').getByText('已归档', { exact: true }).waitFor()
   await manage('取消归档')
-  await button('同步分析').waitFor()
+  await page.locator('.k-reader').getByText('已归档', { exact: true }).waitFor({ state: 'hidden' })
   await click('关闭详情')
   renameSync(dir, dir + '断开')
   await sync(/挂载|不可用|不存在|失败/)

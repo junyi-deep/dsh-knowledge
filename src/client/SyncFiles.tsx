@@ -390,6 +390,7 @@ export function SyncFiles({
                     {run && !current && row.diff?.confirmation?.canLink && r.note && decide ? (
                       <select
                         aria-label={'核对 ' + path}
+                        data-tip={'单独指定 ' + path + ' 的资料身份'}
                         value={!overrides?.has(path) ? '' : overrides.get(path) ? 'same' : 'new'}
                         onChange={(e) => decide(path, e.target.value)}
                       >
