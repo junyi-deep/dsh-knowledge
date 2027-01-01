@@ -42,7 +42,7 @@ export function SourceName({
       await call('source.rename', { id, name: value, expectedName: saved, requestId: crypto.randomUUID() })
       remember(value)
       edit((current) => (current === draft ? value : current))
-      status('名称已保存')
+      status('')
       refresh()
     } catch (e: any) {
       report(e.message || '名称保存失败')

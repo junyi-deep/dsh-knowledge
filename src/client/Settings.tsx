@@ -373,7 +373,6 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
   )
 }
 function Engine({ call, epoch, refresh }: Shared) {
-  const [note, inform] = useState('')
   const { value, error } = useEngineStatus(call, 'index.status', epoch)
   const [cfg, set] = useState<Row>({})
   const { value: local, error: problem } = useEngineStatus(call, 'index.local', epoch)
@@ -388,10 +387,9 @@ function Engine({ call, epoch, refresh }: Shared) {
       credentialRef: value?.managed ? '' : value?.credentialRef,
     })
   const save = async (op: string) => {
-    inform('')
     if (op === 'index.config' && config.enabled && !config.includeRaw)
       throw Error('请先同意将本库原文用于索引')
-    const r = await call(
+    await call(
       op,
       op === 'index.config'
         ? {
@@ -405,12 +403,10 @@ function Engine({ call, epoch, refresh }: Shared) {
     )
     set({})
     refresh()
-    inform(r.error || r.activity ? '' : '索引状态已更新')
   }
   return (
     <>
       <h3>原文语义检索</h3>
-      {note && !error && !value?.error && <span role="status">{note}</span>}
       <p className="k-hint">新建库默认使用已验证的本机组件。这里仅设置当前库的语义索引。</p>
       {error && <span role="alert">{error}</span>}
       {value && (
@@ -451,7 +447,7 @@ function Engine({ call, epoch, refresh }: Shared) {
           )}
           {!!value.logs?.length && (
             <details>
-              <summary>索引日志（最近 {value.logs.length} 条）</summary>
+              <summary data-tip="查看本库最近索引日志">索引日志（最近 {value.logs.length} 条）</summary>
               {value.logs.map((entry: Row, i: number) => (
                 <div key={i} className="k-hint">
                   {new Date(entry.time).toLocaleTimeString()} · {entry.message}
@@ -570,9 +566,6 @@ function Engine({ call, epoch, refresh }: Shared) {
                     </Save>
                   </>
                 )}
-                <Btn className="icon" tip="刷新索引状态" onClick={refresh}>
-                  <RefreshCw />
-                </Btn>
               </div>
             </>
           )}
@@ -751,6 +744,8 @@ export function Settings(
   const config = form.value
   const [tab, set] = useState(props.initialTab || '基本信息'),
     [del, show] = useState(false)
+  const [options, expand] = useState(false)
+  const [authorize, review] = useState(false)
   return (
     <div className="k-settings scroll">
       <SettingsNav tab={tab} set={set} library={lib.name} />
@@ -765,33 +760,42 @@ export function Settings(
               onChange={(e) => form.edit({ name: e.target.value })}
             />
           </label>
-          <label>
-            问答要求
-            <Textarea
-              rows={5}
-              placeholder="例如，保留术语原文，注明冲突信息的来源和日期。"
-              {...form.input}
-              maxLength={5000}
-              value={config.rules}
-              onChange={(e) => form.edit({ rules: e.target.value })}
-            />
-          </label>
-          <label>
-            单次引用上限（字符）
-            <Input
-              type="number"
-              min={1000}
-              max={20000}
-              {...form.input}
-              value={Number.isNaN(config.budget) ? '' : config.budget}
-              onChange={(e) => form.edit({ budget: e.target.valueAsNumber })}
-            />
-          </label>
+          <details className="k-answer-options" open={options} onToggle={(e) => expand(e.currentTarget.open)}>
+            <summary data-tip="调整本库问答要求和单次引用上限">问答要求与引用</summary>
+            <label>
+              问答要求
+              <Textarea
+                rows={5}
+                placeholder="例如，保留术语原文，注明冲突信息的来源和日期。"
+                {...form.input}
+                maxLength={5000}
+                value={config.rules}
+                onChange={(e) => form.edit({ rules: e.target.value })}
+              />
+            </label>
+            <label>
+              单次引用上限（字符）
+              <Input
+                type="number"
+                min={1000}
+                max={20000}
+                {...form.input}
+                value={Number.isNaN(config.budget) ? '' : config.budget}
+                onChange={(e) => form.edit({ budget: e.target.valueAsNumber })}
+              />
+            </label>
+            <Btn tip="恢复问答要求与引用默认值" onClick={() => form.edit({ rules: '', budget: 6000 }, true)}>
+              恢复默认
+            </Btn>
+          </details>
           <label>
             <input
               type="checkbox"
-              checked={!!config.model}
-              onChange={(e) => form.edit({ model: e.target.checked }, true)}
+              checked={!!config.model || authorize}
+              onChange={(e) => {
+                review(e.target.checked)
+                if (!e.target.checked && config.model) form.edit({ model: false }, true)
+              }}
             />{' '}
             允许使用 DSH 默认模型回答库内提问
           </label>
@@ -799,6 +803,17 @@ export function Settings(
             开启后，提问时会把问题、问答要求和命中的资料发送至当前 DSH
             模型提供商，可能产生费用。关闭时仅在本地提取片段。
           </p>
+          {authorize && !config.model && (
+            <Btn
+              tip="确认启用模型问答"
+              onClick={() => {
+                review(false)
+                form.edit({ model: true }, true)
+              }}
+            >
+              确认启用模型问答
+            </Btn>
+          )}
           {form.feedback()}
           <div className="k-inline">
             <Btn tip="移除知识库并撤销授权" className="k-danger" onClick={() => show(true)}>

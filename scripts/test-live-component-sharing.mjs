@@ -34,7 +34,7 @@ await runSession(
         if (name.startsWith('A')) {
           await enabled.uncheck()
           await click('保存并连接索引服务')
-          await page.getByText('索引状态已更新', { exact: true }).waitFor()
+          await page.getByText(/本地关键词检索 · 已索引/).waitFor()
         }
       }
       const project = join(fixture.cwd, '服务')

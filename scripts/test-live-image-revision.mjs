@@ -68,7 +68,7 @@ await runSession(async function imageRevision({ page, click, button, field, fixt
   const ocr = async (value) => {
     await click('查看知识源详情 巡检表')
     await page.getByLabel('此来源本机识别').selectOption(value)
-    await page.getByText('偏好已保存', { exact: true }).waitFor()
+    await page.getByText('正在保存…', { exact: true }).waitFor({ state: 'hidden' })
     await click('返回上一级')
   }
   await ocr('off')
