@@ -39,13 +39,14 @@ await runSession([
     await errors.getByText(/截断.docx.*结构损坏/).waitFor()
     await errors.getByText(/空白.docx.*未找到可读正文/).waitFor()
     await click('查看已添加的资料')
-    await click('打开「手册.DOCX」')
+    await page.getByRole('heading', { name: '手册.DOCX', exact: true }).waitFor()
     const body = page.locator('pre.k-original:visible')
     await body.filter({ hasText: '交付手册' }).waitFor()
     assert.equal((await body.innerText()).trim(), '交付手册 & 记录')
     await click('下一段原文')
     await body.filter({ hasText: 'CELL210' }).waitFor()
     assert.equal((await body.innerText()).trim(), '合成表格 CELL210')
+    await click('关闭详情')
   },
   async function reopened({ click, button, field, page, fixture }) {
     await click('知识库')
