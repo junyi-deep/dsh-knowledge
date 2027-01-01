@@ -12,7 +12,7 @@ import {
 import { copyFile, cp, rename, rm } from 'node:fs/promises'
 import { setTimeout as pause } from 'node:timers/promises'
 import { dirname, join, isAbsolute } from 'node:path'
-import { assets, distribution, platform, type Asset } from './manifest.ts'
+import { assets, distribution, platform, previousEngine, type Asset } from './manifest.ts'
 import { environment } from '../shared/tool-paths.ts'
 import {
   ManagedXerj,
@@ -22,6 +22,7 @@ import {
   hash,
   unpackEngine,
   externalXerj,
+  validInstalledEngine,
   executable,
 } from './managed.ts'
 import { CodeGraphTool, validGraph, unpackGraph, externalBundle } from './codegraph-tool.ts'
@@ -33,9 +34,15 @@ function configured(name: string) {
   const path = environment(name)
   return path && isAbsolute(path) ? path : undefined
 }
-async function verified(file: string | undefined, digest: string, signal: AbortSignal) {
+async function verified(
+  file: string | undefined,
+  digest: string | ((actual: string) => boolean),
+  signal: AbortSignal,
+) {
   try {
-    if (file && (await hash(file, signal)) === digest) return file
+    if (!file) return
+    const actual = await hash(file, signal)
+    if (typeof digest === 'string' ? actual === digest : digest(actual)) return file
   } catch {
     signal.throwIfAborted()
   }
@@ -80,7 +87,8 @@ export class Components {
   private permission = ''
   private consentFile: string
   get authorized() {
-    return this.permission === distribution
+    // v2 changes only the Linux engine. Do not renew consent on unchanged platforms.
+    return this.permission === distribution || (!previousEngine && this.permission === 'components-v1')
   }
   get paused() {
     return this.permission === 'paused'
@@ -239,7 +247,7 @@ export class Components {
     }
   }
   private async verifyEngine(dir: string, signal: AbortSignal) {
-    if (!assets || !(await verified(join(dir, executable), assets.engine.installed, signal)))
+    if (!assets || !(await verified(join(dir, executable), validInstalledEngine, signal)))
       throw new IndexError('XERJ 程序校验失败')
     for (const item of assets.model) {
       if (!(await verified(join(dir, 'model', item.name), item.digest, signal)))
@@ -279,7 +287,7 @@ export class Components {
     this.phase = '检查本机组件'
     const installedBin = join(engineDir, executable)
     const binary =
-      (await verified(installedBin, engine.installed, signal)) ||
+      (await verified(installedBin, validInstalledEngine, signal)) ||
       (await verified(configured('XERJ_BIN') || externalXerj(), engine.installed, signal))
     const currentGraph = await validGraph(graphDir, signal)
     const existing = currentGraph ? graphDir : externalBundle()?.dir
@@ -379,6 +387,7 @@ export class Components {
       this.phase = '清理组件安装文件'
       for (const path of [engineDir, graphDir]) await discard(path + '.previous')
       for (const item of [engine, ...model, graph]) await discard(this.cache(item), false)
+      if (previousEngine) await discard(join(this.root, previousEngine.digest + '.part'), false)
       return true
     } finally {
       await discard(dir)

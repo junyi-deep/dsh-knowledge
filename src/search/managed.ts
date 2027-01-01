@@ -21,7 +21,7 @@ import { promisify } from 'node:util'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { setTimeout as pause } from 'node:timers/promises'
-import { assets, models, xerjRelease as release } from './manifest.ts'
+import { assets, models, previousEngine, xerjRelease as release } from './manifest.ts'
 import { IndexError, xerj } from './xerj.ts'
 import { NetworkPreferences, type DownloadClient } from './download-network.ts'
 
@@ -42,6 +42,16 @@ export async function hash(file: string, signal: AbortSignal) {
   const h = createHash('sha256')
   for await (const chunk of createReadStream(file, { signal })) h.update(chunk)
   return h.digest('hex')
+}
+// An existing v1 Linux installation can still be used on newer GNU hosts.
+// Check compatibility only for the previously pinned digest, and still run
+// the full launch and semantic-backend probe before enabling the library.
+export function validInstalledEngine(digest: string) {
+  if (digest === assets?.engine.installed) return true
+  if (digest !== previousEngine?.installed) return false
+  const report = process.report.getReport() as { header?: { glibcVersionRuntime?: string } }
+  const [major, minor] = (report.header?.glibcVersionRuntime || '').split('.').map(Number)
+  return major > 2 || (major === 2 && minor >= 43)
 }
 // Only fixed HTTPS assets are accepted. The digest is part of this build,
 // never taken from the download site at runtime.
@@ -298,7 +308,7 @@ export class ManagedXerj {
     const flood = room(this.root, writing)
     const bin = join(this.assets, executable),
       model = join(this.assets, 'model')
-    if ((await hash(bin, signal)) !== assets?.engine.installed)
+    if (!validInstalledEngine(await hash(bin, signal)))
       throw new IndexError('本机 XERJ 校验不一致，请重新安装')
     for (const [name, digest] of Object.entries(models))
       if ((await hash(join(model, name), signal)) !== digest) throw new IndexError('模型校验失败，请重新安装')
@@ -376,7 +386,12 @@ export class ManagedXerj {
         }
       } catch {}
     }
-    throw new IndexError('本机检索服务未能启动，请检查数据目录、可用磁盘空间和运行权限')
+    const reason = child.signalCode || (child.exitCode !== null ? '退出码 ' + child.exitCode : '')
+    throw new IndexError(
+      '本机 XERJ 未能启动' +
+        (reason ? '（' + reason + '）' : '') +
+        '，请检查系统兼容性、数据目录、磁盘空间和运行权限',
+    )
   }
   private async stop() {
     const child = this.child

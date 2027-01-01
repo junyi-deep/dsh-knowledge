@@ -63,7 +63,9 @@ await runSession(
       try {
         symlinkSync(cache, fixture.env.DSH_KNOWLEDGE_COMPONENTS, windows ? 'junction' : 'dir')
         const alert = page.getByRole('alert').filter({ hasText: /权限|占用/ })
-        await alert.waitFor({ timeout: windows ? 120000 : 45000 })
+        // The blocked activation follows the automatic scan, extraction
+        // and both native runtime checks, even on a cold CI machine.
+        await alert.waitFor({ timeout: 120000 })
         const reason = await alert.innerText()
         assert.match(
           reason,
@@ -74,13 +76,13 @@ await runSession(
         await page
           .getByRole('status')
           .filter({ hasText: /启用 XERJ 和语义模型.*重试/ })
-          .waitFor({ timeout: windows ? 120000 : 45000 })
+          .waitFor({ timeout: 120000 })
       } finally {
         await release()
       }
       const opened = button('新建知识库')
       const failed = page.getByText(/校验失败|操作失败|找不到 XERJ|请检查组件版本|限流/)
-      await opened.or(failed).first().waitFor({ timeout: 45000 })
+      await opened.or(failed).first().waitFor({ timeout: 120000 })
       assert(await opened.isVisible(), await page.locator('.dsk-root').first().innerText())
       assert.equal(await setup.count(), 0)
     },

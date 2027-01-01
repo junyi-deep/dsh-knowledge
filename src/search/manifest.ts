@@ -3,8 +3,24 @@
 export const xerjRelease = '1.0.0-rc.107'
 export const graphRelease = '1.6.0'
 export const modelRevision = '1110a243fdf4706b3f48f1d95db1a4f5529b4d41'
-export const distribution = 'components-v1'
+export const distribution = 'components-v2'
 export const platform = process.platform + '-' + process.arch
+// v1's GNU binaries require atan2f@GLIBC_2.43. Keep a verified, already
+// installed v1 engine usable on compatible machines. No new download or
+// external installation may substitute one of these for a v2 archive.
+const previousLinux: Record<string, { name: string; installed: string; digest: string }> = {
+  'linux-arm64': {
+    name: 'xerj-1.0.0-rc.107-aarch64-unknown-linux-gnu.tar.gz',
+    installed: 'f58303c4ae61a2e30a54c964b2d88474a92c65959acaeda22c94e41c8850c19e',
+    digest: '12792b857c79d2bc5aba6440c3b6f2c67f0b897c85d44fa84952c68cfb417947',
+  },
+  'linux-x64': {
+    name: 'xerj-1.0.0-rc.107-x86_64-unknown-linux-gnu.tar.gz',
+    installed: 'f575eb95a8527ddf059757c2f30f2a54d6ce7daabe1b160f70ad666ee37d0d92',
+    digest: 'c3fe98c59d105f79fbc31a1ffde6d19b22bde8bb9d51b556bb0bcc8d18b8d1b7',
+  },
+}
+export const previousEngine = previousLinux[platform]
 const targets: Record<string, { xerj: [string, string, number, string]; graph: [string, number, string] }> = {
   'darwin-arm64': {
     xerj: [
@@ -60,10 +76,10 @@ const targets: Record<string, { xerj: [string, string, number, string]; graph: [
   },
   'linux-arm64': {
     xerj: [
-      'aarch64-unknown-linux-gnu.tar.gz',
-      '12792b857c79d2bc5aba6440c3b6f2c67f0b897c85d44fa84952c68cfb417947',
-      37658724,
-      'f58303c4ae61a2e30a54c964b2d88474a92c65959acaeda22c94e41c8850c19e',
+      'aarch64-unknown-linux-musl.tar.gz',
+      'fef722bb02a0b7a847a1ff60500a122080cc184e6855294bc7a32845f0f3bcb7',
+      36556172,
+      '71426300e75e15ff9bf700cb747a03325b4fa6ad15c8a0c871c3e5ac03bed8c4',
     ],
     graph: [
       '6dc935a7b8f1a61e688a578b98ea34680eb2e36d7b91db079d64f4011f1a668f',
@@ -73,10 +89,10 @@ const targets: Record<string, { xerj: [string, string, number, string]; graph: [
   },
   'linux-x64': {
     xerj: [
-      'x86_64-unknown-linux-gnu.tar.gz',
-      'c3fe98c59d105f79fbc31a1ffde6d19b22bde8bb9d51b556bb0bcc8d18b8d1b7',
-      39778625,
-      'f575eb95a8527ddf059757c2f30f2a54d6ce7daabe1b160f70ad666ee37d0d92',
+      'x86_64-unknown-linux-musl.tar.gz',
+      '9db2b69303c52b6a08475633fefa42b286f311280fd3a45c0e7aef91dd840c02',
+      39945071,
+      'a70c68625f774b4cb52f0237b2c5f05b08fa9c9b72e15f31cc80639155d12bc9',
     ],
     graph: [
       'de3391f79ed42622d937e6cd5b7642a7ea8bb7d1473607e80b879ba73ef216b0',
