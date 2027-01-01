@@ -21,8 +21,7 @@ await runSession([
         buffer: Buffer.from(raw),
       })),
     )
-    await click('确认加入本库')
-    await page.getByText('已添加 3 份 · 可提问 2 份').waitFor()
+    await page.getByText('新增 3 份 · 已有 0 份 · 可提问 2 份').waitFor()
     await page
       .getByRole('dialog')
       .getByRole('alert')

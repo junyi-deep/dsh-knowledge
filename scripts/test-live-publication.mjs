@@ -27,7 +27,6 @@ await runSession([
     await click('查看全部资料')
     await click('添加资料')
     await page.getByLabel('选择本地文档').setInputFiles(file)
-    await click('确认加入本库')
     await page.getByRole('alert').filter({ hasText: '中断.txt' }).waitFor()
   },
   async function verifyRelease({ page, button, click, until }) {
@@ -39,7 +38,7 @@ await runSession([
     await click('添加资料')
     await page.getByLabel('尚未接收的文件').getByText('中断.txt').waitFor()
     await page.getByLabel('选择本地文档').setInputFiles(file)
-    await click('确认加入本库')
+    await click('查看已添加的资料')
     await page
       .locator('.k-reader')
       .getByText(/STAGING 4011/)

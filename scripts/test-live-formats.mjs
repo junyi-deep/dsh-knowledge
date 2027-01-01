@@ -16,7 +16,7 @@ await runSession(async function formats({ page, click, button, field, fixture })
   await input.waitFor({ state: 'attached' })
   assert((await input.getAttribute('accept')).split(',').includes('.chm'), 'File picker offers CHM')
   await input.setInputFiles({ name: '维护手册.chm', mimeType: 'application/octet-stream', buffer: manual() })
-  await click('确认加入本库')
+  await click('查看已添加的资料')
   await button('针对本文提问').waitFor()
   const reader = page.locator('pre.k-original:visible').first()
   assert.match(await reader.innerText(), /中文试验/)
@@ -38,7 +38,6 @@ await runSession(async function formats({ page, click, button, field, fixture })
     const formats = (await input.getAttribute('accept')).split(',')
     for (const f of files) assert(formats.includes('.' + f.name.split('.').at(-1)), f.name)
     await input.setInputFiles(files)
-    await click('确认加入本库')
   }
   const upload = (name, data) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(data) })
   const fixtures = {
@@ -52,7 +51,7 @@ await runSession(async function formats({ page, click, button, field, fixture })
     log: 'trace=cedarTrace\nAuthorization: Bearer privateValue123',
   }
   await choose(Object.entries(fixtures).map(([ext, body]) => upload('sample.' + ext, body)))
-  await page.getByText('已添加 8 份 · 可提问 8 份').waitFor()
+  await page.getByText('新增 8 份 · 已有 0 份 · 可提问 8 份').waitFor()
   await click('查看已添加的资料')
   await click('知识搜索 · ⌘ K / Ctrl K')
   const query = async (term) => {
@@ -87,7 +86,7 @@ await runSession(async function formats({ page, click, button, field, fixture })
     upload('新版.pptx', slides()),
     upload('旧版.ppt', legacySlides()),
   ])
-  await page.getByText('已添加 4 份 · 可提问 4 份').waitFor()
+  await page.getByText('新增 4 份 · 已有 0 份 · 可提问 4 份').waitFor()
   await click('查看已添加的资料')
   await click('知识搜索 · ⌘ K / Ctrl K')
   for (const [term, name, location] of [

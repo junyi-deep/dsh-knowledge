@@ -68,6 +68,7 @@ export async function importFile(
   file: File,
   options?: {
     entryId?: string
+    review?: { signature?: string; mediaVersion?: number }
     ocr?: boolean
     conversation?: { sessionId: string; expectedRevision: number; reset: boolean }
     update?: { id: string; expectedRevision: number }
@@ -85,7 +86,14 @@ export async function importFile(
   const { signal, onProgress } = options || {}
   const { token } = await call(
     'import.begin',
-    { libraryId, name: file.name, size: file.size, entryId: options?.entryId, ...options?.conversation },
+    {
+      libraryId,
+      name: file.name,
+      size: file.size,
+      entryId: options?.entryId,
+      review: options?.review,
+      ...options?.conversation,
+    },
     signal,
   )
   try {

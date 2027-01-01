@@ -27,7 +27,7 @@ await runSession(async function migration({ page, click, button, field, fixture 
   await page
     .getByLabel('选择本地文档')
     .setInputFiles({ name: '维护手册.chm', mimeType: 'application/octet-stream', buffer: manual() })
-  await click('确认加入本库')
+  await click('查看已添加的资料')
   await page
     .locator('.k-reader')
     .getByText(/中文试验/)

@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Btn } from '../ui'
 import { useData, type Call, type Row } from './common'
-import type { Choices } from '../sync/preferences'
-export type { Choices }
+import type { Choices, NewChoices } from '../sync/preferences'
+export type { NewChoices }
 const kinds = { local: '本地目录和文件', git: 'Git 仓库', wiki: '拉取脚本' }
 type Kind = keyof typeof kinds
 type Key = keyof Choices
@@ -14,6 +14,7 @@ const options = {
   frequency: { auto: '自动', hourly: '每小时', daily: '每天', off: '仅手动' },
 }
 type Data = Record<Scope, Choices> & {
+  followers?: Record<'type' | 'library', Record<Key, number>>
   effective: Choices
   plans: number
   activePlans: number
@@ -34,7 +35,7 @@ function Fields({
   kind: Kind
   prefix: string
   data: Data
-  value: Choices
+  value: NewChoices
   scope: Scope
   change: (key: Key, v: Choices[Key]) => void
   disabled?: boolean
@@ -92,8 +93,8 @@ export function NewPreferences({
 }: {
   call: Call
   kind: Kind
-  value: Choices
-  change: (v: Choices) => void
+  value: NewChoices
+  change: (v: NewChoices) => void
 }) {
   const { value: data, error } = useData(call, 'source.preferences', { kind })
   return (
@@ -107,10 +108,10 @@ export function NewPreferences({
             prefix="新来源"
             data={data}
             scope="source"
-            value={value}
-            change={(key, v) => change({ ...value, [key]: v })}
+            value={{ ...data.suggested, ...value }}
+            change={(key, v) => change({ ...value, [key]: v ?? null })}
           />
-          <p className="hint">手动选择将用于各库同类来源，保留库偏好和来源例外。</p>
+          <p className="hint">选择会预填到以后的同类来源，不修改已有来源。选择“跟随”可清除建议。</p>
         </>
       )}
     </details>
@@ -131,7 +132,7 @@ function Editor({
   version?: number
 }) {
   const [epoch, reload] = useState(0)
-  const load = useData(call, 'source.preferences', { kind, id }, version + epoch)
+  const load = useData(call, 'source.preferences', { kind, id, showFollowers: !id }, version + epoch)
   const [saved, set] = useState<{ data: Data; key: string }>()
   const [pending, retain] = useState<Row>()
   const [saving, wait] = useState(false)
@@ -142,7 +143,7 @@ function Editor({
     report('')
     retain(patch)
     try {
-      set({ data: await call('source.preference', patch), key: load.key })
+      set({ data: await call('source.preference', { ...patch, showFollowers: !id }), key: load.key })
       retain(undefined)
     } catch (e: any) {
       report(e.message || '保存失败')
@@ -168,6 +169,13 @@ function Editor({
               {scopes[scope]}
               {scope === 'type' ? ' · 所有知识库' : ''}
             </strong>
+          )}
+          {scope !== 'source' && data.followers && (
+            <small>
+              跟随{scopes[scope]}的设置 ·{' '}
+              {kind !== 'wiki' && '更新频率 ' + data.followers[scope].frequency + ' 个来源 · '}本机识别{' '}
+              {data.followers[scope].ocr} 个来源
+            </small>
           )}
           <Fields
             prefix={scopes[scope]}

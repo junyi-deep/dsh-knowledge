@@ -9,6 +9,8 @@ export const preferenceKind = z.enum(['local', 'git', 'wiki'])
 const frequency = z.enum(['auto', 'hourly', 'daily', 'off'])
 export const choices = z.strictObject({ ocr: z.boolean().optional(), frequency: frequency.optional() })
 export type Choices = z.infer<typeof choices>
+const newChoices = z.strictObject({ ocr: z.boolean().nullish(), frequency: frequency.nullish() })
+export type NewChoices = z.infer<typeof newChoices>
 type Kind = z.infer<typeof preferenceKind>
 type Key = keyof Choices
 
@@ -74,21 +76,50 @@ export function saveChoice(
   )
 }
 
+// A suggestion is input for the next new source, never a fallback for
+// existing ones. Copy it to the new source only where no library choice wins.
+function suggestions(db: DB, kind: Kind, library: Choices): Choices {
+  const row = db.one("SELECT * FROM kb_preferences WHERE l='' AND kind=? AND source='suggestion'", kind)
+  return {
+    ...(library.ocr === undefined && row?.ocr != null ? { ocr: !!row.ocr } : {}),
+    ...(library.frequency === undefined && row?.frequency ? { frequency: row.frequency } : {}),
+  }
+}
 export function onSourceSave(db: SyncStore, s: Source, data: unknown) {
-  const prefs = choices.parse(data)
+  const prefs = newChoices.parse(data)
   const {
     id,
     libraryId: l,
     config: { kind },
   } = s
+  const suggested = s.revision ? {} : suggestions(db, kind, preferences(db, l, kind).library)
   for (const key of ['ocr', 'frequency'] as const) {
     const value = prefs[key]
-    if (value === undefined) continue
-    if (!s.revision) {
-      saveChoice(db, '', kind, '', key, value)
-      if (preferences(db, l, kind).effective[key] === value) continue
-    }
-    saveChoice(db, l, kind, id, key, value)
+    if (!s.revision && value !== undefined) saveChoice(db, '', kind, 'suggestion', key, value)
+    const setting = value === undefined ? suggested[key] : value
+    if (setting !== undefined) saveChoice(db, l, kind, id, key, setting)
+  }
+}
+
+function followers(db: SyncStore, l: string, kind: Kind) {
+  // Count sources that inherit each setting. An explicit schedule, including
+  // a paused one, owns the frequency independently of the general default.
+  const row = db.one(
+    `SELECT
+    count(*) FILTER(WHERE a.libraryId=? AND o.ocr IS NULL) AS libraryOCR,
+    count(*) FILTER(WHERE o.ocr IS NULL AND b.ocr IS NULL) AS typeOCR,
+    count(*) FILTER(WHERE a.libraryId=? AND o.frequency IS NULL AND NOT EXISTS (SELECT 1 FROM sync_schedules WHERE sourceId=a.id)) AS libraryFrequency,
+    count(*) FILTER(WHERE o.frequency IS NULL AND b.frequency IS NULL AND NOT EXISTS (SELECT 1 FROM sync_schedules WHERE sourceId=a.id)) AS typeFrequency
+    FROM sync_sources a LEFT JOIN kb_preferences o ON (o.l,o.kind,o.source)=(a.libraryId,a.kind,a.id)
+    LEFT JOIN kb_preferences b ON (b.l,b.kind,b.source)=(a.libraryId,a.kind,'')
+    WHERE a.kind=? AND a.deleted=0`,
+    l,
+    l,
+    kind,
+  )!
+  return {
+    library: { ocr: row.libraryOCR, frequency: row.libraryFrequency },
+    type: { ocr: row.typeOCR, frequency: row.typeFrequency },
   }
 }
 
@@ -112,6 +143,10 @@ export function readPreferences(db: SyncStore, l: string, x: Row) {
       : undefined
   return {
     ...prefs,
+    ...(!src && {
+      suggested: suggestions(db, kind, prefs.library),
+      followers: x.showFollowers ? followers(db, l, kind) : undefined,
+    }),
     nextAt: job ? nextCheck({ ...job, frequency: prefs.effective.frequency }) : undefined,
     plans: plans?.n || 0,
     activePlans: plans?.active || 0,
@@ -129,6 +164,7 @@ export function editPreference(db: SyncStore, l: string, x: Row) {
   const old = current[scope][key] ?? null
   if (old === value) return current
   ensure(x.expected === undefined || x.expected === old, '此项已在其他窗口修改，请重新打开设置')
+  if (scope === 'type') saveChoice(db, '', kind, 'suggestion', key, null)
   saveChoice(db, scope === 'type' ? '' : l, kind, x.id || '', key, value)
   db.bump(l)
   return readPreferences(db, l, x)

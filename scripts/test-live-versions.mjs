@@ -12,7 +12,7 @@ await runSession([
     await click('创建')
     await click('添加资料')
     await page.getByLabel('选择本地文档').setInputFiles(file(Buffer.from('首版 NOVA701')))
-    await click('确认加入本库')
+    await click('查看已添加的资料')
     const reader = page.locator('.k-reader')
     await reader.getByText(/NOVA701/).waitFor()
     const replace = async (bytes) => {
@@ -34,7 +34,7 @@ await runSession([
       ...file(Buffer.from('首版 NOVA701')),
       name: '留档.txt',
     })
-    await click('确认加入本库')
+    await click('查看已添加的资料')
     await reader.getByText(/NOVA701/).waitFor()
     await click('关闭详情')
     await click('打开「结算.txt」')

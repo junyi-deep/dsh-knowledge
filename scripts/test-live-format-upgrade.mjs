@@ -59,7 +59,7 @@ try {
           mimeType: 'application/octet-stream',
           buffer: Buffer.from('FORMAT:紫檀试件'),
         })
-        await click('确认加入本库')
+        await click('查看已添加的资料')
         await page.locator('.k-parts').getByText('第 1 节').waitFor()
         assert.equal(await button('使用系统默认应用打开原件').count(), 0)
       },

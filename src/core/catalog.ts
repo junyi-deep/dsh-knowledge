@@ -328,6 +328,37 @@ export class Catalog {
       s.touch(l, 'source.' + status, id)
     })
   }
+  private createLibrary(id: string, name: string) {
+    const s = this.s
+    s.run('INSERT INTO kb_libraries(id,name,created) VALUES(?,?,?)', id, name, Date.now())
+    s.run('INSERT INTO kb_locations VALUES(?,?)', id, s.paths.library(id))
+    this.engine.initialize(id)
+    s.touch(id, 'library.create', id)
+    return s.lib(id)
+  }
+  // Staging needs a stable path and an identity for source reviews. Reserve
+  // only a host-generated ID. The first receipt publishes it in the same
+  // transaction as the source or managed original, including session links.
+  reserveLibrary(session = '') {
+    const id = uid()
+    this.s.run('DELETE FROM kb_first WHERE created<?', Date.now() - 86400000)
+    this.s.run('INSERT INTO kb_first VALUES(?,?,?)', id, session, Date.now())
+    return { id }
+  }
+  reserved(id: string, session = '') {
+    return !!this.s.one('SELECT 1 FROM kb_first WHERE id=? AND session=?', id, session)
+  }
+  publishLibrary(id: string, session = '') {
+    const s = this.s
+    if (!this.reserved(id, session)) return s.lib(id)
+    if (!session && s.one('SELECT 1 FROM kb_libraries WHERE deleted=0 LIMIT 1'))
+      fail('已有知识库，请选择目标库后再添加。')
+    let name = '个人资料',
+      n = 2
+    while (s.one('SELECT 1 FROM kb_libraries WHERE name=?', name)) name = '个人资料 ' + n++
+    s.run('DELETE FROM kb_first WHERE id=?', id)
+    return this.createLibrary(id, name)
+  }
   tax(op: string, i: Row): any {
     const s = this.s,
       l = i.libraryId
@@ -349,15 +380,7 @@ export class Catalog {
       )
       return { items: items.slice(0, n), more: items.length > n }
     }
-    if (op === 'library.create') {
-      const id = uid(),
-        name = required(i.name, 64)
-      s.run('INSERT INTO kb_libraries(id,name,created) VALUES(?,?,?)', id, name, Date.now())
-      s.run('INSERT INTO kb_locations VALUES(?,?)', id, s.paths.library(id))
-      this.engine.initialize(id)
-      s.touch(id, op, id)
-      return s.lib(id)
-    }
+    if (op === 'library.create') return this.createLibrary(uid(), required(i.name, 64))
     const lib = s.lib(l)
     if (op === 'retrieval.get') return retrievalSettings(s, l)
     if (op === 'retrieval.save') return saveRetrieval(s, l, i)

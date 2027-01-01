@@ -67,7 +67,6 @@ await runSession([
     await page
       .getByLabel('选择本地文档')
       .setInputFiles({ name: '扫描手册.pdf', mimeType: 'application/pdf', buffer: raster(24) })
-    await click('确认加入本库')
     await click('查看已添加的资料')
     if (await button('关闭详情').isVisible()) await click('关闭详情')
     await click('知识库设置')
