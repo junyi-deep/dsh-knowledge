@@ -111,7 +111,14 @@ try {
         await click('打开组件下载网络设置')
         await toggle.click()
         await click('保存网络设置')
-        await page.getByRole('alert').filter({ hasText: 'SHA-256' }).waitFor({ timeout: 30000 })
+        // Keep serving corrupt bytes until automatic retries stop. Otherwise
+        // the next attempt's mirror and fallback can straddle the reset below.
+        await page
+          .getByRole('alert')
+          .filter({ hasText: 'SHA-256', hasNotText: '稍后自动重试' })
+          .waitFor({ timeout: 60000 })
+        assert(requests.length >= 4, '校验失败后应自动重试项目镜像和上游')
+        assert(requests[0].url.startsWith('/junyi-deep/dsh-knowledge/releases/download/'))
         assert(requests.some((r) => r.host === 'release-assets.githubusercontent.com'))
         assert(requests.some((r) => r.url.startsWith('/xerj-org/xerj/releases/download/')))
         assert.equal(await field('搜索知识库、来源或路径').count(), 0)
