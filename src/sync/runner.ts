@@ -126,6 +126,7 @@ export class Runner {
     return (
       !!this.starting ||
       !!this.active.size ||
+      !!this.db.one('SELECT 1 FROM sync_batch_sources WHERE runId IS NULL AND skipped IS NULL LIMIT 1') ||
       // Match the partial sync_one_writer index so migration checks don't
       // traverse a large history of finished jobs.
       !!this.db.one(
@@ -165,17 +166,59 @@ export class Runner {
     this.wake()
     return { id }
   }
-  enqueue(source: Source, reason: string, plan?: Row, due?: number, decision?: Decision, reviewed?: string) {
+  reinclude(l: string, id: string) {
+    if (!this.db.one('SELECT 1 FROM sync_reinclude WHERE sourceId=?', id)) return
+    const source = this.db.source(l, id)
+    const paused = this.db.one(
+      'SELECT count(*) n,sum(enabled) active FROM sync_schedules WHERE sourceId=?',
+      id,
+    )
+    let message = !source.enabled
+      ? '来源已停用'
+      : !source.proof || source.reconnect != null
+        ? '等待重新连接'
+        : source.config.kind === 'wiki'
+          ? '请单独执行脚本核对原件'
+          : paused?.n && !paused.active
+            ? '计划已暂停，请单独同步'
+            : ''
+    if (!message) {
+      // A queued scan has not read exclusions yet. A running one may already
+      // have passed these files, so share a single follow-up across requests.
+      try {
+        if (!this.db.one("SELECT 1 FROM sync_runs WHERE sourceId=? AND status='queued'", id))
+          this.enqueue(source, 'reinclude')
+      } catch (e) {
+        message = describeFailure(e)
+      }
+    }
+    if (message) this.db.run('UPDATE sync_reinclude SET message=? WHERE sourceId=?', message, id)
+    this.db.bump(l)
+  }
+  review(source: Source, held: string, skip: boolean) {
+    ensure(
+      source.config.kind === 'wiki' && !!held && this.held(source.id) === held && !this.active.has(held),
+      '记录已变更，请重新核对',
+    )
+    this.db.run('DELETE FROM sync_holds WHERE sourceId=?', source.id)
+    this.db.run(
+      "UPDATE sync_runs SET status='canceled',message=? WHERE id=?",
+      skip ? '已核对，跳过本次' : '已核对，另行执行一次',
+      held,
+    )
+    this.db.bump(source.libraryId)
+    this.wake()
+  }
+  enqueue(source: Source, reason: string, plan?: Row, due?: number, decision?: Decision) {
     ensure(source.enabled && source.proof, '来源已停用或需要重新确认')
     const now = Date.now()
     const held = this.held(source.id)
     if (held) {
       if (this.active.has(held)) return { id: held, merged: true }
-      ensure(held === reviewed && reason === 'manual' && !this.active.has(held), unknownScript)
-      this.db.run('DELETE FROM sync_holds WHERE sourceId=?', source.id)
+      throw new SyncFailure(unknownScript)
     }
     // Repeated clicks on the same run do not queue a second script or full scan.
-    if (!due && !decision && (reason === 'manual' || reason === 'initial')) {
+    if (!due && !decision && (reason === 'manual' || reason === 'initial' || reason === 'batch')) {
       const active = this.db.one("SELECT id FROM sync_runs WHERE sourceId=? AND status='running'", source.id)
       if (active) return { id: active.id, merged: true }
     }
@@ -206,7 +249,7 @@ export class Runner {
         plan?.rule.retries ?? 3,
         decision ? JSON.stringify(decision) : null,
       )
-    } else if (!due) {
+    } else if (!due && reason !== 'batch') {
       this.db.run(
         "UPDATE sync_runs SET readyAt=CASE WHEN message LIKE '%限流%' THEN readyAt ELSE ? END,reason=? WHERE id=?",
         now,
@@ -228,9 +271,12 @@ export class Runner {
   // schedules is withdrawn only when none of its original schedules remain.
   withdrawPaused() {
     const rows = this.db.rows(`SELECT id,libraryId FROM sync_runs r
-      WHERE status='queued' AND reason IN ('schedule','catchup')
-      AND NOT EXISTS(SELECT 1 FROM sync_schedules p WHERE p.sourceId=r.sourceId AND p.enabled=1
-        AND (p.id=r.scheduleId OR p.id IN (SELECT scheduleId FROM sync_merged_plans WHERE runId=r.id)))`)
+      WHERE status='queued' AND (
+        (reason IN ('schedule','catchup')
+         AND NOT EXISTS(SELECT 1 FROM sync_schedules p WHERE p.sourceId=r.sourceId AND p.enabled=1
+          AND (p.id=r.scheduleId OR p.id IN (SELECT scheduleId FROM sync_merged_plans WHERE runId=r.id))))
+        OR (reason IN ('batch','reinclude') AND EXISTS(SELECT 1 FROM sync_schedules p WHERE p.sourceId=r.sourceId)
+         AND NOT EXISTS(SELECT 1 FROM sync_schedules p WHERE p.sourceId=r.sourceId AND p.enabled=1)))`)
     for (const row of rows) {
       this.db.run(
         "UPDATE sync_runs SET status='canceled',ended=?,message='计划已暂停或移除' WHERE id=?",
@@ -306,6 +352,48 @@ export class Runner {
     this.active.set(row.id, { sourceId: source.id, controller, finished })
     void finished.catch(() => {})
   }
+  // The panel submits one durable scope. Dispatch bounded chunks on the host so
+  // closing it cannot interrupt a batch or change the sources in that scope.
+  private dispatch(now: number) {
+    const rows = this.db.rows(`SELECT b.*,s.enabled,s.kind,s.reconnect,s.revision currentRevision,s.deleted,
+      s.proof<>'' verified,
+      EXISTS(SELECT 1 FROM sync_holds WHERE sourceId=b.sourceId) held,
+      EXISTS(SELECT 1 FROM sync_schedules WHERE sourceId=b.sourceId) AND
+      NOT EXISTS(SELECT 1 FROM sync_schedules WHERE sourceId=b.sourceId AND enabled=1) paused
+      FROM sync_batch_sources b LEFT JOIN sync_sources s ON s.libraryId=b.libraryId AND s.id=b.sourceId
+      WHERE b.runId IS NULL AND b.skipped IS NULL ORDER BY b.created LIMIT 50`)
+    for (const t of rows) {
+      let reason =
+        t.deleted || t.currentRevision !== t.revision
+          ? '来源已变更'
+          : !t.verified || t.reconnect != null
+            ? '待重连'
+            : !t.enabled
+              ? '已停用'
+              : t.held
+                ? '脚本结果待核对'
+                : !t.named && (t.paused || t.kind === 'wiki')
+                  ? '脚本或已暂停来源需逐项勾选'
+                  : ''
+      let runId
+      if (!reason) {
+        try {
+          runId = this.enqueue(this.db.source(t.libraryId, t.sourceId), t.named ? 'manual' : 'batch').id
+        } catch (err) {
+          reason = describeFailure(err)
+        }
+      }
+      this.db.run(
+        'UPDATE sync_batch_sources SET skipped=?,runId=? WHERE batch=? AND sourceId=?',
+        reason || null,
+        runId || null,
+        t.batch,
+        t.sourceId,
+      )
+      this.db.bump(t.libraryId)
+    }
+    return rows.length === 50 ? now + 20 : Infinity
+  }
   private tick() {
     if (!this.running) return
     const now = Date.now()
@@ -314,7 +402,7 @@ export class Runner {
       const automatic = this.db.tx(() => {
         const next = this.automatic.tick(now, (source) => this.enqueue(source, 'automatic'))
         this.due(now)
-        return next
+        return Math.min(next, this.dispatch(now))
       })
       delay = Math.min(delay, automatic - now)
       while (this.active.size < 3) {
@@ -324,6 +412,10 @@ export class Runner {
       }
       if (now - this.lastCleanup > day) {
         this.db.tx(() => {
+          this.db.run(
+            'DELETE FROM sync_batch_sources WHERE created<? AND (skipped IS NOT NULL OR runId IS NOT NULL)',
+            now - day,
+          )
           this.db.run('DELETE FROM sync_requests WHERE created<?', now - 30 * day)
           this.db.run('DELETE FROM sync_triggers WHERE scheduledAt<?', now - 30 * day)
           this.db.run(
@@ -398,9 +490,14 @@ export class Runner {
       const blockedIds = new Set(blocked.map((p) => p.id)),
         keys = new Set(blocked.map((p) => p.key))
       const identities = new Set(blocked.map((p) => p.identity).filter(Boolean))
-      const previous = (
-        this.db.rows('SELECT * FROM ' + this.db.mediaDocs() + ' WHERE sourceId=?', source.id) as Mapping[]
-      ).filter((p) => !blockedIds.has(p.id))
+      const mappings = this.db.rows(
+        'SELECT * FROM ' + this.db.mediaDocs() + ' WHERE sourceId=?',
+        source.id,
+      ) as Mapping[]
+      const previous = mappings.filter((p) => !blockedIds.has(p.id))
+      const pending = new Set(
+        this.db.rows('SELECT id FROM sync_reinclude WHERE sourceId=?', source.id).map((r) => r.id),
+      )
       const credential = config.credential ? await this.env.resolveCredential(config.credential) : undefined
       ensure(!config.credential || credential, '凭据未配置，请检查凭据引用')
       signal.throwIfAborted()
@@ -446,6 +543,29 @@ export class Runner {
         }
         const device = this.db.one('SELECT device FROM sync_devices WHERE sourceId=?', source.id)
         ensure(!device || device.device === snapshot.device, '来源设备已变化，请重新连接原设备或添加新来源')
+      }
+      const restoring = new Set<string>()
+      if (pending.size) {
+        const keysSeen = new Set<string>(),
+          identitiesSeen = new Set<string>()
+        for (const file of snapshot.rows) {
+          if (file.removed) continue
+          keysSeen.add(file.key)
+          if (file.previous && !file.uncertain) keysSeen.add(file.previous)
+          if (file.identity && config.kind === 'local') identitiesSeen.add(file.identity)
+        }
+        for (const p of mappings) {
+          if (
+            !blockedIds.has(p.id) ||
+            !pending.has(p.id) ||
+            (!keysSeen.has(p.key) && !identitiesSeen.has(p.identity))
+          )
+            continue
+          restoring.add(p.id)
+          keys.delete(p.key)
+          identities.delete(p.identity)
+          previous.push({ ...p, status: 'missing' })
+        }
       }
       const moves = new Map<string, string>()
       if (config.kind === 'git' && blocked.length) {
@@ -550,7 +670,7 @@ export class Runner {
                   old &&
                   old.key === doc.key &&
                   old.revision === doc.revision &&
-                  old.status === doc.status &&
+                  (restoring.has(doc.id) ? doc.status === 'deleted' : old.status === doc.status) &&
                   old.hash === doc.hash &&
                   old.identity === doc.identity &&
                   latest?.get(doc.id) === result.guards?.get(doc.id)
@@ -567,6 +687,7 @@ export class Runner {
         for (const { mapping, item, body, inline, checksum } of docs) {
           const encoded = body ? readFileSync(body, 'utf8') : inline
           if (body) ensure(encoded && digest(encoded) === checksum, '同步期间暂存文件发生变化，请重试')
+          if (restoring.has(item.id)) item.reincluding = item.restoring = true
           if (mapping.failed) item.failedMapping = mapping
           ingest(encoded ? { ...item, ...JSON.parse(encoded), runId: row.id } : item)
           if (mapping.status === 'deleted' && config.kind !== 'wiki') mapping.key = '.retired/' + mapping.id
@@ -598,6 +719,13 @@ export class Runner {
             +(snapshot.cursor !== source.cursor),
           )
         this.db.run('UPDATE sync_sources SET cursor=? WHERE id=?', snapshot.cursor ?? null, source.id)
+        if (pending.size)
+          this.db.run(
+            `UPDATE sync_reinclude SET message=? WHERE sourceId=? AND id IN (SELECT value FROM json_each(?))`,
+            snapshot.full ? '未找到原件，请核对位置与收录范围' : '本次增量未返回原件，等待核对',
+            source.id,
+            JSON.stringify([...pending]),
+          )
         this.env.sourceCommitted?.(source, snapshot.cursor, snapshot.rows)
         const retried =
           row.decision && JSON.parse(row.decision).retryErrors ? this.env.retryMedia?.(l, source.id) : 0

@@ -103,8 +103,9 @@ export function readPreferences(db: SyncStore, l: string, x: Row) {
   const job =
     src?.enabled && src.proof && !plans?.n
       ? db.one(
-          `SELECT s.id,s.kind,s.updated,r.ended,r.status,r.message,a.changedAt
+          `SELECT s.id,s.kind,s.updated,r.ended,r.status,r.message,a.changedAt,u.resumed
       FROM sync_sources s LEFT JOIN sync_runs r ON r.id=s.latestId
+      LEFT JOIN sync_resumed u ON u.sourceId=s.id
       LEFT JOIN sync_auto a ON a.sourceId=s.id WHERE s.id=?`,
           src.id,
         )

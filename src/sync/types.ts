@@ -66,6 +66,7 @@ export type Item = {
   requestOCR?: boolean
   /** Validated image, ready to enter the existing media queue without a text layer. */
   restoring?: boolean
+  reincluding?: boolean
   pendingImage?: boolean
   failedMapping?: import('./collect.ts').Mapping
   description?: string

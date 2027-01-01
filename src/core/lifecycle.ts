@@ -323,9 +323,16 @@ export function reinclude(c: Catalog, i: Row) {
   if (p.status !== 'excluded') fail('资料已重新收录')
   const src = s.one('SELECT * FROM sync_sources WHERE libraryId=? AND id=? AND deleted=0', l, p.sourceId)
   if (!src) fail('知识源已移除')
-  s.run("UPDATE sync_docs SET status='missing' WHERE sourceId=? AND id=?", src.id, id)
-  s.run('UPDATE kb_lifecycle SET removed=? WHERE libraryId=? AND id=?', discardNow, l, id)
-  publish(c, p, 'deleted')
+  // The excluded version stays inaccessible until a scan of the current
+  // source actually finds and validates the requested original.
+  s.run(
+    `INSERT INTO sync_reinclude(sourceId,id,version,message) VALUES(?,?,?,'等待核对原件')
+    ON CONFLICT(sourceId,id) DO UPDATE SET version=excluded.version,message=excluded.message`,
+    src.id,
+    id,
+    p.version,
+  )
+  s.touch(l, 'item.reinclude', id)
   return { sourceId: src.id, enabled: src.enabled }
 }
 

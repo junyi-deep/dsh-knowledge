@@ -81,7 +81,7 @@ await runSession(
       await button('查看知识源').waitFor({ timeout: 60000 })
       await click('查看知识源')
       await click('查看知识源详情 旧来源')
-      await click('编辑配置')
+      await click('来源设置')
       await options(page)
       assert(!(await semantic(page).isChecked()))
       await click('检查来源范围与可读资料')

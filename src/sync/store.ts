@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS sync_sources(
   proof TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,revision INTEGER NOT NULL DEFAULT 1,
   lease INTEGER NOT NULL DEFAULT 0,cursor TEXT,latestId TEXT,updated INTEGER NOT NULL,deleted INTEGER DEFAULT 0,
   UNIQUE(libraryId,id));
+CREATE TABLE IF NOT EXISTS sync_resumed(
+  sourceId TEXT PRIMARY KEY REFERENCES sync_sources(id) ON DELETE CASCADE, resumed INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sync_auto(
   sourceId TEXT PRIMARY KEY REFERENCES sync_sources(id) ON DELETE CASCADE,changedAt INTEGER NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS sync_name ON sync_sources(libraryId,name) WHERE deleted=0;
@@ -23,6 +25,9 @@ CREATE TABLE IF NOT EXISTS sync_docs(
   sourceId TEXT NOT NULL REFERENCES sync_sources(id),id TEXT NOT NULL,key TEXT NOT NULL,
   revision TEXT NOT NULL,hash TEXT,identity TEXT,remote TEXT,title TEXT,location TEXT,
   path TEXT,url TEXT,status TEXT,metadata TEXT,PRIMARY KEY(sourceId,id),UNIQUE(sourceId,key));
+CREATE TABLE IF NOT EXISTS sync_reinclude(
+  sourceId TEXT,id TEXT,version INTEGER,message TEXT,PRIMARY KEY(sourceId,id),
+  FOREIGN KEY(sourceId,id) REFERENCES sync_docs(sourceId,id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS sync_wiki_versions(
   sequence INTEGER PRIMARY KEY,sourceId TEXT NOT NULL REFERENCES sync_sources(id),
   key TEXT NOT NULL,revision TEXT NOT NULL,hash TEXT NOT NULL,UNIQUE(sourceId,key,revision));
@@ -63,6 +68,10 @@ CREATE TABLE IF NOT EXISTS sync_triggers(
   scheduleId TEXT,scheduledAt INTEGER,runId TEXT,PRIMARY KEY(scheduleId,scheduledAt));
 CREATE TABLE IF NOT EXISTS sync_merged_plans(
   scheduleId TEXT,runId TEXT REFERENCES sync_runs(id),PRIMARY KEY(scheduleId,runId));
+CREATE TABLE IF NOT EXISTS sync_batch_sources(
+  libraryId TEXT, batch TEXT, sourceId TEXT, revision INTEGER, named INTEGER, created INTEGER,
+  runId TEXT, skipped TEXT, PRIMARY KEY(batch,sourceId));
+CREATE INDEX IF NOT EXISTS sync_batch_due ON sync_batch_sources(created) WHERE runId IS NULL AND skipped IS NULL;
 CREATE TABLE IF NOT EXISTS sync_requests(
   libraryId TEXT,id TEXT,hash TEXT,result TEXT,created INTEGER,PRIMARY KEY(libraryId,id));
 `
@@ -70,7 +79,9 @@ CREATE TABLE IF NOT EXISTS sync_requests(
 const policies = {
   source: {
     from: 'sync_sources s LEFT JOIN sync_runs r ON r.id=s.latestId',
-    select: `(SELECT h.runId FROM sync_holds h JOIN sync_runs u ON u.id=h.runId WHERE h.sourceId=s.id AND u.status<>'running') held,s.id,s.libraryId,s.revision,s.name,s.kind,s.enabled,s.reconnect,s.updated,r.status,r.message,r.ended,r.id AS runId,
+    select: `(SELECT h.runId FROM sync_holds h JOIN sync_runs u ON u.id=h.runId WHERE h.sourceId=s.id AND u.status<>'running') held,s.id,s.libraryId,s.revision,s.name,s.kind,s.enabled,s.reconnect,s.updated,json_extract(s.config,'$.location') AS location,
+    CASE WHEN s.kind='git' THEN json_extract(s.config,'$.branch') END AS branch,
+    (SELECT succeeded.ended FROM sync_runs succeeded WHERE succeeded.sourceId=s.id AND succeeded.status='success' ORDER BY succeeded.created DESC,succeeded.id DESC LIMIT 1) AS lastSuccess,r.status,r.message,r.ended,r.id AS runId,
     (SELECT count(*) FROM sync_schedules WHERE sourceId=s.id AND enabled=1) AS plans`,
     order: ["CASE WHEN r.status='failed' THEN 0 WHEN r.status='running' THEN 1 ELSE 2 END", 's.name', 's.id'],
   },
@@ -82,6 +93,7 @@ const policies = {
   run: {
     from: 'sync_runs r JOIN sync_sources s ON s.id=r.sourceId',
     select: `r.id,r.sourceId,r.scheduleId,r.created,r.started,r.ended,r.reason,r.status,r.message,r.phase,r.attempt,r.readyAt,
+    json_extract(r.diff,'$.counts') AS counts,
     r.configRev AS revision,s.name,s.kind,s.enabled,s.deleted`,
     order: ['r.created', 'r.id'],
   },
@@ -231,7 +243,7 @@ export class SyncStore {
           ? "p.name||' '||s.name"
           : view === 'run'
             ? "s.name||' '||r.message||' '||r.id"
-            : 's.name'
+            : "s.name||' '||json_extract(s.config,'$.location')||' '||coalesce(json_extract(s.config,'$.branch'),'')"
       add('instr(lower(' + field + '), lower(?))>0', query)
     }
     if (status === 'enabled' || status === 'paused') {
@@ -239,6 +251,10 @@ export class SyncStore {
       terms.push(alias + '.enabled=' + (status === 'enabled' ? '1' : '0'))
     } else if (status) add('r.status=?', status)
     if (outcome) add('r.status=?', outcome)
+    const total =
+      view === 'source' && !freeze && input.count
+        ? this.one('SELECT count(*) AS n FROM ' + from + ' WHERE ' + terms.join(' AND '), ...values)?.n
+        : undefined
     if (freeze) {
       // Filtering the selected IDs before freezing keeps page operations bounded
       // even when the history contains millions of successful runs.
@@ -329,9 +345,10 @@ export class SyncStore {
       }
     }
     for (const item of items) {
+      if (view === 'run' && item.counts) item.counts = JSON.parse(item.counts)
       if (view === 'schedule') item.rule = JSON.parse(item.rule)
       order.forEach((_, i) => delete item['key' + i])
     }
-    return { items, nextCursor, revision, countState: 'unknown' }
+    return { items, nextCursor, revision, total, countState: total === undefined ? 'unknown' : 'exact' }
   }
 }
