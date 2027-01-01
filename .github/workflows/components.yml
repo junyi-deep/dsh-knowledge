@@ -1,5 +1,14 @@
 name: Verify offline components
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      filename:
+        type: string
+        required: true
+      sha256:
+        type: string
+        required: true
 permissions:
   contents: read
 jobs:
@@ -35,7 +44,13 @@ jobs:
           node scripts/dsh-components.mjs manifest
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
-      - name: Build and identify plugin
+      - uses: actions/download-artifact@v4
+        if: inputs.filename
+        with:
+          name: plugin-candidate
+          path: .cache/candidate
+      - name: Build and identify plugin on manual runs
+        if: ${{ !inputs.filename }}
         run: |
           pnpm build
           npm pack --ignore-scripts --json
@@ -46,4 +61,8 @@ jobs:
         run: node scripts/dsh-components.mjs cache .cache/components
       # Never upload components. Only the package hash and test outcome belong in the log.
       - name: Install plugin and test recovery and offline activation in isolated DSH
-        run: node scripts/test-sessions.mjs --package candidate.tgz components component-offline
+        env:
+          DSH_TEST_SHA256: ${{ inputs.sha256 }}
+          DSH_TEST_PACKAGE: ${{ inputs.filename && format('.cache/candidate/{0}', inputs.filename) || 'candidate.tgz' }}
+        shell: bash
+        run: node scripts/test-sessions.mjs --package "$DSH_TEST_PACKAGE" components component-offline
