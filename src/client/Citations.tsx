@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { Btn, Modal } from '../ui'
 import { type Shared, type Row, useData, Save, Paged } from './common'
 import { Lifecycle } from './Lifecycle'
@@ -27,8 +27,18 @@ export function RecentCitations({
   const other = hits.filter((r) => !cited.includes(r))
   const context = { libraryId: hit?.libraryId, sessionId, ticket: hit?.ticket, docId: hit?.id }
   const active = hit && hits.some((r) => r.ticket === hit.ticket)
+  // Reconnecting storage can reactivate the same dialog without a new click.
+  const requested = useRef(0)
+  const read = useCallback<Shared['call']>(
+    (op, input, signal) => {
+      const userRead = requested.current !== visit
+      requested.current = visit
+      return call(op, { ...input, userRead }, signal)
+    },
+    [call, visit],
+  )
   const { value, error } = useData(
-    call,
+    read,
     active && !message ? 'grant.citation' : '',
     { ...context, expanded },
     visit,

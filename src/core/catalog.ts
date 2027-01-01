@@ -12,6 +12,7 @@ import {
   removeLibrary,
   lifecycle,
   recordStatus,
+  recordUse,
   visibility,
   filterLifecycle,
   expireDue,
@@ -856,7 +857,7 @@ export class Catalog {
       fail('版本已更新，无法核对原文')
     if (p.status === 'missing') fail('当前收录范围内无法复核原文')
     const v = s.version(l, id, revision || p.revision)
-    s.run('UPDATE kb_lifecycle SET used=? WHERE libraryId=? AND id=?', Date.now(), l, id)
+    recordUse(s, l, id)
     const { folderId, star, ...doc } = p
     return {
       ...doc,
@@ -1378,12 +1379,7 @@ export class Catalog {
         if (!grant.raw) continue
         fragment = readExcerpt(this.s, actor, grant, ticket, i)
         if (fragment) {
-          this.s.run(
-            'UPDATE kb_lifecycle SET used=? WHERE libraryId=? AND id=?',
-            Date.now(),
-            grant.libraryId,
-            fragment.page.docId,
-          )
+          recordUse(this.s, grant.libraryId, fragment.page.docId)
           break
         }
       }
