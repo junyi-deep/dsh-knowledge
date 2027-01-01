@@ -149,8 +149,13 @@ export function respond(res, body, block) {
   res.end()
 }
 
-export function modelServer({ generator = process.env.DSH_TEST_GENERATOR, observe = () => {} } = {}) {
+export function modelServer({
+  generator = process.env.DSH_TEST_GENERATOR,
+  observe = () => {},
+  subagent,
+} = {}) {
   const run = backend(generator)
+  let delegated = false
   return createServer(async (req, res) => {
     if (req.headers.origin || req.headers['x-api-key'] !== 'synthetic-test') return res.writeHead(403).end()
     if (req.method === 'GET' && req.url === '/models') {
@@ -172,6 +177,26 @@ export function modelServer({ generator = process.env.DSH_TEST_GENERATOR, observ
       const input = envelope(body)
       const autoTitle =
         input.kind === 'text' && input.prompt.startsWith('Generate the session title from this JSON array')
+      // Only the opt-in local fixture can request one synthetic child.
+      // Keep the generator's knowledge-only tool allowlist unchanged.
+      if (
+        !generator &&
+        subagent &&
+        !delegated &&
+        input.kind === 'agent' &&
+        input.prompt.includes(subagent.trigger) &&
+        body.tools.some((tool) => tool.name === 'subagent')
+      ) {
+        delegated = true
+        const block = {
+          type: 'tool_use',
+          id: 'call_' + randomUUID(),
+          name: 'subagent',
+          input: { description: '核对会话隔离', prompt: subagent.prompt },
+        }
+        await observe(input, block, body.model)
+        return respond(res, body, block)
+      }
       const output = autoTitle ? 'Synthetic fixture' : await run(input, control.signal)
       const block = blockFor(output, input.tools)
       control.signal.throwIfAborted()
