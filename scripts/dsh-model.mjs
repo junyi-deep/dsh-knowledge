@@ -200,7 +200,7 @@ export function modelServer({
       const output = autoTitle ? 'Synthetic fixture' : await run(input, control.signal)
       const block = blockFor(output, input.tools)
       control.signal.throwIfAborted()
-      observe(input, block, body.model)
+      await observe(input, block, body.model)
       respond(res, body, block)
     } catch {
       if (!res.destroyed)
