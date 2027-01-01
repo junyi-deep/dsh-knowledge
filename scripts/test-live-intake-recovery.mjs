@@ -7,13 +7,21 @@ const large = { name: '续交.pdf', mimeType: 'application/pdf', buffer: Buffer.
 const other = { ...receipt, buffer: Buffer.from('COMET 0229') }
 const remaining = { name: '末项.md', mimeType: 'text/markdown', buffer: Buffer.from('ALTA 7331') }
 await runSession([
-  async function partialBatch({ click, button, field, page }) {
+  async function beforeReceipt({ click, button, page }) {
+    await click('知识库')
+    await button('添加资料').waitFor({ timeout: 120000 })
+    await click('添加资料')
+    await page.getByLabel('选择本地文档').setInputFiles([large, receipt])
+    await page
+      .getByRole('status')
+      .filter({ hasText: /已接收 0 份.*续交.pdf/ })
+      .waitFor()
+  },
+  async function partialBatch({ click, button, page }) {
     await click('知识库')
     await button('新建知识库').waitFor({ timeout: 120000 })
-    await click('新建知识库')
-    await field('新建知识库').fill('中断接收')
-    await click('创建')
     await click('添加资料')
+    await page.getByLabel('尚未接收的文件').getByText('收讫.txt', { exact: true }).waitFor()
     await page.getByLabel('选择本地文档').setInputFiles([receipt, large, other, remaining])
     await page
       .getByRole('status')
@@ -30,6 +38,15 @@ await runSession([
       .getByText(/ORBIT 7199/)
       .first()
       .waitFor()
+    await click('查看资料信息')
+    await click('整理标签和摘要')
+    const draft = page.getByRole('textbox', { name: '摘要', exact: true })
+    await draft.fill('保留焦点和草稿')
+    await page.waitForTimeout(11000)
+    assert(await draft.isVisible())
+    assert.equal(await draft.inputValue(), '保留焦点和草稿')
+    assert(await draft.evaluate((el) => document.activeElement === el))
+    await click('取消并放弃标签改动')
     await click('关闭详情')
     // 关闭详情后，指针可停在原位置下方的筛选按钮上。出现提示后仍能直接点击上方的添加入口。
     await button('筛选标签').hover()

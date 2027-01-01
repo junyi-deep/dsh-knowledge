@@ -104,7 +104,23 @@ type ReaderProps = Shared & {
 }
 export function Reader(props: ReaderProps) {
   const { call, target, epoch, close, back } = props
-  const { value, error } = useData(call, 'item.get', { id: target.id, revision: target.revision }, epoch)
+  const { value: fresh, error } = useData(
+    call,
+    'item.get',
+    { id: target.id, revision: target.revision },
+    epoch,
+  )
+  // During a background refresh only retain the same, still-mounted
+  // document. An error or navigation must never fall back to its content.
+  const current = useRef<{ target: Row; data: Row }>(undefined)
+  const value = fresh || (!error && current.current?.target === target ? current.current.data : undefined)
+  useLayoutEffect(() => {
+    current.current = value ? { target, data: value } : undefined
+    return () => {
+      current.current = undefined
+    }
+  }, [value, target])
+  const [editor, edit] = useState<Row>()
   const [layout, setLayout] = useState<string>()
   const width = layout || value?.layout || 'auto'
   return (
@@ -145,8 +161,22 @@ export function Reader(props: ReaderProps) {
             setLayout(next)
             void call('item.layout', { layout: next }).catch(() => props.notify('阅读布局未能保存'))
           }}
+          edit={() => edit(value)}
           data={value}
           {...props}
+        />
+      )}
+      {editor && value?.id === editor.id && (
+        <TagEditor
+          data={editor}
+          call={call}
+          close={() => edit(undefined)}
+          conflict={value.version !== editor.version}
+          save={async (patch) => {
+            await call('item.change', { id: editor.id, expectedRevision: editor.version, ...patch })
+            edit(undefined)
+            props.refresh()
+          }}
         />
       )}
     </aside>
@@ -155,7 +185,14 @@ export function Reader(props: ReaderProps) {
 // A navigation entry can remember drafts and disclosure state in memory.
 // Only numeric coordinates for an explicit reading position cross the IPC.
 const states = new WeakMap<Row, Row>()
-function Content(props: ReaderProps & { data: Row; layout: string; changeLayout: (layout: string) => void }) {
+function Content(
+  props: ReaderProps & {
+    data: Row
+    edit: () => void
+    layout: string
+    changeLayout: (layout: string) => void
+  },
+) {
   const { data: d, call, open, refresh, notify } = props
   const { target } = props
   const [frame] = useState<Row>(() => {
@@ -198,7 +235,6 @@ function Content(props: ReaderProps & { data: Row; layout: string; changeLayout:
       save()
     }
   }, [frame, call, d.id, d.selectedRevision, target])
-  const [meta, set] = useState(false)
   const [analyze, showAnalysis] = useState(false)
   const old = d.selectedRevision !== d.revision
   const [related, expand] = useState(!!frame.related)
@@ -215,11 +251,6 @@ function Content(props: ReaderProps & { data: Row; layout: string; changeLayout:
     },
     props.epoch,
   ).value as Row[] | undefined
-  const update = async (v: Row) => {
-    await call('item.change', { id: d.id, expectedRevision: d.version, ...v })
-    set(false)
-    refresh()
-  }
   return (
     <div ref={scroll} className="scroll k-reading">
       <h2>{d.title}</h2>
@@ -280,7 +311,7 @@ function Content(props: ReaderProps & { data: Row; layout: string; changeLayout:
               历史
             </Menu>
             {!old && (
-              <Btn tip="整理标签和摘要" onClick={() => set(true)}>
+              <Btn tip="整理标签和摘要" onClick={props.edit}>
                 <Tags />
                 标签
               </Btn>
@@ -318,7 +349,6 @@ function Content(props: ReaderProps & { data: Row; layout: string; changeLayout:
       )}
       {target.latest && <p className="k-hint">这是最新版本，不能作为旧回答的证据。</p>}
       <Original {...props} frame={frame} />
-      {meta && <TagEditor data={d} call={call} save={update} close={() => set(false)} />}
       {analyze && (
         <AnalyzeTags
           call={call}

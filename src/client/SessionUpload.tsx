@@ -196,7 +196,10 @@ export function SessionUpload({
           {snapshot.unfinished.map((file: Row) => (
             <div key={file.entryId}>
               {file.name} · {file.size} 字节 ·{' '}
-              {snapshot.libraries.find((lib: Row) => lib.id === file.libraryId)?.name || '原保存位置已不可用'}
+              {file.unpublished && !snapshot.libraries.length
+                ? '新建个人资料库'
+                : snapshot.libraries.find((lib: Row) => lib.id === file.libraryId)?.name ||
+                  '原保存位置已不可用'}
             </div>
           ))}
         </section>

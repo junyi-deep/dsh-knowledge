@@ -372,9 +372,22 @@ export class Catalog {
   // Staging needs a stable path and an identity for source reviews. Reserve
   // only a host-generated ID. The first receipt publishes it in the same
   // transaction as the source or managed original, including session links.
+  unfinishedLibrary(session = '') {
+    return this.s.one(
+      `SELECT f.id FROM kb_first f
+      WHERE f.session=? AND EXISTS(SELECT 1 FROM kb_intake_pending p WHERE p.l=f.id AND p.session=f.session)
+      ORDER BY f.created LIMIT 1`,
+      session,
+    )?.id
+  }
   reserveLibrary(session = '') {
+    const unfinished = this.unfinishedLibrary(session)
+    if (unfinished) return { id: unfinished as string }
     const id = uid()
-    this.s.run('DELETE FROM kb_first WHERE created<?', Date.now() - 86400000)
+    this.s.run(
+      'DELETE FROM kb_first WHERE created<? AND NOT EXISTS(SELECT 1 FROM kb_intake_pending p WHERE p.l=kb_first.id)',
+      Date.now() - 86400000,
+    )
     this.s.run('INSERT INTO kb_first VALUES(?,?,?)', id, session, Date.now())
     return { id }
   }

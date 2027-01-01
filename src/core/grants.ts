@@ -999,7 +999,10 @@ export function grantCall(s: Store, op: string, i: Row): Row {
         )
         .map((r) => r.libraryId),
       unfinished: s.all(
-        'SELECT l AS libraryId,entryId,name,size FROM kb_intake_pending WHERE session=? AND EXISTS(SELECT 1 FROM kb_libraries WHERE id=l AND deleted=0) ORDER BY added,rowid LIMIT 500',
+        `SELECT p.l AS libraryId,p.entryId,p.name,p.size,f.id IS NOT NULL AS unpublished
+          FROM kb_intake_pending p LEFT JOIN kb_first f ON f.id=p.l AND f.session=p.session
+          WHERE p.session=? AND (f.id IS NOT NULL OR EXISTS(SELECT 1 FROM kb_libraries WHERE id=p.l AND deleted=0))
+          ORDER BY p.added,p.rowid LIMIT 500`,
         session,
       ),
       ...availability(s, grants),

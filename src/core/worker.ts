@@ -753,6 +753,11 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     lock.close()
     return { closed: true }
   }
+  if (op === 'intake.unfinished') {
+    const libraryId = catalog.unfinishedLibrary()
+    if (!libraryId || s.one('SELECT 1 FROM kb_libraries WHERE deleted=0 LIMIT 1')) return { items: [] }
+    return { ...(await importCall(catalog, 'import.pending', { libraryId }, signal)), libraryId }
+  }
   if (op === 'intake.reserve') return catalog.reserveLibrary()
   if (op === 'grant.target') return s.tx(() => uploadTarget(catalog, i))
   if (op === 'grant.pick' || op === 'grant.mode' || op === 'grant.batch')
@@ -836,6 +841,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
       'source.save',
       'codegraph.status',
       'import.pending',
+      'import.dismiss',
       'import.batch',
       'import.begin',
       'import.chunk',

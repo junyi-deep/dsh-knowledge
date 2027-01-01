@@ -45,7 +45,12 @@ export function Intake({
   const dropped = useRef(false)
   const [published, publish] = useState<string | undefined>(lib?.id)
   const dismissed = useRef(false)
-  const pending = useData(call, published ? 'import.pending' : '', { libraryId: published }, epoch)
+  const pending = useData(
+    call,
+    published ? 'import.pending' : 'intake.unfinished',
+    { libraryId: published },
+    epoch,
+  )
   const [state, set] = useState<Row>({})
   const [busy, wait] = useState(false)
   const [failed, errors] = useState<string[]>([])
@@ -176,7 +181,7 @@ export function Intake({
                 className="icon ml-auto"
                 tip={'忽略未接收的「' + file.name + '」'}
                 run={async () => {
-                  await call('import.dismiss', { ...file, libraryId: published })
+                  await call('import.dismiss', { ...file, libraryId: published || pending.value?.libraryId })
                   reload((n) => n + 1)
                 }}
               >

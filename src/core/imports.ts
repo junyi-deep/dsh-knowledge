@@ -98,9 +98,12 @@ export function initIntake(s: Store) {
   })
 }
 export function sweepUploads(s: Store) {
-  s.run(
-    'DELETE FROM kb_intake_pending WHERE NOT EXISTS(SELECT 1 FROM kb_libraries WHERE id=kb_intake_pending.l)',
-  )
+  // Recreate only the reservation, never an empty library or a grant.
+  // Session and panel batches cannot adopt each other's unpublished target.
+  s.run(`INSERT OR IGNORE INTO kb_first
+    SELECT l,session,max(added) FROM kb_intake_pending
+    WHERE NOT EXISTS (SELECT 1 FROM kb_libraries WHERE id=kb_intake_pending.l)
+    GROUP BY l HAVING count(DISTINCT session)=1`)
   for (const row of s.all('SELECT path FROM kb_intake_stage')) clearStage(s, row.path)
 }
 function temp(s: Store) {

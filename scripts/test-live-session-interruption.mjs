@@ -15,6 +15,24 @@ await runSession([
       .getByLabel('添加文件到本会话')
       .setInputFiles(
         [
+          { name: '开头.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(16 * 1024 * 1024, 32) },
+          file('BETA 0183'),
+        ],
+        { timeout: 60000 },
+      )
+    await page.getByText(/1\/2 · \d+%/).waitFor()
+  },
+  async function beforeFirstReceipt({ page, click }) {
+    await page.getByText('Synthetic fixture', { exact: true }).last().click()
+    await click(access)
+    await page
+      .getByLabel('会话尚未接收的文件')
+      .getByText(/开头.pdf/)
+      .waitFor()
+    await page
+      .getByLabel('添加文件到本会话')
+      .setInputFiles(
+        [
           file('BETA 0183'),
           { name: '大文件.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(16 * 1024 * 1024, 32) },
           tail,
