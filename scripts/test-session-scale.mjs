@@ -185,7 +185,11 @@ await runSession(
     await page.getByText('100000 份可用', { exact: true }).waitFor({ timeout: 45000 })
     const docs = '.k-doc-row button.k-result'
     await page.locator(docs).nth(49).waitFor({ timeout: 45000 })
-    console.log('Docs ready', performance.now() - installed, await page.locator('.k-app').boundingBox())
+    console.log(
+      'Docs ready',
+      performance.now() - installed,
+      await page.locator('.k-app:visible').boundingBox(),
+    )
     await shot('scale-docs')
     async function runPages(...args) {
       try {
@@ -211,12 +215,36 @@ await runSession(
     await page.locator('.sync-title strong').filter({ hasText: '任务' }).first().waitFor()
     await shot('scale-schedules')
     await runPages('schedules', '.sync-title button')
-    await filterSchedules(ui)
+    try {
+      await filterSchedules(ui)
+    } catch (error) {
+      failures.push('filter ' + error.message)
+      console.error('Filter failed', error.message)
+      await shot('scale-failed-filter')
+    }
     await click('查看全部资料')
     await button('查看知识图谱').click({ timeout: 45000 })
     const meta = page.locator('.kr-meta')
     console.log('Graph', await meta.innerText({ timeout: 45000 }))
     await shot('scale-graph')
+    assert((await page.locator('.kr-point').count()) <= 100)
+    // Sample both ends of the relationship input. UI coverage counts
+    // documents, not the total number of claims produced by extraction.
+    for (const [item, region] of [
+      ['组件0X0', '分区0X0'],
+      ['组件1999X49', '分区99X49'],
+    ]) {
+      await field('搜索概念或关系').fill(item)
+      const edge = button('查看关系证据 ' + item + ' · 连接 · ' + region)
+      await edge.waitFor({ timeout: 180000 })
+      await edge.press('Enter')
+      await page
+        .locator('.kr-quote')
+        .filter({ hasText: item + '连接' + region })
+        .first()
+        .waitFor()
+      console.log(item, await meta.innerText())
+    }
     assert.deepEqual(failures, [], '超过 p95 目标')
   },
   {
