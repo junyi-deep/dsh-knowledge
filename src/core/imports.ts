@@ -363,7 +363,7 @@ export async function retryOne(c: Catalog, sync: ReturnType<typeof createSync>, 
       ...input,
       format,
       size: stable.bytes.length,
-      tags: input.tags ?? (Array.isArray(metadata) ? metadata : metadata.tags),
+      tags: pending ? (pending.tags ?? []) : Array.isArray(metadata) ? metadata : metadata.tags,
       upstreamExpired: pending ? pending.upstreamExpired : !!metadata.expired,
       parserVersion: parserVersion(format),
     }

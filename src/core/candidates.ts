@@ -111,5 +111,14 @@ export function promoteCandidate(s: Store, p: Row, rev: string, next: Row) {
       '同步记录已变化',
     )
   }
-  return { title, location, url, path, tags, parserVersion, originalBytes: size, upstreamExpired }
+  return {
+    title,
+    location,
+    url,
+    path,
+    tags: sourceId === 'manual' ? undefined : (tags ?? []),
+    parserVersion,
+    originalBytes: size,
+    upstreamExpired,
+  }
 }

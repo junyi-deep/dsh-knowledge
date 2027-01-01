@@ -10,6 +10,7 @@ import {
   removeLibrary,
   lifecycle,
   recordStatus,
+  visibility,
   filterLifecycle,
   expireDue,
 } from './lifecycle.ts'
@@ -224,6 +225,24 @@ export class Catalog {
       ) {
         if (item.failedMapping) {
           stageCandidate(s, item, item.failedMapping)
+          // A rejected revision can withdraw access immediately, but cannot
+          // extend its new labels to the still-readable previous revision.
+          if (item.tags && sourceId !== 'manual') {
+            const labels = JSON.stringify(item.tags)
+            s.run(
+              `DELETE FROM kb_marks WHERE libraryId=? AND item=? AND origin='upstream'
+               AND tag NOT IN (
+                 SELECT id FROM kb_tags WHERE libraryId=? AND label IN (SELECT value FROM json_each(?))
+                 UNION SELECT tag FROM kb_alias WHERE libraryId=? AND label IN (SELECT value FROM json_each(?))
+               )`,
+              l,
+              id,
+              l,
+              labels,
+              l,
+              labels,
+            )
+          }
           this.media?.record({
             ...item,
             revision: existing.revision,
@@ -232,7 +251,7 @@ export class Catalog {
         }
         if (item.upstreamExpired) {
           s.run("UPDATE kb_lifecycle SET base='expired' WHERE libraryId=? AND id=?", l, id)
-          publish(this, existing, 'expired')
+          publish(this, existing, visibility(lifecycle(s, l, id)))
         }
         s.run(
           'UPDATE kb_items SET error=?,version=version+1 WHERE libraryId=? AND id=?',

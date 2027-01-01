@@ -754,10 +754,9 @@ export class Processing {
     try {
       s.tx(() => {
         if (changed) {
-          if (next) {
-            promoteCandidate(s, head, revision, next)
-            this.sync.bump(l)
-          } else if (j.source !== 'manual') {
+          const promoted = next ? promoteCandidate(s, head, revision, next) : undefined
+          if (promoted) this.sync.bump(l)
+          else if (j.source !== 'manual') {
             check(
               s.run(
                 "UPDATE sync_docs SET status='available',revision=?,error='' WHERE id=? AND sourceId=? AND revision=?",
@@ -778,15 +777,7 @@ export class Processing {
             location: row.location,
             path: row.path,
             url: row.url,
-            ...(next
-              ? {
-                  title: next.title,
-                  location: next.location,
-                  url: next.url,
-                  originalBytes: next.size,
-                  parserVersion: next.parserVersion,
-                }
-              : {}),
+            ...promoted,
             revision,
             text,
             segments: parts,
