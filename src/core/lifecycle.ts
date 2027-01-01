@@ -21,6 +21,8 @@ export function initLifecycle(s: Store) {
       used INTEGER DEFAULT 0,size INTEGER DEFAULT 0,digest TEXT DEFAULT '',format TEXT DEFAULT '',
       PRIMARY KEY(libraryId,id));
     CREATE INDEX IF NOT EXISTS kb_deadlines ON kb_lifecycle(expires) WHERE expires>0;
+    CREATE INDEX IF NOT EXISTS kb_validity_counts ON kb_lifecycle(libraryId,expires,base,id)
+      WHERE base='expired' OR expires>0;
     CREATE INDEX IF NOT EXISTS kb_digest ON kb_lifecycle(libraryId,digest);
     CREATE INDEX IF NOT EXISTS kb_title ON kb_items(libraryId,title);
     CREATE INDEX IF NOT EXISTS kb_browse ON kb_items(libraryId,updated DESC,id DESC);

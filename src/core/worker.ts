@@ -889,11 +889,19 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   }
   if (op === 'concept.views') {
     const available = "p.libraryId=? AND p.status='available' AND p.review=0"
-    const has = (suffix: string) =>
-      !!s.one(`SELECT 1 FROM kb_items p WHERE ${available} AND ${suffix} LIMIT 1`, l)
-    const code = has('EXISTS(SELECT 1 FROM kb_code_files f WHERE f.libraryId=p.libraryId AND f.id=p.id)')
-    const source = has(
-      "p.sourceId<>'manual' AND NOT EXISTS(SELECT 1 FROM kb_code_files f WHERE f.libraryId=p.libraryId AND f.id=p.id)",
+    // In a manual-only library there may be no code or source rows.
+    // Probe the code index and skip manual ids in the document index
+    // before reading any item payloads. Always recheck availability.
+    const code = !!s.one(
+      `SELECT 1 FROM kb_code_files f CROSS JOIN kb_items p USING(libraryId,id)
+        WHERE f.libraryId=? AND p.status='available' AND p.review=0 LIMIT 1`,
+      l,
+    )
+    const source = !!s.one(
+      `SELECT 1 FROM kb_items p INDEXED BY kb_docs_only
+        WHERE ${available} AND p.kind='doc' AND p.sourceId<>'manual'
+          AND NOT EXISTS(SELECT 1 FROM kb_code_files f WHERE f.libraryId=p.libraryId AND f.id=p.id) LIMIT 1`,
+      l,
     )
     const concept = !!s.one(
       `SELECT 1 FROM kb_concept_claims c JOIN kb_items p ON p.libraryId=c.libraryId AND p.id=c.doc AND p.revision=c.rev WHERE ${available} AND c.decision<>'dismiss' LIMIT 1`,

@@ -441,17 +441,28 @@ export class Catalog {
     if (op === 'browse.counts') {
       const now = Date.now()
       const source = i.sourceId ? ' AND p.sourceId=?' : ''
+      // A pending index refreshes the panel every 2.5s. Start each count
+      // at the affected items, not a join of every document and lifecycle.
+      // Read both sets now so even a deadline crossed without a write counts.
+      const scope = i.sourceId ? [l, i.sourceId] : [l]
       return s.one(
-        `SELECT count(*) FILTER(WHERE p.status='excluded') excluded,
-        count(*) FILTER(WHERE p.status<>'excluded' AND (a.base='expired' OR (a.expires>0 AND a.expires<=?))) expired,
-        count(*) FILTER(WHERE p.status<>'excluded' AND a.base<>'expired' AND a.expires>? AND a.expires<=?) soon,
-        count(*) FILTER(WHERE ${needsAction}) issue
-        FROM kb_items p JOIN kb_lifecycle a USING(libraryId,id) WHERE p.libraryId=? AND p.status<>'deleted' ${source}`,
+        `SELECT * FROM (
+          SELECT count(*) FILTER(WHERE p.status='excluded') excluded,
+            count(*) FILTER(WHERE ${needsAction}) issue
+          FROM kb_items p CROSS JOIN kb_lifecycle a USING(libraryId,id)
+          WHERE p.libraryId=? AND p.kind='doc' AND p.status IN ('excluded','missing','error') ${source}
+        ) CROSS JOIN (
+          SELECT count(*) FILTER(WHERE a.base='expired' OR (a.expires>0 AND a.expires<=?)) expired,
+            count(*) FILTER(WHERE a.base<>'expired' AND a.expires>? AND a.expires<=?) soon
+          FROM kb_lifecycle a CROSS JOIN kb_items p USING(libraryId,id)
+          WHERE a.libraryId=? AND (a.base='expired' OR a.expires>0)
+            AND p.status NOT IN ('deleted','excluded') ${source}
+        )`,
+        ...scope,
         now,
         now,
         now + 30 * 86400000,
-        l,
-        ...(source ? [i.sourceId] : []),
+        ...scope,
       )
     }
     if (op === 'library.info') {

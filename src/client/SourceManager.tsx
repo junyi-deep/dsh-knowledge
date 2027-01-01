@@ -1444,12 +1444,15 @@ function Manager({
   }, [])
   useEffect(() => {
     if (composing || query === filters.query) return
-    const handle = setTimeout(() => {
-      filter((old) => ({ ...old, query }))
-      first()
-    }, 200)
+    const handle = setTimeout(
+      () => {
+        filter((old) => ({ ...old, query }))
+        first()
+      },
+      schedule ? 80 : 200,
+    )
     return () => clearTimeout(handle)
-  }, [query, filters.query, composing, first])
+  }, [query, filters.query, composing, first, schedule])
   useEffect(() => {
     const ctrl = new AbortController()
     wait(true)
