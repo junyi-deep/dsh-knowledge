@@ -4,7 +4,7 @@ DSH 在打开知识库之前检查托管组件。所有库共用本配置的组�
 
 ## 有网设备准备，离线设备安装
 
-**0.9.0 发布页仅提供插件和校验文件。** 本次未附带组件 ZIP。联网时可直接在准备页点「下载并安装」。插件使用固定版本，项目镜像不可用时从 GitHub 上游发行页和 Hugging Face 获取。安装需要系统 `tar`，按待下载和替换的组件估算可用空间，已有组件通过检查后无需预留安装空间，索引和资料另占空间。发行清单含 macOS、Windows、Linux GNU 的 x64 和 ARM64，实测环境见[验证记录](validation.md)。
+**0.9.0 发布页仅提供插件和校验文件。** 当前没有可供下载的公开组件 ZIP。联网时可直接在准备页点「下载并安装」。插件使用固定版本，项目镜像不可用时从 GitHub 上游发行页和 Hugging Face 获取。首次下载前合并说明本次缺少的组件大小、预留空间和自动修复授权。安装需要系统 `tar`，按待下载和替换的组件估算可用空间，已有组件通过检查后无需预留安装空间，索引和资料另占空间。发行清单含 macOS、Windows、Linux GNU 的 x64 和 ARM64，实测环境见[验证记录](validation.md)。
 
 准备离线设备时，先在联网设备上取得本版项目源码，用 Node 24.22.3 或兼容的新版本运行以下命令。请使用空目录，脚本从固定上游下载对应的五个文件，并逐个核对内置摘要。它仅准备知识库组件，首次安装 DSH 插件仍需取得 npm 依赖。
 
@@ -12,10 +12,16 @@ DSH 在打开知识库之前检查托管组件。所有库共用本配置的组�
 node scripts/dsh-components.mjs cache .cache/components
 ```
 
-跨平台时，在联网设备上运行下方命令为目标设备生成自用 ZIP。将 `win32-arm64` 换为 `win32-x64`、`darwin-arm64`、`darwin-x64`、`linux-arm64` 或 `linux-x64` 即可切换目标。省略最后一项时采用当前设备的平台。Windows 使用系统 tar，macOS 和 Linux 使用 Info-ZIP。已有五文件缓存时，可将 `DSH_KNOWLEDGE_COMPONENTS` 指向其目录，脚本会重新校验并复用其中匹配的文件。输出目录中已有同名 ZIP 时请换一个目录。
+跨平台时，在联网设备上运行下方命令为目标设备生成自用 ZIP。将 `win32-arm64` 换为 `win32-x64`、`darwin-arm64`、`darwin-x64`、`linux-arm64` 或 `linux-x64` 即可切换目标。省略最后一项时采用当前设备的平台。Windows 使用系统 tar，macOS 和 Linux 使用 Info-ZIP。已有五文件缓存时，可将 `DSH_KNOWLEDGE_COMPONENTS` 指向其目录，脚本会重新校验并复用其中匹配的文件。同时生成同名 `.zip.sha256` 校验文件。输出目录中已有同名文件时请换一个目录。
 
 ```sh
 node scripts/dsh-components.mjs offline .cache/offline win32-arm64
+```
+
+将目标换为 `all` 可一次为六种设备生成自用包（约 1.1 GiB，原始下载缓存另计）。无需安装插件依赖即可运行准备脚本。把 ZIP 和对应的校验文件放在同一目录，复制后可在该目录核对传输完整性。macOS 和 Linux 可运行以下命令，Windows 可将 PowerShell 的 `Get-FileHash .\components-v1-win32-arm64.zip` 输出与同名校验文件对照。安装时宿主还会逐项检查 ZIP 内文件与发行清单是否匹配。
+
+```sh
+shasum -a 256 -c components-v1-win32-arm64.zip.sha256
 ```
 
 可以选择任一方式带到目标设备。
@@ -23,7 +29,7 @@ node scripts/dsh-components.mjs offline .cache/offline win32-arm64
 - **ZIP 文件**　将下载的 XERJ 归档、CodeGraph 归档、`config.json`、`tokenizer.json`、`model.safetensors` 直接放在 ZIP 根目录，保持文件名和内容不变。不要展开里面的归档。可直接使用上述命令生成的 ZIP。在目标设备从会话或侧栏进入知识库，选择「离线安装」或拖入 ZIP。安装不会修改原包。
 - **本地目录**　将目录复制到目标设备，在启动 DSH 的环境中把 `DSH_KNOWLEDGE_COMPONENTS` 设为该目录的绝对路径。
 
-不执行 PATH 中的同名脚本，不读取用户指定服务的凭据。已安装程序的复用方式见 [XERJ](xerj.md)。退出时未完成的在线下载会保留，重新打开 DSH 后检查并续传。手动取消后需选择「继续安装」。离线包接收未完成时退出 DSH，需重新选择原包。内置摘要和版本以[发行清单](../src/search/manifest.ts)为准，包内的说明不能修改校验规则。
+不执行 PATH 中的同名脚本，不读取用户指定服务的凭据。已安装程序的复用方式见 [XERJ](xerj.md)。退出时未完成的在线下载会保留，重新打开 DSH 后检查并续传。下载中可直接修改网络设置，保存后按已有授权继续，失败时保留输入。手动暂停后需选择「继续安装」，改网和重启都不会解除暂停。选择离线安装后停止自动联网，离线包损坏或未接收完时请重新选包。如需改回联网，明确点击「下载并安装」。可点击「重新检测」检查新装组件与本机缓存。内置摘要和版本以[发行清单](../src/search/manifest.ts)为准，包内的说明不能修改校验规则。
 
 ## 组件来源与再分发限制
 
@@ -35,7 +41,7 @@ node scripts/dsh-components.mjs offline .cache/offline win32-arm64
 | all-MiniLM-L6-v2  | 固定修订的[模型卡](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/blob/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/README.md)标注 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)                                                                                                                |
 | CodeGraph 1.6.0   | 项目采用 [MIT](https://github.com/colbymchenry/codegraph/blob/v1.6.0/LICENSE)。[打包脚本](https://github.com/colbymchenry/codegraph/blob/v1.6.0/scripts/build-bundle.sh)还包含 [Node 24.16.0 及其第三方声明](https://github.com/nodejs/node/blob/v24.16.0/LICENSE)、原生模块和生产依赖，需要逐项核对语言语法包等分发物 |
 
-项目尚未完成整套二进制及依赖的再分发审核。请勿将插件 [NOTICE](../NOTICE) 作为上述组件包的完整声明。
+[本轮逐项核对记录](component-review.md)列出了输入摘要、依赖核对范围和未解决的归属与源码问题。项目尚未完成整套二进制及依赖的再分发审核。请勿将插件 [NOTICE](../NOTICE) 作为上述组件包的完整声明。
 
 ## 维护者打包
 
@@ -45,6 +51,8 @@ node scripts/dsh-components.mjs offline .cache/offline win32-arm64
 4. 使用 Info-ZIP 和 Node 24+ 运行 `node scripts/dsh-components.mjs stage .cache/release <审核目录>`。需指定全新目录。检查单独下载资源、平台 ZIP、声明、清单和 SHA256SUMS。每个 ZIP 包含本平台的完整组件、清单和声明。同一版本的模型文件可在各平台复用。脚本只在本机组装，发布前确认每个平台的实际运行结果和离线安装。发行标签必须与内置的 `distribution` 一致，不提交二进制或模型到 Git。
 
 ## 隔离会话验证
+
+[六平台手动工作流](../.github/workflows/components.yml)在对应架构的 [GitHub 托管环境](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)中分别核对目标平台、插件包、首次安装依赖、准备页恢复和自用 ZIP 的真实安装。仅在工作流日志保留证据，不上传第三方发行物。工作流未执行的目标不能记为实装通过。
 
 在 macOS arm64 的隔离 DSH 环境中，将 `DSH_KNOWLEDGE_COMPONENTS` 设为上述缓存的绝对路径，并将打包的插件路径作为参数传给 `scripts/test-live-components.mjs`、`scripts/test-live-component-sharing.mjs`、`scripts/test-live-component-download.mjs` 和 `scripts/test-live-component-offline.mjs`。下载场景只使用本机测试代理和合成证书，不发送会话内容。所有检查从真实主会话及其可达面板发起。
 

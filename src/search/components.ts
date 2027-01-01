@@ -75,6 +75,7 @@ export class Components {
   phase = ''
   bytes = 0
   total = 0
+  required = 0
   failures = 0
   private permission = ''
   private consentFile: string
@@ -84,11 +85,14 @@ export class Components {
   get paused() {
     return this.permission === 'paused'
   }
-  authorize(consent: boolean) {
+  get offlineOnly() {
+    return this.permission === 'offline'
+  }
+  authorize(value: 'online' | 'paused' | 'offline') {
     privateDir(this.root)
-    const value = consent ? distribution : 'paused'
-    writeJSON(this.consentFile, { value })
-    this.permission = value
+    const permission = value === 'online' ? distribution : value
+    writeJSON(this.consentFile, { value: permission })
+    this.permission = permission
     this.failures = 0
   }
   get network() {
@@ -97,6 +101,7 @@ export class Components {
   private cache(item: Asset) {
     return join(this.root, item.digest + '.part')
   }
+  downloading = false
   private async download(sources: Map<Asset, string>, signal: AbortSignal) {
     const client = await this.network.open()
     let offset = 0
@@ -233,6 +238,27 @@ export class Components {
       throw err
     }
   }
+  private async verifyEngine(dir: string, signal: AbortSignal) {
+    if (!assets || !(await verified(join(dir, executable), assets.engine.installed, signal)))
+      throw new IndexError('XERJ 程序校验失败')
+    for (const item of assets.model) {
+      if (!(await verified(join(dir, 'model', item.name), item.digest, signal)))
+        throw new IndexError('语义模型校验失败')
+    }
+  }
+  // A healthy installation stays usable during an explicit diagnostic check.
+  async recheck(signal: AbortSignal) {
+    await this.verifyEngine(this.managed.assets, signal)
+    if (!(await validGraph(this.tool.assets, signal))) throw new IndexError('CodeGraph 组件不完整')
+    const dir = mkdtempSync(join(this.root, '.stage-'))
+    try {
+      await this.tool.probe(this.tool.assets, dir, signal)
+      await new ManagedXerj(dir, this.managed.assets).probe(signal)
+      if (!this.valid()) throw new IndexError('本机组件已变化，请重新检测。')
+    } finally {
+      await discard(dir)
+    }
+  }
   async prepare(signal: AbortSignal) {
     this.phase = '检查组件目录'
     if (!assets || !existsSync(tar)) throw new IndexError('当前平台缺少组件包或系统 tar 工具 · ' + platform)
@@ -282,24 +308,36 @@ export class Components {
     }
     this.missing = missing
     this.total = missing.reduce((n, a) => n + a.bytes, 0)
-    this.bytes = 0
-    if (missing.length && (!this.authorized || this.failures >= 3)) return false
+    this.bytes = missing.reduce((n, asset) => {
+      const part = lstatSync(this.cache(asset), { throwIfNoEntry: false })
+      return n + (part?.isFile() && part.nlink === 1 && part.size < asset.bytes ? part.size : 0)
+    }, 0)
+    this.required = 0
     const installEngine =
       binary !== installedBin ||
       model.some((item) => sources.get(item) !== join(engineDir, 'model', item.name))
     if (installEngine || !currentGraph) {
       // Staging coexists with installed files. Reserve for missing archives,
       // unpacking, the graph archive copy and the model only when replacing it.
-      const required =
-        this.total +
+      this.required =
+        this.total -
+        this.bytes +
         (installEngine ? engine.bytes * 6 + model.reduce((n, item) => n + item.bytes, 0) : 0) +
         (!currentGraph ? graph.bytes * 10 : 0) +
         64 * 1024 ** 2
+      if (this.paused || (missing.length && !this.authorized) || this.failures >= 3) return false
       const disk = statfsSync(this.root)
-      if (disk.bavail * disk.bsize < required)
-        throw new IndexError('空间不足，请为本次安装预留 ' + Math.ceil(required / 1048576) + ' MiB')
+      if (disk.bavail * disk.bsize < this.required)
+        throw new IndexError('空间不足，请为本次安装预留 ' + Math.ceil(this.required / 1048576) + ' MiB')
     }
-    if (missing.length) await this.download(sources, signal)
+    if (missing.length) {
+      this.downloading = true
+      try {
+        await this.download(sources, signal)
+      } finally {
+        this.downloading = false
+      }
+    }
     const dir = mkdtempSync(join(this.root, '.stage-'))
     try {
       let search = engineDir
@@ -315,6 +353,7 @@ export class Components {
         if (process.platform !== 'win32') chmodSync(bin, 0o700)
         privateDir(join(search, 'model'))
         for (const item of model) await copyFile(sources.get(item)!, join(search, 'model', item.name))
+        await this.verifyEngine(search, signal)
         updates.push([search, engineDir])
       }
       if (!currentGraph) {

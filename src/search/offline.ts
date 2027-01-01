@@ -14,7 +14,7 @@ import {
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { openPromise } from 'yauzl'
-import { assets } from './manifest.ts'
+import { assets, manifest, platform, platforms } from './manifest.ts'
 import { IndexError } from './xerj.ts'
 import { syncDirectory } from '../core/paths.ts'
 
@@ -93,7 +93,16 @@ export class OfflinePackage {
           signal.throwIfAborted()
           if (['NOTICE.txt', 'manifest.json'].includes(entry.fileName)) continue
           const item = required.get(entry.fileName)
-          if (!item || entry.isEncrypted() || entry.uncompressedSize !== item.bytes) throw Error()
+          if (!item) {
+            const other = platforms.find((key) => {
+              const target = manifest(key)!
+              return key !== platform && [target.engine.name, target.graph.name].includes(entry.fileName)
+            })
+            if (other)
+              throw new IndexError('离线包中含有 ' + other + ' 组件，请选择 ' + platform + ' 离线包。')
+            throw Error()
+          }
+          if (entry.isEncrypted() || entry.uncompressedSize !== item.bytes) throw Error()
           required.delete(item.name)
           const stream = await zip.openReadStreamPromise(entry)
           let n = 0
@@ -121,7 +130,7 @@ export class OfflinePackage {
       syncDirectory(this.root)
     } catch (e: any) {
       signal.throwIfAborted()
-      if (['ENOSPC', 'EACCES', 'EPERM'].includes(e.code)) throw e
+      if (e instanceof IndexError || ['ENOSPC', 'EACCES', 'EPERM'].includes(e.code)) throw e
       throw new IndexError('离线包不完整或校验失败，请选择本平台的匹配版本。')
     } finally {
       rmSync(dir, { recursive: true, force: true })

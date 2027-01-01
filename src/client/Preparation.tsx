@@ -1,5 +1,5 @@
 import { Activity, useState, useEffect, useRef, type ReactNode } from 'react'
-import { Download, ArrowLeft, Square, RefreshCw, PackageOpen } from 'lucide-react'
+import { Download, ArrowLeft, Square, Pause, RefreshCw, PackageOpen } from 'lucide-react'
 import { Btn, Modal } from '../ui'
 import { DownloadNetwork, NetworkSettings } from './Network'
 import type { Call, Row } from './common'
@@ -62,17 +62,18 @@ export function Prepared({
       tick((n) => n + 1)
     }
   }
-  async function act(cancel = false) {
-    if (cancel) transfer.current = false
+  async function act(action: 'install' | 'cancel' | 'recheck') {
+    if (action === 'cancel') transfer.current = false
     warn('')
     try {
-      await call(cancel ? 'components.cancel' : 'components.install', { confirmed: !cancel })
+      await call('components.' + action, { confirmed: action === 'install' })
       tick((n) => n + 1)
     } catch (e: any) {
       warn(e.message)
     }
   }
   const failure = error || state?.error
+  const reselect = state?.offline && !!failure
   const body = (
     <section
       className="k-prep"
@@ -93,7 +94,7 @@ export function Prepared({
           </Btn>
           <NetworkSettings
             call={call}
-            notify={() => {
+            onSaved={() => {
               show(false)
               tick((n) => n + 1)
             }}
@@ -103,7 +104,9 @@ export function Prepared({
         <>
           <p>本机 XERJ 和 MiniLM 用于语义检索，CodeGraph 用于分析代码关系。所有知识库共用，不上传资料。</p>
           <p className="k-hint">
-            {state?.platform} {state?.total > 0 ? ' · 需下载 ' + mib(state!.total) : ''}
+            {state?.platform}
+            {state?.remaining > 0 && !state?.busy ? ' · 需下载 ' + mib(state!.remaining) : ''}
+            {state?.required > 0 && !state?.busy ? ' · 预留 ' + mib(state!.required) : ''}
           </p>
           {failure && (
             <p role="alert" className="k-danger">
@@ -113,7 +116,7 @@ export function Prepared({
           )}
           {(!state || state.busy || state.paused) && (
             <div role="status">
-              {state?.phase || (state?.paused ? '安装已取消，已保留下载进度' : '正在检查组件…')}
+              {state?.phase || (state?.paused ? '下载已暂停，已保留 ' + mib(state.bytes) : '正在检查组件…')}
               {state?.busy && state.total > 0 && (
                 <>
                   {' '}
@@ -126,26 +129,37 @@ export function Prepared({
           {state && (
             <div className="k-inline">
               {state.busy ? (
-                <Btn tip="取消组件安装" onClick={() => void act(true)}>
-                  <Square />
-                  取消安装
-                </Btn>
+                state.downloading ? (
+                  <Btn tip="暂停组件下载" onClick={() => void act('cancel')}>
+                    <Pause />
+                    暂停下载
+                  </Btn>
+                ) : (
+                  <Btn tip="取消组件安装" onClick={() => void act('cancel')}>
+                    <Square />
+                    取消安装
+                  </Btn>
+                )
               ) : (
                 <Btn
-                  className="primary"
+                  className={reselect ? undefined : 'primary'}
                   tip="下载并安装知识库组件"
                   disabled={state.supported === false}
                   disabledReason="此设备暂不支持安装"
-                  onClick={() => void act()}
+                  onClick={() => void act('install')}
                 >
-                  {failure ? <RefreshCw /> : <Download />}
-                  {failure ? '重试安装' : state.paused ? '继续安装' : '下载并安装'}
+                  {failure && !reselect ? <RefreshCw /> : <Download />}
+                  {failure && !reselect ? '重试安装' : state.paused ? '继续安装' : '下载并安装'}
                 </Btn>
               )}
               {!state.busy && (
-                <Btn tip="选择离线组件包" onClick={() => picker.current?.click()}>
+                <Btn
+                  className={reselect ? 'primary' : undefined}
+                  tip={reselect ? '重新选择离线组件包' : '选择离线组件包'}
+                  onClick={() => picker.current?.click()}
+                >
                   <PackageOpen />
-                  离线安装
+                  {reselect ? '重新选包' : '离线安装'}
                 </Btn>
               )}
               <input
@@ -158,11 +172,18 @@ export function Prepared({
                   e.target.value = ''
                 }}
               />
+              {!state.busy && (
+                <Btn tip="重新检测本机组件" onClick={() => void act('recheck')}>
+                  <RefreshCw />
+                  重新检测
+                </Btn>
+              )}
               <DownloadNetwork settings={state.network} open={() => show(true)} />
             </div>
           )}
           <p className="k-hint">
-            可拖入本平台的离线组件包，或从项目发行页和官方来源下载。关闭页面后可继续普通对话。
+            下载即授权从 GitHub 和 Hugging Face
+            获取并自动修复本版组件。也可拖入本平台离线包。关闭后可继续对话。
           </p>
         </>
       )}
@@ -171,7 +192,8 @@ export function Prepared({
   return (
     <>
       {opened && <Activity mode={state?.ready ? 'visible' : 'hidden'}>{children}</Activity>}
-      {!state?.ready &&
+      {state &&
+        !state.ready &&
         (close ? (
           <Modal title={title} className="k-prep-modal" close={close}>
             {body}
