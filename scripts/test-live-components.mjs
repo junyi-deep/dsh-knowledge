@@ -86,24 +86,56 @@ await runSession(
       assert(await opened.isVisible(), await page.locator('.dsk-root').first().innerText())
       assert.equal(await setup.count(), 0)
     },
-    async function restart({ fixture, page, click, field, button }) {
+    async function restart({ fixture, page, click, field, button, until, shot }) {
       await click('配置当前会话的知识库')
       const query = field('搜索知识库、来源或路径')
-      await query.waitFor({ timeout: 30000 })
+      const setup = page.getByRole('heading', { name: '准备知识库组件', exact: true })
+      const dialog = page.getByRole('dialog').filter({ has: setup })
+      // Both restart and recheck run native checks. XERJ startup alone can take
+      // 45s. Allow longer only while the dialog reports active verification.
+      async function waitForSearch(step) {
+        const start = Date.now()
+        let lastActive = start
+        let lastPhase
+        await until(
+          async () => {
+            if (await query.isVisible()) return true
+            const [error] = await dialog.getByRole('alert').allInnerTexts()
+            if (error) assert.fail(step + '失败：' + error)
+            const [phase] = await dialog.getByRole('status').allInnerTexts()
+            if (phase && /^(检查|校验|验证|清理|打开知识库)/.test(phase)) {
+              lastActive = Date.now()
+              if (phase !== lastPhase) console.log(step, lastActive - start, 'ms', phase)
+              lastPhase = phase
+            }
+            // Recheck starts on the download screen. Returning there after
+            // verification needs intervention, even if periodic scans resume.
+            if (lastPhase && (await button('下载并安装知识库组件').isVisible()))
+              assert.fail(step + '后仍需安装组件：' + (await dialog.innerText()))
+            assert(Date.now() - lastActive < 30000, step + '后 30 秒未显示组件检查进度或搜索框')
+          },
+          step + '后组件检查未在 120 秒内完成',
+          120000,
+        )
+        assert.equal(await setup.count(), 0)
+        console.log(step, Date.now() - start, 'ms', '已显示会话搜索框')
+      }
+      await waitForSearch('重启')
       await query.fill('草稿 ORBIT327')
       const home = join(fixture.state, 'knowledge', 'web')
       const model = readdirSync(home, { recursive: true }).find((path) => path.endsWith('model.safetensors'))
       assert(model)
       const file = join(home, model)
       renameSync(file, file + '.off')
-      await page.getByRole('heading', { name: '准备知识库组件', exact: true }).waitFor({ timeout: 6000 })
+      await setup.waitFor({ timeout: 6000 })
       assert.equal(await query.count(), 0)
       await button('下载并安装知识库组件').waitFor()
       await page.getByText(/需下载 86\.7 MiB/).waitFor()
       renameSync(file + '.off', file)
       await click('重新检测本机组件')
-      await query.waitFor({ timeout: 30000 })
+      await waitForSearch('重新检测')
       assert.equal(await query.inputValue(), '草稿 ORBIT327')
+      await shot('components-restored-draft')
     },
   ],
   {
