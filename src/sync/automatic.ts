@@ -16,7 +16,7 @@ export function nextCheck(row: Row) {
     ['running', 'queued'].includes(row.status)
   )
     return
-  const base = row.ended || row.updated
+  const base = Math.max(row.ended || row.updated, row.resumed || 0)
   let interval = row.frequency === 'daily' ? 24 * hour : hour
   if (row.frequency === 'auto') {
     if (row.kind === 'local') interval = 15 * minute
@@ -28,6 +28,7 @@ export function nextCheck(row: Row) {
       else if (quiet >= day) interval = 3 * hour
     }
   }
+  if (row.kind === 'git' && row.status === 'failed') interval = Math.max(interval, 2 * hour)
   const spread = row.kind === 'git' ? (parseInt(row.id.slice(0, 8), 16) || 0) % (5 * minute) : 0
   return base + interval + spread
 }
@@ -99,12 +100,13 @@ export class Automatic {
     const sources = this.db.rows(`SELECT s.id,s.libraryId,s.kind,s.proof,s.updated,
         json_extract(s.config,'$.recursive') AS recursive,json_extract(s.config,'$.location') AS location,
         coalesce(o.frequency,b.frequency,t.frequency,'auto') AS frequency,
-        r.status,r.started,r.ended,r.message,a.changedAt
+        r.status,r.started,r.ended,r.message,a.changedAt,u.resumed
       FROM sync_sources s
       LEFT JOIN kb_preferences o ON (o.l,o.kind,o.source)=(s.libraryId,s.kind,s.id)
       LEFT JOIN kb_preferences b ON (b.l,b.kind,b.source)=(s.libraryId,s.kind,'')
       LEFT JOIN kb_preferences t ON (t.l,t.kind,t.source)=('',s.kind,'')
       LEFT JOIN sync_runs r ON r.id=s.latestId
+      LEFT JOIN sync_resumed u ON u.sourceId=s.id
       LEFT JOIN sync_auto a ON a.sourceId=s.id
       WHERE s.kind IN ('local','git') AND s.enabled=1 AND s.deleted=0 AND s.proof<>''
         AND NOT EXISTS(SELECT 1 FROM sync_schedules p WHERE p.sourceId=s.id)
@@ -123,7 +125,7 @@ export class Automatic {
           state?.handle?.close()
           // The source may have changed while the host or automatic
           // updates were stopped. Catch up once, including on resumption.
-          const catchup = row.status === 'success'
+          const catchup = row.status === 'success' && (!row.resumed || row.ended > row.resumed)
           state = {
             scope,
             retryAt: 0,

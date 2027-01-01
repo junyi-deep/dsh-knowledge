@@ -186,12 +186,23 @@ export class Catalog {
       s.lib(l)
       const existing = s.one('SELECT * FROM kb_items WHERE libraryId=? AND id=?', l, id)
       if (existing && (existing.kind !== 'doc' || existing.sourceId !== sourceId)) fail('资料标识冲突')
+      if (existing?.status === 'excluded') {
+        if (
+          !item.reincluding ||
+          !s.run(
+            'DELETE FROM sync_reinclude WHERE sourceId=? AND id=? AND version=?',
+            sourceId,
+            id,
+            existing.version,
+          ).changes
+        )
+          fail('已排除此资料，旧任务已停止')
+      }
       if (existing && item.status === 'deleted') {
         const managed = lifecycle(s, l, id).ownership === 'managed'
         removeDocument(this, existing, managed ? Date.now() : discardNow)
         return
       }
-      if (existing?.status === 'excluded') fail('已排除此资料，旧任务已停止')
       if (
         existing &&
         !item.restoring &&
@@ -615,6 +626,21 @@ export class Catalog {
           .map(({ id, ...code }) => [id, code]),
       )
       for (const p of items) {
+        if (p.status === 'excluded')
+          p.reinclude = s.one(
+            `SELECT CASE
+          WHEN src.deleted THEN '来源已移除'
+          WHEN src.reconnect IS NOT NULL THEN '等待重新连接'
+          WHEN NOT src.enabled THEN '来源已停用'
+          WHEN EXISTS(SELECT 1 FROM sync_holds WHERE sourceId=q.sourceId) THEN '请核对脚本执行结果'
+          WHEN r.status IN ('queued','running') THEN coalesce(nullif(r.message,''),'正在核对原件')
+          WHEN r.status='failed' THEN r.message
+          ELSE q.message END reason
+          FROM sync_reinclude q JOIN sync_sources src ON src.id=q.sourceId LEFT JOIN sync_runs r ON r.id=src.latestId
+          WHERE q.sourceId=? AND q.id=?`,
+            p.sourceId,
+            p.id,
+          )?.reason
         if (codes.has(p.id)) p.code = codes.get(p.id)
         Object.assign(p, this.mediaInfo(l, p))
         p.error = explainOldWordError(p.error)

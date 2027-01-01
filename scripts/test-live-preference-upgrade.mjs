@@ -80,7 +80,6 @@ await runSession(
       await page.getByText('定时任务已暂停。', { exact: true }).waitFor()
       assert.equal(await page.getByLabel('此来源本机识别').inputValue(), 'off')
       assert.equal(await page.getByLabel('此来源更新频率').inputValue(), 'off')
-      await click('返回上一级')
       await click('查看定时任务')
       await button('恢复计划 旧计划').waitFor()
       assert.equal(await page.locator('tbody tr').count(), 1)

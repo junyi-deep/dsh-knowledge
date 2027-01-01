@@ -9,6 +9,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
+  LayoutDashboard,
+  Settings,
   Ellipsis,
   FileCode2,
   Files,
@@ -64,6 +66,8 @@ const statusFilters = { ...statuses, failed: '失败或待确认' }
 const triggers: Record<string, string> = {
   initial: '首次同步',
   automatic: '自动更新',
+  reinclude: '重新收录',
+  batch: '批量同步',
   manual: '手动',
   schedule: '定时',
   catchup: '补跑',
@@ -105,6 +109,7 @@ const datetime = (v: number, zone?: string) => {
 }
 function sourceState(row: Row) {
   if (row.reconnect != null) return '待连接'
+  if (row.held) return '待核对'
   if (!row.enabled) return '已停用'
   if (awaitingReview(row)) return '待确认'
   if (waiting(row)) return '自动等待'
@@ -340,7 +345,7 @@ function RunOverview({
       <div className="sync-summary sync-metadata">
         <SyncStatus label={outcome(row)} />
         <span>
-          {triggers[row.reason]} · {datetime(created)}
+          {triggers[row.reason]} · {datetime(started || created)}
         </span>
         {duration && (
           <span>
@@ -454,7 +459,8 @@ function CheckBox({
     </label>
   )
 }
-function Picker({
+function PlanFilter({
+  sourceId,
   call,
   value,
   name,
@@ -463,19 +469,20 @@ function Picker({
   call: Call
   value: string
   name?: string
+  sourceId: string
   change: (id: string) => void
 }) {
   const [query, type] = useState('')
-  const title = '所属知识源'
+  const title = '筛选计划'
   const {
     items,
     value: result,
     pager,
     page,
-  } = usePages(call, 'source.list', { query, limit: 25, status: 'enabled' })
+  } = usePages(call, 'schedule.list', { sourceId, query, limit: 25 })
   const [chosen, remember] = useState<{ id: string; name: string }>()
-  const choices: Record<string, string> = { '': '请选择来源' }
-  if (value) choices[value] = chosen?.id === value ? chosen.name : name || '当前来源'
+  const choices: Record<string, string> = { '': '全部计划' }
+  if (value) choices[value] = chosen?.id === value ? chosen.name : name || '当前计划'
   for (const row of items) choices[row.id] = row.path || row.name
   return (
     <div className="sync-field">
@@ -598,7 +605,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
     busy ||
     (check?.requiresScheduleConsent && !allowScript) ||
     !!emptyCode ||
-    ((script || withCode) && !authorized)
+    (((script && check?.requiresExecutionConsent) || withCode) && !authorized)
   const graph = useData(call, withCode && c.codeGraph ? 'codegraph.status' : '', {})
   const controller = useRef<AbortController | null>(null)
   const summary = useRef<HTMLDivElement | null>(null)
@@ -655,7 +662,11 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
           await call('source.preview', { config, id: row.id, expectedRevision: row.revision }, handle.signal),
         )
       } else if (action === 'test') {
-        const test = await call('source.test', { token, confirmed: authorized }, handle.signal)
+        const test = await call(
+          'source.test',
+          { token, confirmed: authorized || !check?.requiresExecutionConsent },
+          handle.signal,
+        )
         review({ ...check, test })
       } else {
         const result = await call(
@@ -935,22 +946,28 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
                       允许现有定时任务使用本机账号执行此脚本。已暂停的计划仍会暂停。
                     </CheckBox>
                   )}
-                  <CheckBox
-                    label="同意使用本机账号权限执行此脚本"
-                    checked={authorized}
-                    change={() => authorize(!authorized)}
-                  >
-                    我确认此脚本可信，允许使用本机账号权限执行。试运行也可能修改外部数据。
-                  </CheckBox>
-                  <Btn
-                    tip="真实执行脚本并校验输出，不写入知识库"
-                    disabled={!authorized}
-                    disabledReason="请先允许执行脚本"
-                    onClick={() => run('test')}
-                  >
-                    <Play />
-                    试运行脚本
-                  </Btn>
+                  {check.requiresExecutionConsent ? (
+                    <CheckBox
+                      label="同意使用本机账号权限执行此脚本"
+                      checked={authorized}
+                      change={() => authorize(!authorized)}
+                    >
+                      我确认此脚本可信，允许使用本机账号权限执行。试运行也可能修改外部数据。
+                    </CheckBox>
+                  ) : (
+                    <p>沿用已确认的脚本执行权限。试运行会真实执行，可能修改外部数据。</p>
+                  )}
+                  {!check.test && (
+                    <Btn
+                      tip="真实执行脚本并校验输出，不写入知识库"
+                      disabled={check.requiresExecutionConsent && !authorized}
+                      disabledReason="请先允许执行脚本"
+                      onClick={() => run('test')}
+                    >
+                      <Play />
+                      试运行脚本
+                    </Btn>
+                  )}
                   {check.test && <p>校验通过，共 {check.test.count} 条记录</p>}
                 </>
               )}
@@ -981,6 +998,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
         ) : (
           <>
             <Btn
+              className={check?.test ? 'primary' : undefined}
               tip="保存来源，暂不执行同步"
               disabled={blocked}
               disabledReason="请先检查来源并核对授权"
@@ -988,7 +1006,7 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
             >
               仅保存
             </Btn>
-            {(row.reconnect ?? row.enabled) !== 0 && (
+            {!check?.test && (row.reconnect ?? row.enabled) !== 0 && (
               <Btn
                 className="primary"
                 tip="保存来源并立即同步"
@@ -1009,14 +1027,15 @@ function SourceForm({ row, call, close, done, pick }: EditorProps) {
 
 function PlanForm({ row, call, close, done }: EditorProps) {
   const [rule, set] = useState<Row>(row.rule || defaultRule)
-  const [sourceId, choose] = useState(row.sourceId || '')
+  const sourceId = row.sourceId
   const { value: source, error: sourceError } = useData(call, !row.id && sourceId ? 'source.get' : '', {
     id: sourceId,
   })
   const [approved, allow] = useState('')
   const permission = source?.config.kind === 'wiki' && !source.plans
   const allowScript = permission && approved === sourceId
-  const [name, type] = useState(row.name || '')
+  const [draft, type] = useState<string | undefined>(row.name)
+  const name = draft ?? frequency(rule) + '同步'
   const [preview, show] = useState<number[]>([])
   const [busy, wait] = useState(false)
   const [error, report] = useState('')
@@ -1081,19 +1100,7 @@ function PlanForm({ row, call, close, done }: EditorProps) {
               placeholder="例如，每日同步开发规范"
             />
           </label>
-          {row.id ? (
-            <p>来源 · {row.sourceName}</p>
-          ) : (
-            <Picker
-              call={call}
-              value={sourceId}
-              name={row.sourceName}
-              change={(id) => {
-                choose(id)
-                allow('')
-              }}
-            />
-          )}
+          <p>来源 · {row.sourceName}</p>
           {sourceError && <p role="alert">{sourceError}</p>}
           {permission && (
             <CheckBox
@@ -1105,63 +1112,82 @@ function PlanForm({ row, call, close, done }: EditorProps) {
             </CheckBox>
           )}
           <div className="sync-choices">
-            <Btn
-              tip="按固定间隔执行"
-              aria-pressed={rule.kind === 'interval'}
-              onClick={() => edit('kind', 'interval')}
-            >
-              <Clock3 />
-              固定间隔
-            </Btn>
-            <Btn
-              tip="使用五字段 Cron 表达式"
-              aria-pressed={rule.kind === 'cron'}
-              onClick={() => edit('kind', 'cron')}
-            >
-              <CalendarClock />
-              Cron
-            </Btn>
+            {[15, 60, 360, 1440].map((minutes) => (
+              <Btn
+                key={minutes}
+                tip={
+                  '每' +
+                  (minutes === 1440 ? '天' : minutes >= 60 ? minutes / 60 + ' 小时' : minutes + ' 分钟') +
+                  '同步一次'
+                }
+                aria-pressed={rule.kind === 'interval' && rule.minutes === minutes}
+                onClick={() => set({ ...rule, kind: 'interval', minutes })}
+              >
+                {minutes === 1440 ? '每天' : frequency({ kind: 'interval', minutes })}
+              </Btn>
+            ))}
           </div>
-          <div className="sync-pair">
-            {rule.kind === 'cron' ? (
+          <details className="sync-code-options" open={row.rule?.kind === 'cron' || undefined}>
+            <summary data-tip="设置自定义间隔、Cron、时区和补跑规则">高级选项</summary>
+            <div className="sync-choices">
+              <Btn
+                tip="按固定间隔执行"
+                aria-pressed={rule.kind === 'interval'}
+                onClick={() => edit('kind', 'interval')}
+              >
+                <Clock3 />
+                固定间隔
+              </Btn>
+              <Btn
+                tip="使用五字段 Cron 表达式"
+                aria-pressed={rule.kind === 'cron'}
+                onClick={() => edit('kind', 'cron')}
+              >
+                <CalendarClock />
+                Cron
+              </Btn>
+            </div>
+            <div className="sync-pair">
+              {rule.kind === 'cron' ? (
+                <label className="sync-field">
+                  Cron · 分 时 日 月 星期
+                  <Input
+                    aria-label="Cron 表达式"
+                    value={rule.cron}
+                    onChange={(e) => edit('cron', e.target.value)}
+                  />
+                </label>
+              ) : (
+                <label className="sync-field">
+                  间隔（分钟）
+                  <Input
+                    type="number"
+                    min={1}
+                    aria-label="间隔分钟"
+                    value={rule.minutes}
+                    onChange={(e) => edit('minutes', Number(e.target.value))}
+                  />
+                </label>
+              )}
               <label className="sync-field">
-                Cron · 分 时 日 月 星期
+                时区
                 <Input
-                  aria-label="Cron 表达式"
-                  value={rule.cron}
-                  onChange={(e) => edit('cron', e.target.value)}
+                  aria-label="计划时区"
+                  value={rule.timeZone}
+                  onChange={(e) => edit('timeZone', e.target.value)}
                 />
               </label>
-            ) : (
-              <label className="sync-field">
-                间隔（分钟）
-                <Input
-                  type="number"
-                  min={1}
-                  aria-label="间隔分钟"
-                  value={rule.minutes}
-                  onChange={(e) => edit('minutes', Number(e.target.value))}
-                />
-              </label>
-            )}
-            <label className="sync-field">
-              时区
-              <Input
-                aria-label="计划时区"
-                value={rule.timeZone}
-                onChange={(e) => edit('timeZone', e.target.value)}
-              />
-            </label>
-          </div>
-          <div className="sync-line">
-            <CheckBox
-              label="宿主恢复时补跑一次"
-              checked={rule.catchUp}
-              change={() => edit('catchUp', !rule.catchUp)}
-            >
-              停机后补跑一次
-            </CheckBox>
-          </div>
+            </div>
+            <div className="sync-line">
+              <CheckBox
+                label="宿主恢复时补跑一次"
+                checked={rule.catchUp}
+                change={() => edit('catchUp', !rule.catchUp)}
+              >
+                停机后补跑一次
+              </CheckBox>
+            </div>
+          </details>
           <div className="sync-preview">
             <b>未来三次 · {rule.timeZone}</b>
             <p>{preview.map((t) => datetime(t, rule.timeZone)).join(' · ')}</p>
@@ -1290,6 +1316,11 @@ function Manager({
   const root = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const [tab, to] = useState<Tab>('source')
+  const [scope, setScope] = useState<Row>()
+  const sourceList = useRef<
+    | { filters: Filters; pages: string[]; limit: number; scroll: number; focus: HTMLElement | null }
+    | undefined
+  >(undefined)
   const [filters, filter] = useState<Filters>(blank)
   const [query, type] = useState('')
   const [composing, compose] = useState(false)
@@ -1298,6 +1329,23 @@ function Manager({
   const [version, refresh] = useState(0)
   const [result, show] = useState<Row>({ items: [] })
   const stable = useStableRows(JSON.stringify([tab, filters, limit, pages.length]), result.items)
+  const records: Row[] = []
+  if (tab === 'run')
+    for (const r of stable.rows) {
+      const last = records.at(-1)
+      if (
+        last &&
+        last.sourceId === r.sourceId &&
+        r.status === 'failed' &&
+        last.status === r.status &&
+        !awaitingReview(r) &&
+        r.message === last.message &&
+        r.scheduleId === last.scheduleId &&
+        r.reason === last.reason
+      )
+        last.repeats = (last.repeats || 1) + 1
+      else records.push({ ...r })
+    }
   const removed = useData(call, 'source.removed', {}, result.revision)
   const [now, time] = useState(() => Date.now())
   useEffect(() => {
@@ -1326,7 +1374,20 @@ function Manager({
   const [form, edit] = useState<Target>()
   const [selected, select] = useState<string[]>([])
   const [global, all] = useState(false)
-  const [prompt, confirm] = useState<{ title: string; body: string; ok: string; run: () => Promise<void> }>()
+  const [batchId, setBatchId] = useState('')
+  const { value: summary } = useData(call, batchId ? 'source.summary' : '', { id: batchId }, result.revision)
+  const [submitting, setSubmitting] = useState(false)
+  const snapshot = useRef<Row | undefined>(undefined)
+  const selectionEpoch = useRef(0)
+  const stamps = useRef(new Map<string, number>())
+  const named = useRef(new Map<string, number>())
+  const [prompt, confirm] = useState<{
+    title: string
+    body: string
+    ok: string
+    run: () => Promise<void>
+    skip?: () => void
+  }>()
   const [bulk, progress] = useState<Row>()
   const stop = useRef(false)
   const mounted = useRef(true)
@@ -1338,6 +1399,10 @@ function Manager({
     ? '全部匹配，排除 ' + selected.length + ' 条'
     : '选中 ' + selected.length + ' 条'
   const reset = useCallback(() => {
+    selectionEpoch.current++
+    snapshot.current = undefined
+    stamps.current.clear()
+    named.current.clear()
     all(false)
     select([])
   }, [])
@@ -1374,7 +1439,15 @@ function Manager({
     const ctrl = new AbortController()
     wait(true)
     report('')
-    readPage(call, tab + '.list', { ...filters, limit }, pages.at(-1), pages.length, turn, ctrl.signal)
+    readPage(
+      call,
+      tab + '.list',
+      { ...filters, limit, count: tab === 'source' },
+      pages.at(-1),
+      pages.length,
+      turn,
+      ctrl.signal,
+    )
       .then((page) => {
         if (ctrl.signal.aborted) return
         show(page)
@@ -1428,11 +1501,92 @@ function Manager({
     }
   }, [call, result, pages, global, selected, busy, form, prompt, bulk, load, detail])
   const isSelected = (id: string) => global !== selected.includes(id)
-  const checked = result.items.length > 0 && result.items.every((r: Row) => isSelected(r.id))
-  function choose(id: string) {
+  const pageRows = run ? records : result.items
+  const checked = pageRows.length > 0 && pageRows.every((r: Row) => isSelected(r.id))
+  function choose(r: Row) {
+    const { id } = r
+    if (isSelected(id)) named.current.delete(id)
+    else {
+      named.current.set(id, r.revision)
+      stamps.current.set(id, r.revision)
+    }
     select((v) => (v.includes(id) ? v.filter((n) => n !== id) : [...v, id]))
   }
+  async function selectAll() {
+    try {
+      if (tab === 'source') {
+        setSubmitting(true)
+        const epoch = selectionEpoch.current
+        const frozen = await call('source.freeze', { filters, revision: result.revision })
+        if (epoch !== selectionEpoch.current) return
+        snapshot.current = frozen
+      }
+      select([])
+      all(true)
+    } catch (e) {
+      report(failure(e))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+  async function submitSources() {
+    if (submitting) return
+    setSubmitting(true)
+    const epoch = selectionEpoch.current
+    const target = global
+      ? { token: snapshot.current!.token, except: selected }
+      : selected.length
+        ? { selected: selected.map((id) => ({ id, stamp: stamps.current.get(id) })) }
+        : { filters, revision: result.revision }
+    try {
+      const requestId = uid()
+      const next = await call('source.sync', {
+        ...target,
+        named: Array.from(named.current, ([id, stamp]) => ({ id, stamp })),
+        requestId,
+      })
+      setBatchId(next.id)
+      if (epoch === selectionEpoch.current) reset()
+      load()
+    } catch (e) {
+      report(failure(e))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+  function saveList() {
+    if (tab === 'source' && !sourceList.current)
+      sourceList.current = {
+        filters,
+        pages,
+        limit,
+        scroll: scroller.current?.scrollTop || 0,
+        focus: document.activeElement as HTMLElement,
+      }
+  }
+  function home() {
+    const prev = sourceList.current
+    sourceList.current = undefined
+    request.current++
+    setScope(undefined)
+    inspect(undefined)
+    edit(undefined)
+    back.current = undefined
+    if (tab !== 'source') {
+      to('source')
+      show({ items: [] })
+      reset()
+      filter(prev?.filters || blank)
+      type(prev?.filters.query || '')
+      turn(prev?.pages || [])
+      size(prev?.limit || 50)
+    }
+    anchor.current = prev?.scroll || 0
+    load()
+    requestAnimationFrame(() => prev?.focus?.focus({ preventScroll: true }))
+  }
   function navigate(view: Tab, extra: Partial<Filters> = {}) {
+    if (view !== 'source') saveList()
     request.current++
     if (extra.focus) back.current = { tab, filters, pages, detail, scroll: scroller.current?.scrollTop || 0 }
     else back.current = undefined
@@ -1440,7 +1594,7 @@ function Manager({
     anchor.current = 0
     to(view)
     type('')
-    filter({ ...blank, ...extra })
+    filter({ ...blank, ...(scope && view !== 'source' ? { sourceId: scope.id } : {}), ...extra })
     first()
     inspect(undefined)
   }
@@ -1464,12 +1618,15 @@ function Manager({
     anchor.current = 0
   }
   function history(view: Tab, row: Row) {
+    if (view === 'source' && !scope) setScope({ id: row.id, config: { name: row.name } })
     navigate('run', {
-      ...(view === 'schedule' ? { scheduleId: row.id } : { sourceId: row.id }),
-      focus: row.name,
+      ...(view === 'schedule'
+        ? { scheduleId: row.id, sourceId: row.sourceId, focus: row.name }
+        : { sourceId: row.id }),
     })
   }
   function dismiss() {
+    if (detail?.view === 'source' && !detail.parent) return home()
     request.current++
     inspect(detail?.parent)
     if (!detail?.parent) requestAnimationFrame(() => focus.current?.focus({ preventScroll: true }))
@@ -1487,14 +1644,20 @@ function Manager({
             ...(view === 'schedule' ? { scheduleId: row.id } : { sourceId: row.id }),
           })
         ).items
-      if (mounted.current && seq === request.current)
-        (editing ? edit : inspect)({
+      if (mounted.current && seq === request.current) {
+        if (view === 'source' && !editing && (scope || tab === 'source')) {
+          saveList()
+          setScope(current)
+        }
+        const display = editing ? edit : inspect
+        display({
           view,
           row: current,
           history,
-          parent: updating ? detail?.parent : detail,
+          parent: updating ? detail?.parent : view === 'source' && scope ? undefined : detail,
           files: updating ? detail?.files : undefined,
         })
+      }
     } catch (e) {
       if (seq === request.current) {
         problem({
@@ -1515,7 +1678,10 @@ function Manager({
     else if (initialSource) void open('source', { id: initialSource })
   }, [initialSource])
   function add(view: Tab, values: Row = {}) {
-    edit({ view, row: values })
+    edit({
+      view,
+      row: view === 'schedule' && scope ? { sourceId: scope.id, sourceName: scope.config.name } : values,
+    })
   }
   async function action(op: string, x: Row, note: string, requestId = uid()) {
     const key = op + JSON.stringify(x)
@@ -1525,6 +1691,7 @@ function Manager({
       const data = await call(op, { ...x, requestId })
       if (mounted.current) {
         problem(undefined)
+        if (op === 'source.change' && x.action === 'delete' && scope) home()
         if (x.action === 'delete') {
           inspect(undefined)
           reset()
@@ -1544,6 +1711,8 @@ function Manager({
         title: '核对脚本执行结果',
         body: '上次执行结果不明，重新执行可能重复写入。请先核对外部记录，确认可以安全再执行一次。',
         ok: '已核对，重新执行',
+        skip: () =>
+          void action('run.skip', { sourceId: r.id, expectedRevision: r.revision, reviewed: r.held }, ''),
         run: async () => {
           await action(
             'run.start',
@@ -1572,19 +1741,43 @@ function Manager({
     const run = async () => {
       await action(
         view + '.change',
-        { id: r.id, expectedRevision: r.revision, action: 'delete', confirmed: true },
+        {
+          id: r.id,
+          expectedRevision: r.revision,
+          action: 'delete',
+          confirmed: true,
+          afterDeletion: r.afterDeletion,
+        },
         '已移除',
       )
     }
     if (view === 'source') return void run()
     confirm({
       title: '删除定时任务',
-      body: '删除「' + r.name + '」后不再触发。进行中的运行和历史仍然保留。',
+      body:
+        '删除「' +
+        r.name +
+        '」后不再触发。' +
+        (r.afterDeletion
+          ? '最后一条计划删除后，来源将' +
+            (r.afterDeletion === '仅手动' ? '改为仅手动。' : '恢复' + r.afterDeletion + '。')
+          : '') +
+        '进行中的运行和历史仍然保留。',
       ok: '确认删除',
       run,
     })
   }
   async function retry(row: Row, link?: boolean) {
+    if (row.kind === 'wiki' && row.message?.includes('执行结果不明')) {
+      try {
+        const source = await call('source.get', { id: row.sourceId })
+        if (source.held === row.id) start('source', source)
+        else load()
+      } catch (e) {
+        report(failure(e))
+      }
+      return
+    }
     if (awaitingReview(row) && link === undefined) {
       void open('run', row)
       return
@@ -1671,9 +1864,13 @@ function Manager({
   function finish(id: string, runNow = false, existing = false) {
     if (!mounted.current) return
     edit(undefined)
-    inspect(undefined)
-    if (form?.view === 'schedule') navigate('schedule')
-    else navigate('source')
+    if (form?.view === 'schedule') {
+      if (!scope && tab === 'source') {
+        setScope({ id: form.row.sourceId, config: { name: form.row.sourceName } })
+        navigate('schedule', { sourceId: form.row.sourceId })
+      } else navigate('schedule')
+    } else if (!scope) navigate('source')
+    else void open('source', { id }, false, true)
     problem(undefined)
     if (existing) {
       notify('已定位已有来源，保留原设置')
@@ -1704,9 +1901,6 @@ function Manager({
       hidden={!!(prompt || form || bulk || processing)}
       actions={
         <>
-          <Btn className="icon" tip="刷新详情" onClick={load}>
-            <RefreshCw />
-          </Btn>
           {item === 'run' ? (
             active(context) ? (
               <Btn
@@ -1724,16 +1918,18 @@ function Manager({
             <>
               <Btn
                 className="primary"
-                tip="立即执行一次同步，不修改计划时间"
+                tip={context.held ? '核对脚本执行结果' : '立即执行一次同步，不修改计划时间'}
                 disabled={item === 'source' && !context.enabled}
                 disabledReason="请先启用知识源"
                 onClick={() => start(item, context)}
               >
-                <Play /> 立即执行
+                <Play /> {context.held ? '核对结果' : '立即执行'}
               </Btn>
-              <Btn tip="编辑配置" onClick={() => open(item, context, true)}>
-                <Pencil /> 编辑
-              </Btn>
+              {!(item === 'source' && scope) && (
+                <Btn tip="编辑配置" onClick={() => open(item, context, true)}>
+                  <Pencil /> 编辑
+                </Btn>
+              )}
               <Btn
                 className="icon"
                 tip={
@@ -1831,9 +2027,6 @@ function Manager({
                 </>
               )}
             <div className="sync-cta">
-              <Btn tip="查看该来源的原始资料" onClick={() => onFiles(context.id)}>
-                <Files /> 原始资料
-              </Btn>
               <Btn tip="查看提取质量、处理图片和补建图谱" onClick={() => setProcessing(context.id)}>
                 <FileCode2 /> 提取与图片
               </Btn>
@@ -2042,29 +2235,102 @@ function Manager({
     )
   }
   const update = () => {
-    if (pending) reset()
+    if (pending || global) reset()
     load()
   }
-  const noResults = !!(filters.query || filters.kind || filters.status || filters.outcome || filters.focus)
+  const noResults = !!(
+    filters.query ||
+    filters.kind ||
+    filters.status ||
+    filters.outcome ||
+    filters.scheduleId
+  )
+  const sourceCount = global ? Math.max(0, (snapshot.current?.count || 0) - selected.length) : selected.length
+  const syncLabel =
+    global || selected.length
+      ? '同步所选（' + sourceCount + '）'
+      : noResults
+        ? '同步筛选结果（' + (result.total || 0) + '）'
+        : '同步全部'
   return (
     <div className="sync-root" ref={root}>
+      {scope && !(prompt || form || bulk || processing) && (
+        <nav className="sync-scope scroll" aria-label="当前知识源">
+          <Btn tip="返回全部知识源" onClick={home}>
+            <ChevronLeft />
+            <span>全部知识源</span>
+          </Btn>
+          <strong data-tip={scope.config.name} tabIndex={0}>
+            {scope.config.name}
+          </strong>
+          <Btn
+            tip="查看来源概览"
+            aria-current={item === 'source' ? 'page' : undefined}
+            onClick={() => open('source', scope)}
+          >
+            <LayoutDashboard />
+            <span>概览</span>
+          </Btn>
+          <Btn tip="查看已收录资料" onClick={() => onFiles(scope.id)}>
+            <Files />
+            <span>已收录资料</span>
+          </Btn>
+          <Btn
+            tip="查看定时任务"
+            aria-current={schedule && item !== 'source' ? 'page' : undefined}
+            onClick={() => navigate('schedule')}
+          >
+            <CalendarClock />
+            <span>定时任务</span>
+          </Btn>
+          <Btn
+            tip="查看运行记录"
+            aria-current={run && item !== 'source' ? 'page' : undefined}
+            onClick={() => navigate('run')}
+          >
+            <History />
+            <span>运行记录</span>
+          </Btn>
+          <Btn tip="来源设置" onClick={() => open('source', scope, true)}>
+            <Settings />
+            <span>来源设置</span>
+          </Btn>
+        </nav>
+      )}
       <div className="sync-main" hidden={!!(detail || form || prompt || bulk)}>
         <div className="sync-head">
-          {(Object.keys(tabs) as Tab[]).map((t) => (
-            <Btn
-              key={t}
-              tip={'查看' + tabs[t]}
-              aria-current={t === tab ? 'page' : undefined}
-              onClick={() => navigate(t)}
-            >
-              {tabs[t]}
+          {!scope && tab !== 'source' && (
+            <Btn tip="返回全部知识源" onClick={home}>
+              <ChevronLeft />
+              全部知识源
             </Btn>
-          ))}
+          )}
+          {tab !== 'source' && <b>{tabs[tab]}</b>}
           <span />
-          <Btn className="icon" tip="查看原始资料" onClick={() => onFiles()}>
-            <Files />
-          </Btn>
-          {!run && (
+          {tab === 'source' && (!!result.total || global || !!selected.length) && (
+            <Btn
+              tip={syncLabel}
+              disabled={busy || submitting || query !== filters.query || (global && !sourceCount)}
+              disabledReason="请等待列表更新或选择来源"
+              onClick={submitSources}
+            >
+              <RefreshCw />
+              {syncLabel}
+            </Btn>
+          )}
+          {tab === 'source' && !!result.total && (
+            <Menu
+              tip="知识源列表更多操作"
+              className="icon"
+              align="end"
+              items={[
+                { label: '跨来源管理定时任务', icon: <CalendarClock />, action: () => navigate('schedule') },
+              ]}
+            >
+              <Ellipsis />
+            </Menu>
+          )}
+          {!run && (!schedule || scope) && (!!result.items.length || noResults) && (
             <Btn className="primary" tip={schedule ? '新建定时任务' : '新增知识源'} onClick={() => add(tab)}>
               <Plus />
               <span>{schedule ? '新建任务' : '新增来源'}</span>
@@ -2086,6 +2352,18 @@ function Manager({
                 </Btn>
               </div>
             ))}
+        {tab === 'source' && summary?.total > 0 && (
+          <div className="sync-banner" role="status">
+            <span>
+              同步完成 {summary.completed} / {summary.total} · 跳过 {summary.skipped} 个来源
+              {summary.reasons && '（' + summary.reasons + '）'}
+              {summary.failed > 0 && ' · 失败或取消 ' + summary.failed + ' 个，见来源状态'}
+            </span>
+            <Btn className="icon" tip="收起本次同步结果" onClick={() => setBatchId('')}>
+              <X />
+            </Btn>
+          </div>
+        )}
         {filters.focus && (
           <div className="sync-back">
             <Btn tip="返回上一列表" onClick={restore}>
@@ -2098,32 +2376,35 @@ function Manager({
           {global || selected.length ? (
             <>
               <span>{selectedCount}</span>
-              {!global && result.nextCursor && (
+              {!global && (result.nextCursor || pages.length > 0) && (
                 <Btn
                   tip="扩展为所有页中符合筛选的记录"
-                  onClick={() => {
-                    select([])
-                    all(true)
-                  }}
+                  onClick={selectAll}
+                  disabled={submitting}
+                  disabledReason="正在核对范围"
                 >
                   全部匹配
                 </Btn>
               )}
-              <Menu
-                align="end"
-                tip="批量操作"
-                items={
-                  schedule
-                    ? [
-                        { label: '批量暂停', icon: <Pause />, action: () => void batch('pause') },
-                        { label: '批量恢复', icon: <Play />, action: () => void batch('resume') },
-                      ]
-                    : [{ label: '批量重试', icon: <RotateCcw />, action: () => void batch('retry') }]
-                }
-              >
-                <Ellipsis />
-                操作
-              </Menu>
+              {tab === 'source' ? (
+                <small>脚本和已暂停来源需逐项勾选</small>
+              ) : (
+                <Menu
+                  align="end"
+                  tip="批量操作"
+                  items={
+                    schedule
+                      ? [
+                          { label: '批量暂停', icon: <Pause />, action: () => void batch('pause') },
+                          { label: '批量恢复', icon: <Play />, action: () => void batch('resume') },
+                        ]
+                      : [{ label: '批量重试', icon: <RotateCcw />, action: () => void batch('retry') }]
+                  }
+                >
+                  <Ellipsis />
+                  操作
+                </Menu>
+              )}
               <Btn className="icon" tip="取消全部选择" onClick={reset}>
                 <X />
               </Btn>
@@ -2141,12 +2422,23 @@ function Manager({
                   onChange={(e) => type(e.target.value)}
                 />
               </label>
-              <Select
-                label="筛选来源类型"
-                value={filters.kind}
-                options={{ '': '全部类型', local: '本地目录', wiki: '拉取脚本', git: 'Git 仓库' }}
-                change={(v) => chooseFilter('kind', v)}
-              />
+              {run && scope && (
+                <PlanFilter
+                  call={call}
+                  sourceId={scope.id}
+                  value={filters.scheduleId || ''}
+                  name={filters.focus}
+                  change={(v) => chooseFilter('scheduleId', v)}
+                />
+              )}
+              {!scope && (
+                <Select
+                  label="筛选来源类型"
+                  value={filters.kind}
+                  options={{ '': '全部类型', local: '本地目录', wiki: '拉取脚本', git: 'Git 仓库' }}
+                  change={(v) => chooseFilter('kind', v)}
+                />
+              )}
               <Select
                 label="筛选状态"
                 value={filters.status}
@@ -2167,9 +2459,6 @@ function Manager({
               )}
             </>
           )}
-          <Btn className="icon" tip="刷新当前列表" onClick={update}>
-            <RefreshCw />
-          </Btn>
         </div>
         {feedback ||
           (error ? (
@@ -2190,34 +2479,34 @@ function Manager({
           <table className={'sync-table sync-' + tab} aria-label={tabs[tab]} aria-busy={busy}>
             <thead>
               <tr>
-                {tab !== 'source' && (
-                  <th className="sync-mark">
-                    <CheckBox
-                      label="选择当前页"
-                      checked={checked}
-                      change={() => {
-                        const next = new Set(selected)
-                        for (const r of result.items) {
-                          if (checked === global) next.add(r.id)
-                          else next.delete(r.id)
-                        }
-                        select([...next])
-                      }}
-                    />
-                  </th>
-                )}
+                <th className="sync-mark">
+                  <CheckBox
+                    label="选择当前页"
+                    checked={checked}
+                    change={() => {
+                      const next = new Set(selected)
+                      for (const r of pageRows) {
+                        if (checked) named.current.delete(r.id)
+                        else if (!isSelected(r.id)) stamps.current.set(r.id, r.revision)
+                        if (checked === global) next.add(r.id)
+                        else next.delete(r.id)
+                      }
+                      select([...next])
+                    }}
+                  />
+                </th>
                 <th className="sync-title">{schedule ? '任务 / 来源' : run ? '来源 / 触发' : '名称'}</th>
-                <th className="sync-rate">{schedule ? '频率' : run ? '耗时' : '类型'}</th>
-                <th className="sync-when">{schedule ? '下次执行' : run ? '提交时间' : '最近同步'}</th>
+                <th className="sync-rate">{schedule ? '频率' : run ? '耗时' : '资料'}</th>
+                <th className="sync-when">{schedule ? '下次执行' : run ? '执行时间' : '上次成功'}</th>
                 <th className="sync-result">{run ? '运行摘要' : '最近结果'}</th>
-                {!schedule && !run && <th className="sync-num">计划</th>}
+
                 <th className="sync-state">状态</th>
                 <th className="sync-actions">操作</th>
               </tr>
             </thead>
             <tbody>
-              {stable.rows.map((r: Row) => {
-                const [kind, Icon] = types[r.kind as Kind]
+              {(run ? records : stable.rows).map((r: Row) => {
+                const [, Icon] = types[r.kind as Kind]
                 const state =
                   tab === 'source'
                     ? sourceState(r)
@@ -2231,27 +2520,45 @@ function Manager({
                             ? outcome(r)
                             : '已启用'
                 const retryable =
-                  tab === 'source' && r.enabled && !r.reconnect && (waiting(r) || hasErrors(r))
-                const message = runMessage(r)
-                const when = datetime(schedule ? r.nextAt : run ? r.created : r.ended)
+                  tab === 'source' &&
+                  r.enabled &&
+                  r.reconnect == null &&
+                  (r.held || waiting(r) || hasErrors(r))
+                const message = r.repeats
+                  ? r.repeats + ' 次 · ' + runMessage(r)
+                  : run && r.counts && r.status === 'success'
+                    ? ['新增', '更新', '移除', '跳过']
+                        .map((key) => key + ' ' + (r.counts[key] || 0))
+                        .join(' · ') + (hasErrors(r) ? ' · ' + runMessage(r) : '')
+                    : runMessage(r)
+                const when = datetime(schedule ? r.nextAt : run ? r.started || r.created : r.lastSuccess)
                 return (
                   <tr key={r.id} aria-selected={detail?.row.id === r.id || isSelected(r.id)}>
-                    {tab !== 'source' && (
-                      <td className="sync-mark">
-                        <CheckBox
-                          label={'选择 ' + r.name}
-                          checked={isSelected(r.id)}
-                          change={() => choose(r.id)}
-                        />
-                      </td>
-                    )}
+                    <td className="sync-mark">
+                      <CheckBox
+                        label={'选择 ' + r.name}
+                        checked={isSelected(r.id)}
+                        change={() => choose(r)}
+                      />
+                    </td>
                     <td className="sync-title">
                       <Btn tip={'查看' + tabs[tab] + '详情 ' + r.name} onClick={() => open(tab, r)}>
                         <Icon />
                         <span>
                           <strong>{r.name}</strong>
+                          {tab === 'source' && (
+                            <small className="sync-location" data-tip={r.location}>
+                              {r.branch && r.branch + ' · '}
+                              {r.location}
+                            </small>
+                          )}
                           {(run || schedule) && <small>{run ? triggers[r.reason] : r.sourceName}</small>}
                           <small className="sync-mobile" data-failed={hasErrors(r)}>
+                            {tab === 'source'
+                              ? r.documents + ' 份 · '
+                              : run
+                                ? triggers[r.reason] + ' · '
+                                : ''}
                             {when} · {message}
                           </small>
                         </span>
@@ -2264,18 +2571,18 @@ function Manager({
                           ? r.started && r.ended
                             ? (Math.max(0, r.ended - r.started) / 1000).toFixed(1) + ' 秒'
                             : '—'
-                          : kind}
+                          : r.documents + ' 份'}
                     </td>
                     <td className="sync-when">{when}</td>
                     <td className="sync-result" data-failed={hasErrors(r)} data-tip={message} tabIndex={0}>
                       {message}
                     </td>
-                    {tab === 'source' && <td className="sync-num">{r.plans}</td>}
+
                     <td className="sync-state">
                       {retryable ? (
                         <Btn
                           className="sync-review-link"
-                          tip={'重试同步 ' + r.name}
+                          tip={(r.held ? '核对脚本结果 ' : '重试同步 ') + r.name}
                           onClick={() => {
                             if (r.status === 'success')
                               void action(
@@ -2324,8 +2631,8 @@ function Manager({
                   清除筛选
                 </Btn>
               )}
-              {!busy && !run && !noResults && (
-                <Btn tip={schedule ? '创建第一条定时任务' : '添加第一个知识源'} onClick={() => add(tab)}>
+              {!busy && !run && !noResults && (!schedule || scope) && (
+                <Btn tip={schedule ? '新建定时任务' : '新增知识源'} onClick={() => add(tab)}>
                   <Plus />
                   {schedule ? '新建任务' : '新增知识源'}
                 </Btn>
@@ -2354,7 +2661,7 @@ function Manager({
             onClick={() => {
               turn(pages.slice(0, -1))
               anchor.current = 0
-              if (!global) reset()
+              if (!global && tab !== 'source') reset()
             }}
           >
             <ChevronLeft />
@@ -2367,7 +2674,7 @@ function Manager({
             onClick={() => {
               turn([...pages, result.nextCursor])
               anchor.current = 0
-              if (!global) reset()
+              if (!global && tab !== 'source') reset()
             }}
           >
             <ChevronRight />
@@ -2402,8 +2709,20 @@ function Manager({
             <Btn tip="取消本次操作" onClick={() => confirm(undefined)}>
               取消
             </Btn>
+            {prompt.skip && (
+              <Btn
+                className="primary"
+                tip="已核对，跳过本次并恢复后续计划"
+                onClick={() => {
+                  confirm(undefined)
+                  prompt.skip?.()
+                }}
+              >
+                跳过本次，恢复后续计划
+              </Btn>
+            )}
             <Btn
-              className="primary"
+              className={prompt.skip ? undefined : 'primary'}
               tip={prompt.ok}
               onClick={() => {
                 confirm(undefined)

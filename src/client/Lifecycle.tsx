@@ -350,6 +350,7 @@ export function LifecycleFilters({
               <div className="k-inline" key={p.id}>
                 <span className="k-truncate">
                   {p.title} · {p.source}
+                  {p.reinclude && ' · ' + p.reinclude}
                 </span>
                 <Save
                   tip={'重新收录「' + p.title + '」'}

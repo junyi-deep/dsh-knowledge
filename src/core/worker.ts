@@ -669,12 +669,18 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
       '磁盘空间不足。请释放空间后重新选择文件。',
     )
   if (op.startsWith('import.')) return importCall(catalog, op, i, signal)
-  if (op === 'item.reinclude') {
-    const result = s.tx(() => reinclude(catalog, i))
-    if (result.enabled)
-      await sync.call('run.start', { libraryId: l, sourceId: result.sourceId, requestId: uid() }, signal)
-    return result
-  }
+  if (op === 'item.reinclude')
+    return s.tx(() => {
+      const items = i.items ?? [i]
+      check(
+        Array.isArray(items) && items.length > 0 && items.length <= 500,
+        '请分批重新收录，每次最多 500 份',
+      )
+      const results = items.map((item: Row) => reinclude(catalog, { ...item, libraryId: l }))
+      const sources = [...new Set(results.map((r) => r.sourceId))]
+      for (const sourceId of sources) sync.reinclude(l, sourceId)
+      return i.items ? { items: results } : results[0]
+    })
   if (op === 'item.get') return catalog.detail(l, i.id, i.revision)
   if (op === 'tag.analyze') return catalog.tax(op, i)
   if (op === 'browse.list') return catalog.browse(i)

@@ -1096,3 +1096,93 @@
   width: 100%;
   height: 30px;
 }
+
+.sync-source .sync-title {
+  padding-left: 3px;
+}
+.sync-source .sync-title > .btn {
+  height: auto;
+  min-height: 48px;
+}
+.sync-source .sync-title > .btn > span {
+  display: block;
+  line-height: 1.4;
+}
+.sync-source .sync-title .sync-location {
+  max-width: 100%;
+  direction: rtl;
+  text-align: left;
+  unicode-bidi: plaintext;
+}
+.sync-main > .sync-head,
+.sync-main > .sync-tools {
+  flex-wrap: wrap;
+}
+@container sync (max-width:900px) {
+  .sync-source .sync-rate {
+    display: table-cell;
+  }
+}
+@container sync (max-width:570px) {
+  .sync-main .sync-source .sync-title .sync-location {
+    display: block;
+  }
+  .sync-main .sync-source .sync-actions .icon:first-child:not(:last-child) {
+    display: inline-flex;
+  }
+  .sync-main .sync-source .sync-actions .icon:nth-child(2),
+  .sync-source .sync-rate {
+    display: none;
+  }
+  .sync-main .sync-source .sync-state {
+    width: 82px;
+    padding: 0 2px;
+  }
+  .sync-main .sync-source .sync-title > .btn {
+    height: auto;
+    min-height: 62px;
+  }
+}
+
+.sync-scope {
+  width: 144px;
+  padding: 4px;
+  border-right: 1px solid var(--line);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow-y: auto;
+}
+.sync-scope > strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  flex: none;
+  padding: 8px;
+}
+.sync-scope > .btn {
+  flex: none;
+  justify-content: flex-start;
+}
+.sync-scope > [aria-current] {
+  background: var(--sel);
+}
+@container (max-width: 670px) {
+  .sync-root > .sync-scope {
+    width: 44px;
+  }
+  .sync-scope > .btn {
+    justify-content: center;
+    padding: 0;
+    height: 36px;
+  }
+  .sync-scope > .btn > span {
+    display: none;
+  }
+  .sync-scope > strong {
+    padding: 6px 0;
+    font-size: 11px;
+    text-align: center;
+  }
+}

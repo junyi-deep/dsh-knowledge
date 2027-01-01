@@ -1,6 +1,6 @@
 import { undoWindow } from '../shared/retention.ts'
 import { intakeConfig, distinctName, coverage } from './intake.ts'
-import { onSourceSave, editPreference, readPreferences } from './preferences.ts'
+import { onSourceSave, editPreference, readPreferences, preferences, saveChoice } from './preferences.ts'
 import { contentCounts } from './code.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
@@ -34,12 +34,14 @@ const guard = (row: Row, input: Row) =>
 const checkView = (view: string) => ensure(['source', 'schedule', 'run'].includes(view), '列表类型无效')
 const writes = new Set([
   'source.save',
+  'source.sync',
   'source.preference',
   'source.rename',
   'source.change',
   'schedule.save',
   'schedule.change',
   'run.start',
+  'run.skip',
   'run.retry',
   'run.cancel',
   'schedule.batch',
@@ -68,12 +70,15 @@ export function createSync(env: Environment) {
   // A saved plan is permission to run a particular script. Neither a
   // successful manual run nor an imported plan grants background execution.
   function requiresScheduleConsent(old: Source | undefined, source: Source) {
-    if (
-      !old ||
-      source.config.kind !== 'wiki' ||
-      !db.one('SELECT 1 FROM sync_schedules WHERE sourceId=?', source.id)
+    return (
+      source.config.kind === 'wiki' &&
+      !!old &&
+      !!db.one('SELECT 1 FROM sync_schedules WHERE sourceId=?', source.id) &&
+      requiresExecutionConsent(old, source)
     )
-      return false
+  }
+  function requiresExecutionConsent(old: Source | undefined, source: Source) {
+    if (!old) return true
     const execution = ({ location, args, credential, cwd, interpreter, mode }: Source['config']) => ({
       location,
       args,
@@ -249,6 +254,7 @@ export function createSync(env: Environment) {
       skipReasons: snapshot ? skipReasons(snapshot) : undefined,
       examples: snapshot?.rows.slice(0, 5).map((row) => row.key),
       scriptHash,
+      requiresExecutionConsent: config.kind === 'wiki' && requiresExecutionConsent(old, source),
       requiresScheduleConsent: requiresScheduleConsent(old, source),
       plans: old ? db.one('SELECT count(*) AS n FROM sync_schedules WHERE sourceId=?', old.id)?.n : 0,
     }
@@ -289,7 +295,12 @@ export function createSync(env: Environment) {
       if (source.config.kind === 'git') source.proof = digest(JSON.stringify(source.config))
     }
     const { config: c, id, proof } = source
-    ensure(c.kind !== 'wiki' || x.confirmed === true, '请先确认本机脚本权限')
+    ensure(
+      c.kind !== 'wiki' ||
+        x.confirmed === true ||
+        (source.revision && !requiresExecutionConsent(db.source(l, id), source)),
+      '请先确认本机脚本权限',
+    )
     const now = Date.now()
     let revision = source.revision + 1
     if (source.revision) {
@@ -351,11 +362,28 @@ export function createSync(env: Environment) {
     tickets.delete(x.token)
     db.bump(l)
     runner.wake()
+    if (x.start !== true && source.revision) runner.reinclude(l, id)
     const run =
       x.start === true ? runner.enqueue(db.source(l, id), source.revision ? 'manual' : 'initial') : undefined
     return { id, name: c.name, revision, run }
   }
 
+  // Intentional stops must not create a backlog of timer ticks.
+  function resumeFromNow(id: string) {
+    const now = Date.now()
+    db.run('INSERT OR REPLACE INTO sync_resumed VALUES(?,?)', id, now)
+    for (const plan of db.rows(
+      'SELECT id,rule FROM sync_schedules WHERE sourceId=? AND enabled=1 AND nextAt<=?',
+      id,
+      now,
+    )) {
+      db.run(
+        'UPDATE sync_schedules SET nextAt=? WHERE id=?',
+        upcoming(timing.parse(JSON.parse(plan.rule)), now, 1)[0],
+        plan.id,
+      )
+    }
+  }
   function sourceChange(l: string, x: Row) {
     if (x.action === 'undo' && env.undoSource) {
       env.undoSource(x)
@@ -391,6 +419,7 @@ export function createSync(env: Environment) {
         db.run('DELETE FROM sync_schedules WHERE sourceId=?', x.id)
       }
     }
+    if (x.action === 'enable' && !old.enabled) resumeFromNow(x.id)
     runner.stopSource(x.id)
     db.run(
       'UPDATE sync_sources SET deleted=?,enabled=?,revision=revision+1,lease=lease+1,updated=? WHERE libraryId=? AND id=?',
@@ -400,6 +429,7 @@ export function createSync(env: Environment) {
       l,
       x.id,
     )
+    if (x.action === 'enable') runner.reinclude(l, x.id)
     db.bump(l)
     runner.wake()
     return { id: x.id }
@@ -449,12 +479,34 @@ export function createSync(env: Environment) {
     runner.wake()
     return { id }
   }
+  function afterDeletion(l: string, p: Row) {
+    if (db.one('SELECT 1 FROM sync_schedules WHERE sourceId=? AND id<>?', p.sourceId, p.id)) return ''
+    const s = db.source(l, p.sourceId)
+    if (!p.enabled || s.config.kind === 'wiki') return '仅手动'
+    const policy = preferences(db, l, s.config.kind, s.id).effective.frequency
+    return policy === 'off'
+      ? '仅手动'
+      : policy === 'hourly'
+        ? '每小时检查'
+        : policy === 'daily'
+          ? '每天检查'
+          : s.config.kind === 'local'
+            ? '监听原件变化并定期检查'
+            : '定期检查 Git 仓库'
+  }
   function changePlan(l: string, x: Row) {
     const p = db.schedule(l, x.id)
     guard(p, x)
     ensure(['delete', 'pause', 'resume'].includes(x.action), '计划操作无效')
-    if (x.action === 'delete') db.run('DELETE FROM sync_schedules WHERE id=?', p.id)
-    else {
+    if (x.action === 'delete') {
+      const policy = afterDeletion(l, p)
+      ensure(policy === (x.afterDeletion || ''), '计划或默认设置已变更，请重新核对')
+      if (policy && !p.enabled) {
+        const s = db.source(l, p.sourceId)
+        if (s.config.kind !== 'wiki') saveChoice(db, l, s.config.kind, s.id, 'frequency', 'off')
+      }
+      db.run('DELETE FROM sync_schedules WHERE id=?', p.id)
+    } else {
       const enabled = x.action === 'resume'
       if (enabled) ensure(db.source(l, p.sourceId).enabled, '来源已停用')
       const now = Date.now()
@@ -501,6 +553,47 @@ export function createSync(env: Environment) {
         : undefined,
     )
   }
+  function sourceTargets(l: string, x: Row) {
+    ensure(db.sequence(l) === x.revision, '知识源已更新，请核对列表后再同步')
+    return db.list('source', { ...x.filters, libraryId: l }, { except: [] }).items
+  }
+  function syncSources(l: string, x: Row) {
+    const selected = z
+      .array(z.object({ id: idField, stamp: z.int().positive() }))
+      .max(50000)
+      .optional()
+      .parse(x.selected)
+    const named = new Map(
+      z
+        .array(z.object({ id: idField, stamp: z.int().positive() }))
+        .max(50000)
+        .parse(x.named || [])
+        .map((r) => [r.id, r.stamp]),
+    )
+    const except = new Set(
+      z
+        .array(idField)
+        .max(50000)
+        .parse(x.except || []),
+    )
+    const targets: Row[] = x.token ? lookup(l, x.token, 'source').targets : selected || sourceTargets(l, x)
+    const scope = targets
+      .filter((t) => !except.has(t.id))
+      .map((t) => [t.id, t.stamp, +(named.get(t.id) === t.stamp)])
+    ensure(scope.length, '请选择知识源')
+    db.run(
+      `INSERT INTO sync_batch_sources(libraryId,batch,sourceId,revision,named,created)
+      SELECT ?,?,value->>0,value->>1,value->>2,? FROM json_each(?)`,
+      l,
+      x.requestId,
+      Date.now(),
+      JSON.stringify(scope),
+    )
+    if (x.token) tickets.delete(x.token)
+    db.bump(l)
+    runner.wake()
+    return { id: x.requestId }
+  }
   function freeze(l: string, view: View, x: Row) {
     const ids = x.ids ? z.array(idField).max(100).parse(x.ids) : undefined
     const except = z
@@ -535,6 +628,12 @@ export function createSync(env: Environment) {
           changePlan(l, { id: t.id, action, expectedRevision: t.stamp })
         } else {
           const job = db.job(l, t.id)
+          ensure(job.kind !== 'wiki', '请单独选择脚本来源执行')
+          const plans = db.one(
+            'SELECT count(*) n,sum(enabled) active FROM sync_schedules WHERE sourceId=?',
+            job.sourceId,
+          )
+          ensure(!plans?.n || plans.active, '计划已暂停，请单独同步')
           ensure(job.status === t.stamp && job.configRev === t.sourceRev, '运行或来源已变更')
           retry(l, { id: t.id })
         }
@@ -549,6 +648,8 @@ export function createSync(env: Environment) {
   }
   function write(op: string, l: string, x: Row) {
     switch (op) {
+      case 'source.sync':
+        return syncSources(l, x)
       case 'source.rename':
         return rename(l, x)
       case 'source.preference': {
@@ -568,17 +669,29 @@ export function createSync(env: Environment) {
         return batch(l, 'schedule', x)
       case 'run.batch':
         return batch(l, 'run', x)
+      case 'run.skip': {
+        const source = db.source(l, x.sourceId)
+        guard(source, x)
+        runner.review(source, x.reviewed, true)
+        resumeFromNow(source.id)
+        return { id: source.id }
+      }
       case 'run.start': {
         const plan = x.scheduleId ? db.schedule(l, x.scheduleId) : undefined
         const source = db.source(l, plan?.sourceId || x.sourceId)
         if (x.expectedRevision !== undefined) guard(plan || source, x)
+        if (x.reviewed) {
+          ensure(!plan, '请从知识源核对脚本')
+          guard(source, x)
+          runner.review(source, x.reviewed, false)
+          resumeFromNow(source.id)
+        }
         return runner.enqueue(
           source,
           'manual',
           plan,
           undefined,
           x.retryErrors === true ? { retryErrors: true } : undefined,
-          x.reviewed,
         )
       }
       case 'run.retry':
@@ -633,6 +746,20 @@ export function createSync(env: Environment) {
         })
       }
       switch (op) {
+        case 'source.freeze': {
+          const targets = sourceTargets(l, x)
+          return { token: issue(l, 'source', { targets }), count: targets.length }
+        }
+        case 'source.summary':
+          return db.one(
+            `SELECT count(*) AS total,count(*) FILTER(WHERE b.skipped IS NOT NULL) AS skipped,
+            count(*) FILTER(WHERE r.status='success') AS completed,
+            count(*) FILTER(WHERE r.status IN ('failed','canceled')) AS failed,
+            group_concat(DISTINCT b.skipped) AS reasons
+            FROM sync_batch_sources b LEFT JOIN sync_runs r ON r.id=b.runId WHERE b.libraryId=? AND b.batch=?`,
+            l,
+            idField.parse(x.id),
+          )
         case 'source.preferences':
           return readPreferences(db, l, x)
         case 'source.removed':
@@ -658,8 +785,12 @@ export function createSync(env: Environment) {
         case 'source.preview':
           return await preview(l, { ...x, intake: undefined }, abort)
         case 'source.test': {
-          const source = lookup(l, x.token, 'config').source as Source
+          const ticket = lookup(l, x.token, 'config')
+          const source = ticket.source as Source
+          ensure(!ticket.attempted, '已发起过试运行，请先核对外部记录')
+          ensure(!db.one('SELECT 1 FROM sync_holds WHERE sourceId=?', source.id), '请先核对上次脚本执行结果')
           ensure(source.config.kind === 'wiki' && x.confirmed === true, '请先确认执行脚本')
+          ticket.attempted = true
           const credential = source.config.credential
             ? await env.resolveCredential(source.config.credential)
             : undefined
@@ -689,6 +820,10 @@ export function createSync(env: Environment) {
             config: s.config,
             enabled: s.enabled,
             verified: !!s.proof,
+            held: db.one(
+              "SELECT h.runId FROM sync_holds h JOIN sync_runs r ON r.id=h.runId WHERE h.sourceId=? AND r.status<>'running'",
+              s.id,
+            )?.runId,
             reconnect: s.reconnect,
             documents: db.one(
               "SELECT count(*) AS n FROM sync_docs WHERE sourceId=? AND status<>'deleted'",
@@ -719,6 +854,7 @@ export function createSync(env: Environment) {
           const p = db.schedule(l, x.id)
           return {
             ...p,
+            afterDeletion: afterDeletion(l, p),
             next: p.nextAt ? [p.nextAt, ...upcoming(p.rule, p.nextAt, 2)] : [],
             sourceName: db.source(l, p.sourceId).config.name,
           }
@@ -741,6 +877,7 @@ export function createSync(env: Environment) {
   }
   return {
     call,
+    reinclude: (l: string, id: string) => runner.reinclude(l, id),
     checkedFile: (l: string, x: Row, signal: AbortSignal, candidate?: Row) =>
       checkedDocument(db, env, l, x, signal, candidate),
     bump: (l: string) => db.bump(l),
