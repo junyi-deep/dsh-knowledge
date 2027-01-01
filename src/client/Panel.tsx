@@ -238,8 +238,28 @@ function Workspace(
   const [searchFocus, focusSearch] = useState(0),
     [full, focus] = useState(false)
   const [selectedMap, setMap] = useState<MapMode>()
-  const mapMode: MapMode =
-    selectedMap || (lib?.codeCount ? (lib.codeCount === lib.docs ? 'code' : 'combined') : 'concept')
+  const [graphEpoch, checkGraph] = useState(0)
+  const modes = useData(
+    call,
+    (view === 'doc' || view === 'graph') && lib?.available ? 'concept.views' : '',
+    {},
+    epoch + graphEpoch,
+  ).value
+  useEffect(() => {
+    if (!modes?.pending || !props.active) return
+    const timer = setTimeout(() => checkGraph((n) => n + 1), 1800)
+    return () => clearTimeout(timer)
+  }, [modes, props.active])
+  const defaultMode: MapMode | undefined = modes?.combined
+    ? 'combined'
+    : modes?.code
+      ? 'code'
+      : modes?.concept
+        ? 'concept'
+        : modes?.source
+          ? 'source'
+          : undefined
+  const mapMode: MapMode = selectedMap || defaultMode || 'concept'
   const [graphSource, setGraphSource] = useState('')
   const [initialConcept, setConcept] = useState('')
   const [searchOpened, keepSearch] = useState(false)
@@ -327,7 +347,7 @@ function Workspace(
   }
   const open = (r: Row) => {
     if (!target) rememberFocus()
-    push((prev) => [...prev.slice(-19), r])
+    push((prev) => [...prev.slice(-19), { searchContext: target?.searchContext, ...r }])
   }
   const close = () => show('')
   const modal = (name: string, data: Row = {}) => {
@@ -343,7 +363,7 @@ function Workspace(
     if (v === 'search') focusSearch((i) => i + 1)
     if (v === 'graph') {
       setGraphSource('')
-      setMap(undefined)
+      setMap(defaultMode)
       setConcept('')
     }
     expand(false)
@@ -543,15 +563,17 @@ function Workspace(
             <div className="k-inline ml-auto">
               {listing && !!(lib.docs || lib.hasSources) && (
                 <>
-                  <Btn
-                    className="icon"
-                    tip={graph ? '切换为列表' : '查看知识图谱'}
-                    onClick={() => {
-                      reset(graph ? 'doc' : 'graph')
-                    }}
-                  >
-                    {graph ? <List /> : <Network />}
-                  </Btn>
+                  {(graph || defaultMode) && (
+                    <Btn
+                      className="icon"
+                      tip={graph ? '切换为列表' : '查看知识图谱'}
+                      onClick={() => {
+                        reset(graph ? 'doc' : 'graph')
+                      }}
+                    >
+                      {graph ? <List /> : <Network />}
+                    </Btn>
+                  )}
                   {!graph && (
                     <Btn
                       className="icon"
@@ -636,7 +658,7 @@ function Workspace(
                 edit={(r) => modal('edit', r)}
                 setup={() => {
                   reset('settings')
-                  selectSettingsTab('XERJ')
+                  selectSettingsTab('检索与处理')
                 }}
               />
             </Activity>
@@ -679,6 +701,7 @@ function Workspace(
                 <div className="k-column">
                   {graph && !full && (
                     <RelationModes
+                      available={modes}
                       mode={mapMode}
                       change={(v) => {
                         if (v === mapMode) return
@@ -837,8 +860,11 @@ function Workspace(
                         focus(false)
                         open(r)
                       }}
-                      ask={(name) =>
-                        modal('ask', { question: '请根据本库原文解释「' + name + '」，并列出出处。' })
+                      ask={(name, context) =>
+                        modal('ask', {
+                          ...context,
+                          question: '请根据当前依据解释「' + name + '」，并列出出处。',
+                        })
                       }
                       upload={() => modal('upload')}
                       source={(sourceId) => reset('doc', { sourceId })}
@@ -971,7 +997,7 @@ function Workspace(
                   open={open}
                   back={() => dismissReader()}
                   close={() => dismissReader(true)}
-                  ask={(r) => modal('ask', r)}
+                  ask={(r) => modal('ask', { ...r, searchContext: target.searchContext })}
                 />
               )}
             </>

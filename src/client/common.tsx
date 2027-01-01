@@ -74,7 +74,7 @@ export function useCheckedEvidence(
       for (let i = 0; i < ids.length; i += 100) {
         const data = await call(
           'browse.list',
-          { ids: ids.slice(i, i + 100), onlyAvailable: true, verified: true, limit: 100 },
+          { ...original?.range, ids: ids.slice(i, i + 100), onlyAvailable: true, verified: true, limit: 100 },
           controller.signal,
         )
         if (controller.signal.aborted) return

@@ -4,7 +4,7 @@ import { CodeSnippet } from './Syntax'
 import { Original } from './Original'
 import { AnalyzeTags, TagEditor } from './Tags'
 import { Markup } from './Markup'
-import { ArrowUp, ChevronLeft, History, Plus, Square, Tags, RefreshCw, X } from 'lucide-react'
+import { Network, ArrowUp, ChevronLeft, History, Plus, Square, Tags, RefreshCw, X } from 'lucide-react'
 import { Btn, Input, Textarea, Modal, Menu } from '../ui'
 import { type Row, type Shared, Save, useCheckedEvidence, useData, date } from './common'
 
@@ -132,6 +132,17 @@ function Content(props: ReaderProps & { data: Row }) {
   const [meta, set] = useState(false)
   const [analyze, showAnalysis] = useState(false)
   const old = d.selectedRevision !== d.revision
+  const [related, expand] = useState(false)
+  const links = useData(
+    call,
+    !old && !d.review && d.status === 'available' ? 'item.related' : '',
+    {
+      id: d.id,
+      revision: d.selectedRevision,
+      range: props.target.searchContext?.range,
+    },
+    props.epoch,
+  ).value as Row[] | undefined
   const update = async (v: Row) => {
     await call('item.change', { id: d.id, expectedRevision: d.version, ...v })
     set(false)
@@ -166,6 +177,25 @@ function Content(props: ReaderProps & { data: Row }) {
           </Btn>
         )}
       </div>
+      {!!links?.length && (
+        <Btn tip="查看关联资料" aria-expanded={related} onClick={() => expand(!related)}>
+          <Network />
+          {d.code ? '调用与定义' : '关联资料'}
+        </Btn>
+      )}
+      {related &&
+        links?.map((item, j) => (
+          <Btn
+            key={j}
+            className="k-evidence"
+            tip={'查看关联原文「' + item.title + '」'}
+            onClick={() => open(item)}
+          >
+            <span>
+              {item.via} · {item.title} · {item.locator}
+            </span>
+          </Btn>
+        ))}
       {!old && <Lifecycle {...props} />}
       {d.tags.length > 0 && (
         <p className="k-hint k-reading-tags scroll">{d.tags.map((t: Row) => '#' + t.label).join('　')}</p>
@@ -205,7 +235,9 @@ export function Ask({
   seed: Row
 }) {
   const [query, type] = useState(seed.question || '')
-  const [local, only] = useState(!!seed.localOnly)
+  const inherited = !!seed.searchContext?.noExternal || lib.retrieval?.mode === 'local'
+  const [privateRequest, only] = useState(false)
+  const local = inherited || privateRequest
   const [answer, set] = useState<Row>(),
     [failure, err] = useState(''),
     [busy, wait] = useState(false)
@@ -216,7 +248,18 @@ export function Ask({
     'evidence',
   )
   const control = useRef<AbortController | null>(null)
-  async function submit() {
+  async function submit(retry?: Row) {
+    const question = retry?.question || query.trim()
+    if (!question || busy) return
+    const passages =
+      seed.passages ||
+      retry?.evidence?.map(({ id, revision, segment, offset, text }: Row) => ({
+        id,
+        revision,
+        segment,
+        offset,
+        length: text.length,
+      }))
     control.current?.abort()
     const c = new AbortController()
     control.current = c
@@ -226,10 +269,20 @@ export function Ask({
     try {
       const res = await call(
         'model.ask',
-        { question: query, docId: seed.id, projectId: seed.projectId, localOnly: local },
+        {
+          question,
+          docId: seed.id,
+          revision: seed.selectedRevision || seed.revision,
+          concept: seed.concept,
+          pins: seed.pins,
+          range: seed.searchContext?.range,
+          noExternal: local,
+          allowModel: !!lib.model && !local,
+          passages,
+        },
         c.signal,
       )
-      if (!c.signal.aborted) set({ ...res, question: query })
+      if (!c.signal.aborted) set({ ...res, question, noExternal: local || res.noExternal })
     } catch (e: any) {
       if (!c.signal.aborted) err(e.message)
     } finally {
@@ -237,20 +290,31 @@ export function Ask({
     }
   }
   useEffect(() => {
-    if (seed.question && !control.current) void submit()
+    if (inline && seed.passages && !control.current) void submit()
     return () => {
       if (!inline) control.current?.abort()
     }
   }, [])
   const description = local
-    ? '仅在本机查找，不向模型或 XERJ 发送问题。'
-    : lib.model
-      ? '将发送命中片段给 DSH 当前模型。请核对答案和证据。'
-      : '本地摘录模式 · 可在库设置中启用 DSH 模型。'
+    ? '禁止外发，仅查找本机原文。无法使用模型回答。'
+    : [
+        lib.model ? '将问题和命中片段发送给 DSH 当前模型，可能产生费用。' : '未启用模型回答，仅显示原文。',
+        !inline && !seed.concept && lib.retrieval?.rerank
+          ? 'AI 重排会向模型发送问题和候选片段，可能产生费用。'
+          : '',
+        inline
+          ? '仅根据此次搜索的前 8 处命中和引用上限作答。'
+          : seed.concept
+            ? '仅使用当前概念有出处的依据。'
+            : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
   function cite(e: Row) {
     if (!inline) close()
     open({
       id: e.id,
+      searchContext: { ...seed.searchContext, noExternal: local || result?.noExternal },
       revision: e.revision,
       quote: e.text,
       locator: e.locator,
@@ -262,12 +326,6 @@ export function Ask({
   }
   const body = (
     <>
-      {lib.searchEndpoint && !local && (
-        <span className="k-hint">
-          已启用 XERJ · {lib.searchEndpoint.url}
-          {lib.searchEndpoint.includeRaw ? ' · 含原文' : ''}
-        </span>
-      )}
       {inline ? (
         <div className="k-inline k-query-title">
           <strong>{seed.question}</strong>
@@ -287,7 +345,8 @@ export function Ask({
             value={query}
             onChange={(e) => type(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing && !busy) void submit()
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && !busy)
+                void submit()
             }}
           />
           <Btn
@@ -299,11 +358,14 @@ export function Ask({
           </Btn>
         </div>
       )}
-      {!inline && !!(lib.model || lib.searchEndpoint) && (
-        <label className="k-hint">
-          <input type="checkbox" checked={local} onChange={(e) => only(e.currentTarget.checked)} />{' '}
-          仅在本地查找，不调用模型和 XERJ
-        </label>
+      {!inline && !inherited && !!(lib.model || lib.retrieval?.rerank) && (
+        <details>
+          <summary data-tip="调整本次提问的外发限制">外发限制</summary>
+          <label>
+            <input type="checkbox" checked={privateRequest} onChange={(e) => only(e.currentTarget.checked)} />{' '}
+            禁止外发
+          </label>
+        </details>
       )}
       {busy && <span role="status">正在查找依据…</span>}
       {error && <span role="alert">{error}</span>}
@@ -312,11 +374,17 @@ export function Ask({
           <strong>
             {result.mode === 'model' ? '模型回答' : result.mode === 'empty' ? '依据不足' : '原文摘录'} ·{' '}
             {result.evidence.some((e: Row) => e.hops) && '图谱关联 · '}
-            {result.retrieval === 'xerj' ? 'XERJ 与本地检索' : '本地检索'}
+            {result.retrieval === 'concept'
+              ? '概念依据'
+              : result.retrieval === 'saved'
+                ? '复用已核对的依据'
+                : result.retrieval === 'xerj'
+                  ? 'XERJ 与本地检索'
+                  : '本地检索'}
           </strong>
           {result.warning && <span className="k-danger">{result.warning}</span>}
-          {result.retry && (
-            <Btn tip="使用原问题重试模型回答" onClick={() => void submit()}>
+          {result.retry && !local && !!lib.model && (
+            <Btn tip="使用原问题重试模型回答" onClick={() => void submit(result)}>
               重试回答
             </Btn>
           )}
@@ -345,7 +413,7 @@ export function Ask({
                 ))}
             </Btn>
           ))}
-          {result.mode !== 'empty' && result.evidence.length > 0 && (
+          {result.mode !== 'empty' && result.evidence.length > 0 && !local && !result.noExternal && (
             <Btn
               className="primary"
               tip="检查并另存回答为一份资料"

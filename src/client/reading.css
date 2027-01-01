@@ -657,3 +657,26 @@
 .modal.k-intake > .k-inline {
   flex-wrap: wrap;
 }
+
+.k-search-meta .k-search-question {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  justify-content: start;
+}
+.k-search-options {
+  justify-content: start;
+  overflow-wrap: anywhere;
+  max-height: 28%;
+  overflow-y: auto;
+}
+.k-search-options > .btn {
+  max-width: 100%;
+}
+.k-search-options details {
+  margin-left: auto;
+  min-width: 0;
+}
+.k-search-options summary {
+  cursor: pointer;
+}

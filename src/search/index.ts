@@ -35,6 +35,7 @@ export interface SearchArgs {
   limit: number
   raw: boolean
   beforeQuery?: () => void
+  allowed?: ReadonlySet<string>
   settings?: Retrieval
   mode?: Mode
 }
@@ -399,7 +400,7 @@ export function createSearch(env: SearchEnvironment) {
     return read(libraryId, signal, async (client, cfg) => {
       const mode = cfg.backend === 'lexical' ? 'keyword' : (args.mode ?? 'hybrid')
       const index = indexName(cfg.active, kind)
-      const size = args.settings?.candidates ?? Math.min(200, Math.max(20, limit * 3))
+      const size = args.allowed ? 200 : (args.settings?.candidates ?? Math.min(200, Math.max(20, limit * 3)))
       args.beforeQuery?.()
       const hits = await client.find(index, text, size, mode, args.settings)
       const score = evidenceSupport(text, cfg.backend === 'proxy' ? 'proxy' : 'builtin')
@@ -407,6 +408,7 @@ export function createSearch(env: SearchEnvironment) {
       for (const [position, hit] of hits.entries()) {
         if (hit?._index !== index || !hit._source) continue
         const { key: id, revision, part } = hit._source
+        if (args.allowed && !args.allowed.has(id)) continue
         if (
           typeof id !== 'string' ||
           !Number.isSafeInteger(part) ||

@@ -161,6 +161,31 @@ const point = (r: Row) => ({
 type Evidence = ReturnType<typeof point>
 const identities = (r: Row) => (r.b ? [r.a, r.b] : [r.a])
 
+// Keep the reader on the selected revision. Only explicit, undisputed
+// mentions can introduce another document or be used in a model request.
+export function relatedDocuments(s: Store, l: string, id: string, scope?: Scope) {
+  const own = facts(s, l, { scope, where: 'c.doc=$doc', args: { $doc: id }, take: 120 }).filter(permitted)
+  const keys = new Set(own.flatMap(identities))
+  if (!keys.size) return []
+  const others = new Map<string, Row>()
+  for (const row of factRows(s, l, { scope, ...adjacent([...keys]), take: 600 })) {
+    if (row.doc === id || others.has(row.doc) || !permitted(row)) continue
+    others.set(row.doc, { ...point(row), via: keys.has(row.a) ? row.fromName : row.toName })
+    if (others.size === 8) break
+  }
+  return [...others.values()]
+}
+export function conceptEvidence(s: Store, l: string, concept: string, ids: string[]) {
+  const seen = new Set<string>()
+  const items: Row[] = []
+  for (const r of factRows(s, l, { scope: { docIds: ids }, ...adjacent([concept]), take: 600 })) {
+    if (!permitted(r) || seen.has(r.doc)) continue
+    items.push(point(r))
+    seen.add(r.doc)
+  }
+  return items
+}
+
 export function conceptHits(s: Store, l: string, query: string, limit: number, scope?: Scope): Row[] {
   s.lib(l)
   s.paths.require('library', l)
