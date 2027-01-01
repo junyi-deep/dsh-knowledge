@@ -15,7 +15,7 @@ function localDate(value: number) {
   const d = new Date(value)
   return new Date(value - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
 }
-function endDate(value: string) {
+export function endDate(value: string) {
   if (!value) return 0
   const d = new Date(value + 'T00:00:00')
   return d.setDate(d.getDate() + 1)
@@ -83,22 +83,52 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
             ? [documentAction('独立保存正文', 'doc.copy', '已独立保存，原资料仍跟随知识源')]
             : []),
           action(a.archived ? '取消归档' : '归档', { archived: !a.archived }),
-          ...(a.expires ? [action('清除有效期', { expires: 0 })] : []),
-          ...(a.base !== 'expired' && (!a.expires || a.expires > Date.now())
-            ? [action('标记过期', { expires: Date.now() })]
-            : []),
-          ...(a.base !== 'expired' ? [{ label: '设置有效期', action: () => show('date') }] : []),
-          ...(a.replacement ? [action('取消替代', { replacement: '' })] : []),
-          { label: '指定新版', action: () => show('replacement') },
-          action(a.ownership === 'managed' ? '移至回收站' : '排除此资料', { remove: true }),
+          { label: '有效性', action: () => show('validity') },
+          action('移除', { remove: true }),
         ]}
       >
         <Ellipsis />
         管理资料
       </Menu>
       <span className="k-hint">{a.ownership === 'managed' ? '托管资料' : '同步资料'}</span>
-      {!!lifecycleLabels[d.status] && <span className="k-hint">{lifecycleLabels[d.status]}</span>}
+      {!!a.archived && <span className="k-hint">已归档</span>}
+      {!!a.replacement && <span className="k-hint">已被替代</span>}
+      {(a.base === 'expired' || (a.expires > 0 && a.expires <= Date.now())) && (
+        <span className="k-hint">已过期</span>
+      )}
+      {a.base === 'expired' && <span className="k-hint">来源已声明失效</span>}
       {a.expires > Date.now() && <span className="k-hint">有效至 {localDate(a.expires - 1)}</span>}
+      {modal === 'validity' && (
+        <Modal
+          title="资料有效性"
+          description="归档、过期或被替代的资料不参与默认问答。解除一项不影响其余限制。"
+          close={cancel}
+        >
+          {!!a.expires && (
+            <Save tip="清除有效期" run={() => manage({ expires: 0 })}>
+              清除有效期
+            </Save>
+          )}
+          {a.base !== 'expired' && (!a.expires || a.expires > Date.now()) && (
+            <Save tip="标记过期" run={() => manage({ expires: Date.now() })}>
+              标记过期
+            </Save>
+          )}
+          {a.base !== 'expired' && (
+            <Btn tip="设置有效期" onClick={() => show('date')}>
+              设置有效期
+            </Btn>
+          )}
+          {!!a.replacement && (
+            <Save tip="取消替代" run={() => manage({ replacement: '' })}>
+              取消替代
+            </Save>
+          )}
+          <Btn tip="指定新版" onClick={() => show('replacement')}>
+            指定新版
+          </Btn>
+        </Modal>
+      )}
       {modal === 'file' && (
         <Modal
           title="更新托管原件"
@@ -201,67 +231,105 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
     </div>
   )
 }
+export function clearFilters(rule: Row): Row {
+  return rule.fixedSource
+    ? { kind: 'doc', fixedSource: true, sourceId: rule.sourceId, sourceName: rule.sourceName }
+    : { kind: 'doc' }
+}
+
+const choices: Record<string, Row> = {
+  validity: { current: '当前可用', soon: '30 天内到期', expired: '已过期', replaced: '已被替代' },
+  ownership: { managed: '托管资料', synced: '同步资料' },
+  state: { recent: '最近 7 天', untagged: '无标签' },
+  content: { docs: '文档', code: '代码' },
+}
+const conditions: Row = {
+  archive: '已归档',
+  unused: '从未使用',
+  duplicate: '重复正文',
+  conflict: '同名内容冲突',
+  offline: '来源异常',
+  issue: '需要处理',
+  excluded: '已排除',
+}
+const dates: Row = { updatedSince: '更新起始日', usedBefore: '最后使用不晚于', expiresBefore: '有效期不晚于' }
+
+export function filterLabels(r: Row) {
+  const labels: Row = {}
+  if (r.sourceId && !r.fixedSource)
+    labels.sourceId = r.sourceId === 'manual' ? '手动添加' : r.sourceName || '所选来源'
+  for (const k of Object.keys(choices)) if (r[k]) labels[k] = choices[k][r[k]]
+  for (const k of Object.keys(conditions)) if (r[k]) labels[k] = conditions[k]
+  for (const k of Object.keys(dates))
+    if (r[k]) labels[k] = dates[k] + ' ' + localDate(r[k] - (k === 'updatedSince' ? 0 : 1))
+  if (r.minMB) labels.minMB = '至少 ' + r.minMB + ' MiB'
+  if (r.format) labels.format = '格式 ' + r.format
+  if (r.projectId) labels.projectId = '指定项目'
+  return labels
+}
+
 export function LifecycleFilters({
-  itemsOnPage,
-  refresh,
   call,
-  rule,
+  rule: r,
   apply,
-  close,
 }: {
-  itemsOnPage: Row[]
-  refresh: () => void
   call: Shared['call']
   rule: Row
   apply: (r: Row) => void
-  close: () => void
 }) {
-  const [batch, managePage] = useState(false)
-  const [r, set] = useState(rule)
   const [source, choose] = useState(false)
-  const patch = (key: string, value: unknown) => set({ ...r, [key]: value || undefined })
-  const [excluded, show] = useState(false)
-  const { items, pager } = usePages(call, excluded ? 'browse.list' : '', { excluded: true })
+  const patch = (key: string, value: unknown) =>
+    apply({
+      ...r,
+      [key]: value || undefined,
+      ...(key === 'usedBefore' ? { unused: undefined } : key === 'unused' ? { usedBefore: undefined } : {}),
+    })
+  const check = (key: string) => (
+    <label className="k-inline" key={key}>
+      <input type="checkbox" checked={!!r[key]} onChange={(e) => patch(key, e.target.checked)} />
+      {conditions[key]}
+    </label>
+  )
+  const select = (key: string, label: string) => (
+    <label>
+      {label}
+      <select aria-label={label} value={r[key] || ''} onChange={(e) => patch(key, e.target.value)}>
+        <option value="">全部</option>
+        {Object.entries(choices[key]).map(([value, text]) => (
+          <option key={value} value={value}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
   return (
-    <Modal title="筛选资料" close={close}>
-      <div
-        className="scroll"
-        style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fit,minmax(158px,1fr))' }}
-      >
-        <label>
-          有效性
-          <select
-            aria-label="有效性"
-            value={r.validity || ''}
-            onChange={(e) => patch('validity', e.target.value)}
-          >
-            <option value="">全部</option>
-            <option value="current">当前可用</option>
-            <option value="soon">30 天内到期</option>
-            <option value="expired">已过期</option>
-            <option value="replaced">已被替代</option>
-          </select>
-        </label>
-        <label>
-          保管方式
-          <select
-            aria-label="保管方式"
-            value={r.ownership || ''}
-            onChange={(e) => patch('ownership', e.target.value)}
-          >
-            <option value="">全部</option>
-            <option value="managed">托管资料</option>
-            <option value="synced">同步资料</option>
-          </select>
-        </label>
-        <Btn tip="选择筛选知识源" onClick={() => choose(true)}>
-          {r.sourceName || (r.sourceId ? '已选来源' : '选择知识源')}
-        </Btn>
-        {r.sourceId && (
-          <Btn tip="清除来源条件" onClick={() => set({ ...r, sourceId: undefined, sourceName: undefined })}>
-            全部来源
-          </Btn>
+    <div className="k-doc-filters scroll">
+      <div className="k-inline">
+        {!r.fixedSource && (
+          <>
+            <Btn tip="选择筛选知识源" onClick={() => choose(true)}>
+              {r.sourceName || '选择知识源'}
+            </Btn>
+            <Btn
+              tip="只看手动添加"
+              aria-pressed={r.sourceId === 'manual'}
+              onClick={() =>
+                apply({
+                  ...r,
+                  sourceId: r.sourceId === 'manual' ? undefined : 'manual',
+                  sourceName: undefined,
+                  projectId: undefined,
+                })
+              }
+            >
+              手动添加
+            </Btn>
+          </>
         )}
+        {select('validity', '有效性')}
+        {check('archive')}
+        {check('issue')}
         <label>
           文件格式
           <Input
@@ -271,103 +339,41 @@ export function LifecycleFilters({
             onChange={(e) => patch('format', e.target.value)}
           />
         </label>
-        <label>
-          最小大小（MiB）
-          <Input
-            type="number"
-            min={0}
-            step="any"
-            value={r.minMB || ''}
-            onChange={(e) => patch('minMB', Math.max(0, Number(e.target.value)))}
-          />
-        </label>
-        {[
-          ['updatedSince', '更新起始日'],
-          ['usedBefore', '最后使用不晚于'],
-          ['expiresBefore', '有效期不晚于'],
-        ].map(([key, label]) => (
-          <label key={key}>
-            {label}
+      </div>
+      <details>
+        <summary data-tip="按保管方式、大小、时间和重复情况筛选">更多条件</summary>
+        <div className="k-inline">
+          {select('ownership', '保管方式')}
+          <label>
+            最小大小（MiB）
             <Input
-              type="date"
-              value={r[key] ? localDate(r[key] - (key === 'updatedSince' ? 0 : 1)) : ''}
-              onChange={(e) =>
-                patch(
-                  key,
-                  key === 'updatedSince' ? Date.parse(e.target.value + 'T00:00:00') : endDate(e.target.value),
-                )
-              }
+              type="number"
+              min={0}
+              step="any"
+              value={r.minMB || ''}
+              onChange={(e) => patch('minMB', Math.max(0, Number(e.target.value)))}
             />
           </label>
-        ))}
-        {[
-          ['archive', '已归档'],
-          ['duplicate', '重复正文'],
-          ['conflict', '同名内容冲突'],
-          ['offline', '来源异常'],
-        ].map(([key, label]) => (
-          <label className="k-inline" key={key}>
-            <input type="checkbox" checked={!!r[key]} onChange={(e) => patch(key, e.target.checked)} />
-            {label}
-          </label>
-        ))}
-      </div>
-      <footer className="k-inline">
-        {!!itemsOnPage.length && (
-          <Btn tip="批量管理当前页" onClick={() => managePage(true)}>
-            批量管理
-          </Btn>
-        )}
-        <Btn tip="管理排除项" onClick={() => show(true)}>
-          已排除
-        </Btn>
-        <Btn tip="清除全部筛选" onClick={() => set({ kind: 'doc' })}>
-          清除条件
-        </Btn>
-        <Btn className="primary ml-auto" tip="应用资料筛选" onClick={() => apply(r)}>
-          应用
-        </Btn>
-      </footer>
-      {batch && (
-        <Batch
-          items={itemsOnPage}
-          call={call}
-          close={() => managePage(false)}
-          done={() => {
-            close()
-            refresh()
-          }}
-        />
-      )}
-      {excluded && (
-        <Modal
-          title="已排除"
-          close={() => show(false)}
-          description="重新收录会核对来源当前范围与内容。已停用来源将在启用后更新。"
-        >
-          <div className="scroll k-choices">
-            {items.map((p) => (
-              <div className="k-inline" key={p.id}>
-                <span className="k-truncate">
-                  {p.title} · {p.source}
-                  {p.reinclude && ' · ' + p.reinclude}
-                </span>
-                <Save
-                  tip={'重新收录「' + p.title + '」'}
-                  run={async () => {
-                    await call('item.reinclude', { id: p.id, expectedRevision: p.version })
-                    apply({ kind: 'doc' })
-                  }}
-                >
-                  重新收录
-                </Save>
-              </div>
-            ))}
-            {!items.length && <p>本库没有排除项。</p>}
-          </div>
-          {pager}
-        </Modal>
-      )}
+          {Object.keys(dates).map((key) => (
+            <label key={key}>
+              {dates[key]}
+              <Input
+                type="date"
+                value={r[key] ? localDate(r[key] - (key === 'updatedSince' ? 0 : 1)) : ''}
+                onChange={(e) =>
+                  patch(
+                    key,
+                    key === 'updatedSince'
+                      ? Date.parse(e.target.value + 'T00:00:00')
+                      : endDate(e.target.value),
+                  )
+                }
+              />
+            </label>
+          ))}
+          {['unused', 'duplicate', 'conflict', 'offline'].map(check)}
+        </div>
+      </details>
       {source && (
         <Choose
           title="选择知识源"
@@ -375,12 +381,12 @@ export function LifecycleFilters({
           call={call}
           close={() => choose(false)}
           select={(v) => {
-            set({ ...r, sourceId: v.id, sourceName: v.name })
+            apply({ ...r, sourceId: v.id, sourceName: v.name, projectId: undefined })
             choose(false)
           }}
         />
       )}
-    </Modal>
+    </div>
   )
 }
 
@@ -473,88 +479,6 @@ export function Trash({
           </Save>
         </Modal>
       )}
-    </Modal>
-  )
-}
-
-function Batch({
-  items,
-  call,
-  close,
-  done,
-}: {
-  items: Row[]
-  call: Shared['call']
-  close: () => void
-  done: () => void
-}) {
-  const [ids, set] = useState<string[]>([])
-  const rows = items.filter((r) => ids.includes(r.id))
-  const change = async (options: Row) => {
-    await call('item.batch', { rows: rows.map(({ id, version }) => ({ id, version })), ...options })
-    done()
-  }
-  const managed = rows.filter((r) => r.ownership === 'managed').length
-  return (
-    <Modal title="批量管理资料" close={close}>
-      <Btn tip="全选本页" onClick={() => set(ids.length === items.length ? [] : items.map((r) => r.id))}>
-        {ids.length === items.length ? '清空选择' : '全选本页'}
-      </Btn>
-      <div className="k-choices scroll">
-        {items.map((p) => (
-          <label key={p.id} className="k-inline">
-            <input
-              type="checkbox"
-              checked={ids.includes(p.id)}
-              onChange={(e) => set(e.target.checked ? [...ids, p.id] : ids.filter((id) => id !== p.id))}
-            />
-            <span className="k-truncate">
-              {p.title} · {p.source || '手动添加'}
-            </span>
-          </label>
-        ))}
-      </div>
-      <span className="k-hint">
-        移出时，{managed} 份托管资料进入回收站，{rows.length - managed} 份同步资料排除收录。外部原件保留。
-      </span>
-      <div className="k-inline">
-        <Save
-          disabled={!ids.length}
-          disabledReason="请先选择资料"
-          tip="归档所选资料"
-          className=""
-          run={() => change({ archived: true })}
-        >
-          归档
-        </Save>
-        <Save
-          disabled={!ids.length}
-          disabledReason="请先选择资料"
-          tip="取消所选资料归档"
-          className=""
-          run={() => change({ archived: false })}
-        >
-          取消归档
-        </Save>
-        <Save
-          disabled={!ids.length}
-          disabledReason="请先选择资料"
-          tip="标记所选资料过期"
-          className=""
-          run={() => change({ expires: Date.now() })}
-        >
-          标记过期
-        </Save>
-        <Save
-          disabled={!ids.length}
-          disabledReason="请先选择资料"
-          tip="按归属移出所选资料"
-          className="k-danger"
-          run={() => change({ remove: true })}
-        >
-          移出
-        </Save>
-      </div>
     </Modal>
   )
 }

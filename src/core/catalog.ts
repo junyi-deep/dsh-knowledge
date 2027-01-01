@@ -42,8 +42,13 @@ import type { Item } from '../sync/types.ts'
 import { explainOldWordError } from '../sync/word.ts'
 import { z } from 'zod'
 
+const needsAction = `p.status IN ('error','missing') AND p.error<>'原件已接收，正在提取正文'
+  AND NOT EXISTS(SELECT 1 FROM kb_media_jobs j WHERE j.l=p.libraryId AND j.doc=p.id AND j.rev=p.revision
+  AND j.state IN ('queued','running','paused','waiting'))`
+
 export const filterSchema = z.object({
   validity: z.enum(['current', 'expired', 'soon', 'replaced']).optional(),
+  unused: z.boolean().optional(),
   archive: z.boolean().optional(),
   format: z.string().max(32).optional(),
   ownership: z.enum(['managed', 'synced']).optional(),
@@ -352,6 +357,22 @@ export class Catalog {
       s.run('INSERT OR REPLACE INTO kb_panel VALUES (1,?)', l)
       return { id: l }
     }
+    if (op === 'browse.counts') {
+      const now = Date.now()
+      const source = i.sourceId ? ' AND p.sourceId=?' : ''
+      return s.one(
+        `SELECT count(*) FILTER(WHERE p.status='excluded') excluded,
+        count(*) FILTER(WHERE p.status<>'excluded' AND (a.base='expired' OR (a.expires>0 AND a.expires<=?))) expired,
+        count(*) FILTER(WHERE p.status<>'excluded' AND a.base<>'expired' AND a.expires>? AND a.expires<=?) soon,
+        count(*) FILTER(WHERE ${needsAction}) issue
+        FROM kb_items p JOIN kb_lifecycle a USING(libraryId,id) WHERE p.libraryId=? AND p.status<>'deleted' ${source}`,
+        now,
+        now,
+        now + 30 * 86400000,
+        l,
+        ...(source ? [i.sourceId] : []),
+      )
+    }
     if (op === 'library.info') {
       let offline = ''
       try {
@@ -528,7 +549,7 @@ export class Catalog {
     return { id }
   }
   browse(i: Row) {
-    if (typeof i.query === 'string' && i.query.trim()) {
+    if (!i.nameOnly && typeof i.query === 'string' && i.query.trim()) {
       this.s.lib(i.libraryId)
       return this.s.index.read(i.libraryId, (table, fts) => this.selectRows(i, table, fts))
     }
@@ -540,7 +561,7 @@ export class Catalog {
       lib = s.lib(l)
     const filter = filterSchema.parse(i)
     const { kind, tags, state, sourceId } = filter
-    const n = pageSize(i.limit),
+    const n = i.selection ? 1000 : pageSize(i.limit),
       pg = s.cursor(i, 'browse', lib.seq)
     const where = ['p.libraryId=?', 'p.kind=?'],
       args: any[] = [l, kind]
@@ -553,7 +574,7 @@ export class Catalog {
     else where.push(i.excluded ? "p.status='excluded'" : "p.status NOT IN ('deleted','excluded')")
     filterLifecycle(filter, where, args)
     if (i.verified) where.push('p.review=0')
-    if (i.issue) where.push("p.status IN ('missing','error')")
+    if (i.issue) where.push(needsAction)
     if (i.scope) {
       const scope = scopeFilter('p', i.scope)
       where.push(scope.sql)
@@ -587,6 +608,11 @@ export class Catalog {
       args.push(JSON.stringify(i.ids))
     }
     for (const term of filter.query.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12)) {
+      if (i.nameOnly) {
+        where.push('instr(lower(p.title),?)>0')
+        args.push(term)
+        continue
+      }
       const full = fts && Array.from(term).length >= 3
       const search = full ? 'kb_fts MATCH ?' : '(instr(lower(body),?) OR instr(lower(title),?))'
       where.push(
@@ -597,6 +623,21 @@ export class Catalog {
     if (pg.after) {
       where.push('(p.updated,p.id)<(?,?)')
       args.push(pg.after.ts, pg.after.id)
+    }
+    if (i.selection) {
+      const rows = s.all(
+        `SELECT p.id,p.version,p.status,a.ownership,p.updated
+        FROM kb_items p JOIN kb_lifecycle a USING(libraryId,id)
+        WHERE ${where.join(' AND ')} ORDER BY p.updated DESC,p.id DESC LIMIT ?`,
+        ...args,
+        n + 1,
+      )
+      const last = rows[n - 1]
+      return {
+        items: rows.slice(0, n),
+        nextCursor: rows.length > n ? pg.next({ ts: last.updated, id: last.id }) : null,
+        revision: lib.seq,
+      }
     }
     const rows = s.all(
       `SELECT p.id,p.title,p.kind,p.status,p.revision,p.version,p.updated,p.review,p.error,p.sourceId,a.size,a.digest,a.expires,a.archived,a.ownership,
@@ -1015,8 +1056,6 @@ export class Catalog {
       const row = s.row(l, hit.id)
       return row.status === 'available' && !row.review && row.revision === hit.revision
     })
-    for (const id of new Set(visible.map((hit) => hit.id)))
-      s.run('UPDATE kb_lifecycle SET used=? WHERE libraryId=? AND id=?', Date.now(), l, id)
     return { mode, warning, filtered, reranked, items: visible }
   }
   async lookup(
@@ -1152,7 +1191,15 @@ export class Catalog {
       for (const grant of allowed) {
         if (!grant.raw) continue
         fragment = readExcerpt(this.s, actor, grant, ticket, i)
-        if (fragment) break
+        if (fragment) {
+          this.s.run(
+            'UPDATE kb_lifecycle SET used=? WHERE libraryId=? AND id=?',
+            Date.now(),
+            grant.libraryId,
+            fragment.page.docId,
+          )
+          break
+        }
       }
       if (!fragment) fail('请重新检索当前授权范围内的原文后再阅读', 'READ_SCOPE')
       result = fragment

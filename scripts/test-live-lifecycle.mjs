@@ -19,7 +19,10 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   }
   const manage = async (name) => {
     await click('管理资料有效性与收录')
-    await page.getByRole('menuitem', { name, exact: true }).click()
+    if (['标记过期', '设置有效期', '指定新版'].includes(name)) {
+      await page.getByRole('menuitem', { name: '有效性', exact: true }).click()
+      await click(name)
+    } else await page.getByRole('menuitem', { name, exact: true }).click()
   }
   const verifySearch = async (count) => {
     await click('知识搜索 · ⌘ K / Ctrl K')
@@ -57,13 +60,13 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await verifySearch(0)
   await click('筛选与批量管理资料')
   await page.getByLabel('有效性').selectOption({ label: '已被替代' })
-  await click('应用资料筛选')
+  await button('移除条件 已被替代').waitFor()
   await button('打开「付款说明」').waitFor()
   assert.equal(await button('打开「新版说明」').count(), 0)
 
   await click('查看全部资料')
   await click('打开「新版说明」')
-  await manage('移至回收站')
+  await manage('移除')
   await click('查看回收站')
   await click('恢复「新版说明」')
   await click('打开「新版说明」')
@@ -91,7 +94,7 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await until(async () => /2 份变更/.test(await result.innerText()), '同步未完成')
   await click('查看全部资料')
   await click('打开「跟随.txt」')
-  await manage('排除此资料')
+  await manage('移除')
   await button('打开「跟随.txt」').waitFor({ state: 'hidden' })
   assert.equal(readFileSync(file, 'utf8'), body)
   const sync = async (expected) => {
@@ -108,7 +111,6 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await click('停用来源 验收目录')
   await button('启用来源 验收目录').waitFor()
   await click('查看全部资料')
-  await click('筛选与批量管理资料')
   await click('管理排除项')
   await click('重新收录「跟随.txt」')
   assert.equal(await button('打开「跟随.txt」').count(), 0)
@@ -164,6 +166,7 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await click('确认永久删除')
   await button('永久删除「付款说明」').waitFor({ state: 'hidden' })
   await click('恢复「新版说明」')
+  await click('查看全部资料')
   await click('打开「新版说明」')
   await page
     .locator('.k-reader')

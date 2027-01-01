@@ -44,7 +44,7 @@ type Props = {
   call: Call
   pickDirectory: () => Promise<string | undefined>
   notify: (message: string) => void
-  onFiles: (sourceId?: string, content?: 'code') => void
+  onFiles: (sourceId?: string, content?: 'code', sourceName?: string) => void
   onCosts: () => void
   onCodeSettings: () => void
   onCodeGraph: (sourceId: string) => void
@@ -212,7 +212,9 @@ function RunReview({
   review,
   retry,
   showFiles,
+  exceptions,
 }: {
+  exceptions: number
   review: Row
   retry: (link: boolean) => Promise<void>
   showFiles: () => void
@@ -294,27 +296,28 @@ function RunReview({
         <div className="sync-review-action">
           <p>
             {review.canLink
-              ? '同一份资料的修订选「沿用原件」，保留历史、标签和单份授权。无关文件选「作为新资料」，单独建档。本次选择适用于全部待核对文件。'
+              ? '沿用原件会保留历史、标签和单份授权。身份不明时建议作为新资料。可在明细逐项指定，其他文件统一处理。' +
+                (exceptions ? '已单独指定 ' + exceptions + ' 份。' : '')
               : '确认后重新核对并同步。若来源再次变化，需重新确认。'}
           </p>
           <div className="sync-cta">
             {review.canLink && (
               <Btn
-                tip="确认是同一原件，沿用已有资料标识并同步"
+                tip={exceptions ? '其余文件沿用原件并同步' : '确认是同一原件，沿用已有资料标识并同步'}
                 disabled={pending}
                 disabledReason="正在核对来源"
                 onClick={() => apply(true)}
               >
-                沿用原件
+                {exceptions ? '其余沿用原件' : '沿用原件'}
               </Btn>
             )}
             <Btn
-              tip={review.canLink ? '按新资料同步，不沿用原标签和历史' : '确认以上变化并重新同步'}
+              tip={review.canLink ? '采用建议并同步' : '确认以上变化并重新同步'}
               disabled={pending}
               disabledReason="正在核对来源"
               onClick={() => apply(false)}
             >
-              {review.canLink ? '作为新资料' : '确认并同步'}
+              {review.canLink ? '采用建议并同步' : '确认并同步'}
             </Btn>
           </div>
         </div>
@@ -327,7 +330,9 @@ function RunOverview({
   row,
   retry,
   setFiles,
+  exceptions,
 }: {
+  exceptions: number
   row: Row
   retry: (link: boolean) => Promise<void>
   setFiles: (files: FileView) => void
@@ -411,6 +416,7 @@ function RunOverview({
             <RunReview
               review={review}
               retry={retry}
+              exceptions={exceptions}
               showFiles={() => setFiles({ ...initialFiles, filter: 'review' })}
             />
           )}
@@ -1231,7 +1237,14 @@ function PlanForm({ row, call, close, done }: EditorProps) {
   )
 }
 
-type Target = { view: Tab; row: Row; history?: Row[]; parent?: Target; files?: FileView }
+type Target = {
+  view: Tab
+  row: Row
+  history?: Row[]
+  parent?: Target
+  files?: FileView
+  overrides?: Map<string, boolean>
+}
 type Filters = {
   query: string
   kind: string
@@ -1767,7 +1780,7 @@ function Manager({
       run,
     })
   }
-  async function retry(row: Row, link?: boolean) {
+  async function retry(row: Row, link?: boolean, overrides?: Map<string, boolean>) {
     if (row.kind === 'wiki' && row.message?.includes('执行结果不明')) {
       try {
         const source = await call('source.get', { id: row.sourceId })
@@ -1791,7 +1804,11 @@ function Manager({
           { sourceId: row.sourceId, expectedRevision: row.configRev },
           '正在按当前规则重新同步',
         )
-      : await action('run.retry', { id: row.id, signature, link }, '重试已加入队列')
+      : await action(
+          'run.retry',
+          { id: row.id, signature, link, overrides: overrides && Array.from(overrides) },
+          '重试已加入队列',
+        )
     if (next?.id && mounted.current) {
       inspect((current) => {
         if (current?.view !== 'run' || current.row.id !== row.id) return current
@@ -2016,7 +2033,10 @@ function Manager({
                       <GitBranch />
                       代码关系
                     </Btn>
-                    <Btn tip="在资料列表筛选该来源的源码" onClick={() => onFiles(context.id, 'code')}>
+                    <Btn
+                      tip="在资料列表筛选该来源的源码"
+                      onClick={() => onFiles(context.id, 'code', context.config.name)}
+                    >
                       <FileCode2 />
                       全部代码
                     </Btn>
@@ -2112,13 +2132,28 @@ function Manager({
           />
         )}
         {item === 'run' && (
-          <RunOverview row={context} retry={(link) => retry(context, link)} setFiles={setFiles} />
+          <RunOverview
+            row={context}
+            exceptions={detail.overrides?.size || 0}
+            retry={(link) => retry(context, link, detail.overrides)}
+            setFiles={setFiles}
+          />
         )}
         {item !== 'schedule' && (
           <SyncFiles
             onOpen={onOpen}
             call={call}
             row={context}
+            overrides={detail.overrides}
+            decide={(path, value) =>
+              inspect((old) => {
+                if (!old || old.row.id !== context.id) return old
+                const overrides = new Map(old.overrides)
+                if (!value) overrides.delete(path)
+                else overrides.set(path, value === 'same')
+                return { ...old, overrides }
+              })
+            }
             run={item === 'run'}
             revision={version}
             filters={detail.files || initialFiles}
@@ -2226,7 +2261,9 @@ function Manager({
                 ]
               : []),
             { label: '查看运行记录', icon: <History />, action: () => history(tab, r) },
-            ...(!schedule ? [{ label: '查看原始资料', icon: <Files />, action: () => onFiles(r.id) }] : []),
+            ...(!schedule
+              ? [{ label: '查看原始资料', icon: <Files />, action: () => onFiles(r.id, undefined, r.name) }]
+              : []),
           ]}
         >
           <Ellipsis />
@@ -2271,7 +2308,7 @@ function Manager({
             <LayoutDashboard />
             <span>概览</span>
           </Btn>
-          <Btn tip="查看已收录资料" onClick={() => onFiles(scope.id)}>
+          <Btn tip="查看已收录资料" onClick={() => onFiles(scope.id, undefined, scope.config.name)}>
             <Files />
             <span>已收录资料</span>
           </Btn>

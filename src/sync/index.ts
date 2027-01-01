@@ -548,6 +548,13 @@ export function createSync(env: Environment) {
         ? {
             signature: confirmation?.signature,
             link: x.link,
+            overrides: confirmation
+              ? z
+                  .array(z.tuple([z.string().min(1), z.boolean()]))
+                  .max(confirmation.total || 0)
+                  .optional()
+                  .parse(x.overrides)
+              : undefined,
             retryErrors,
           }
         : undefined,

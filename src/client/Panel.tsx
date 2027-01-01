@@ -1,5 +1,6 @@
+import { useDocumentBatch } from './DocumentBatch'
 import { ProjectFilter } from './ProjectFilter'
-import { Trash, LifecycleFilters, lifecycleLabels } from './Lifecycle'
+import { Trash, LifecycleFilters, lifecycleLabels, clearFilters, filterLabels } from './Lifecycle'
 import { waitingForImage, mediaLabels, mediaNotice } from './upload'
 import { Activity, useState, useCallback, useEffect, useRef, type ReactNode } from 'react'
 import {
@@ -30,14 +31,14 @@ import {
   X,
 } from 'lucide-react'
 import { Btn, Menu, Modal } from '../ui'
-import { Intake, RetryImports } from './Intake'
+import { Intake } from './Intake'
 import Relations, { RelationModes, type MapMode } from './Relations'
 import SourceManager from './SourceManager'
 import { Settings } from './Settings'
 import { Storage } from './Storage'
 import { Lookup } from './Lookup'
 import { Ask, Editor, Reader } from './Reader'
-import { AnalyzeTags } from './Tags'
+import { AnalyzeTags, useTagAccess } from './Tags'
 import {
   Choose,
   Save,
@@ -159,7 +160,7 @@ function TagManager({ call, epoch, refresh, choose, notify }: Shared & { choose:
         (dest ? (
           <Modal
             title={'将「' + merge.label + '」合并到「' + dest.label + '」？'}
-            description="已有标记会一起更新，旧名称保留为别名。已获目标标签授权的会话和连接也将能读取这些资料。"
+            description="已有标记会一起更新，旧名称保留为别名。"
             close={() => to(undefined)}
           >
             <Save tip="确认合并标签" run={() => submit(merge, { target: dest.id })}>
@@ -192,10 +193,11 @@ function Workspace(
   const { id, call: remote, notify, change, small, pickDirectory, sessionId, switcher } = props
   const [epoch, tick] = useState(0),
     refresh = useCallback(() => tick((v) => v + 1), [])
-  const call = useCallback<Call>(
+  const scopedCall = useCallback<Call>(
     (op, input, signal) => remote(op, { ...input, libraryId: id }, signal),
     [remote, id],
   )
+  const { call, dialog: accessReview } = useTagAccess(scopedCall)
   const info = useData(call, 'library.info', {}, epoch)
   const last = useRef<Row>(undefined)
   const lib = info.error ? undefined : info.value || last.current
@@ -228,6 +230,7 @@ function Workspace(
   }, [lib, view, destination])
   const [stack, push] = useState<Row[]>(props.initial?.id ? [props.initial] : []),
     target = stack.at(-1)
+  const [filterOpen, toggleFilters] = useState(false)
   const [dialog, show] = useState(''),
     [seed, setSeed] = useState<Row>({}),
     [drawer, expand] = useState(false),
@@ -285,8 +288,24 @@ function Workspace(
     pager,
     loading,
     page,
+    value: pageData,
     error: listError,
-  } = usePages(call, 'browse.list', { ...rule, limit: 50 }, epoch, view === 'doc')
+  } = usePages(call, 'browse.list', { ...rule, nameOnly: true, limit: 50 }, epoch, view === 'doc')
+  const batch = useDocumentBatch(call, refresh, rule, !!(page || pageData?.nextCursor))
+  const counts = useData(
+    call,
+    view === 'doc' ? 'browse.counts' : '',
+    { sourceId: rule.sourceId },
+    epoch,
+  ).value
+  const readerCall = useCallback<Call>(
+    async (op, input, signal) => {
+      const result = await call(op, input, signal)
+      if (op === 'item.manage' && input?.remove) batch.remember([result])
+      return result
+    },
+    [call, batch.remember],
+  )
   const listKey = JSON.stringify([rule, page])
   const position = useRef({ key: '', top: 0 })
   const list = useRef<HTMLDivElement>(null)
@@ -301,7 +320,10 @@ function Workspace(
   }
   const dismissReader = (all = false) => {
     push(all ? [] : stack.slice(0, -1))
-    if (all || stack.length === 1) requestAnimationFrame(() => origin.current?.focus({ preventScroll: true }))
+    if (all || stack.length === 1) {
+      if (rule.unused || rule.usedBefore) refresh()
+      requestAnimationFrame(() => origin.current?.focus({ preventScroll: true }))
+    }
   }
   const open = (r: Row) => {
     if (!target) rememberFocus()
@@ -314,7 +336,8 @@ function Workspace(
   }
   const reset = (v: string, r?: Row) => {
     if (view === 'source' && v !== 'source') refresh()
-    if (v !== view) returnSource(false)
+    if (v !== view || (v === 'doc' && r && !r.fixedSource)) returnSource(false)
+    if (v !== 'doc') toggleFilters(false)
     selectSettingsTab('基本信息')
     setView(v)
     if (v === 'search') focusSearch((i) => i + 1)
@@ -397,12 +420,14 @@ function Workspace(
     )
   const shared = { call, epoch, lib, refresh, notify }
   const tags: string[] = rule.tags || []
+  const labels = filterLabels(rule)
+  const filtered = !!(rule.query || tags.length || Object.keys(labels).length)
   const nav = (v: string, icon: ReactNode) => (
     <Btn
       className="nav"
       tip={v === 'search' ? '知识搜索 · ⌘ K / Ctrl K' : v === 'settings' ? '知识库设置' : '查看' + views[v]}
       aria-current={v === view || (v === 'doc' && (graph || view === 'tags')) ? 'page' : undefined}
-      onClick={() => reset(v)}
+      onClick={() => reset(v, v === 'doc' ? {} : undefined)}
     >
       {icon}
       {views[v]}
@@ -448,13 +473,15 @@ function Workspace(
   const title =
     view !== 'doc'
       ? views[view]
-      : rule.issue
-        ? '提取失败或失联'
-        : (tags.length
-            ? rule.tagLabel && tags.length === 1
-              ? '#' + rule.tagLabel
-              : '已选 ' + tags.length + ' 个标签'
-            : states[rule.state]) || views[view]
+      : rule.fixedSource
+        ? (rule.sourceName || '当前来源') + ' · 已收录资料'
+        : rule.issue
+          ? '需要处理'
+          : (tags.length
+              ? rule.tagLabel && tags.length === 1
+                ? '#' + rule.tagLabel
+                : '已选 ' + tags.length + ' 个标签'
+              : states[rule.state]) || views[view]
   const empty = !items.length && !loading && !listError
   return (
     <div
@@ -470,6 +497,7 @@ function Workspace(
         }
       }}
     >
+      {accessReview}
       {!small && !collapsed && !full && rail}
       {small && drawer && (
         <Modal title="知识库导航" className="sidebar-modal" close={() => expand(false)}>
@@ -513,7 +541,7 @@ function Workspace(
             )}
             <strong className="k-truncate">{title}</strong>
             <div className="k-inline ml-auto">
-              {listing && !!lib.docs && (
+              {listing && !!(lib.docs || lib.hasSources) && (
                 <>
                   <Btn
                     className="icon"
@@ -525,7 +553,12 @@ function Workspace(
                     {graph ? <List /> : <Network />}
                   </Btn>
                   {!graph && (
-                    <Btn className="icon" tip="筛选与批量管理资料" onClick={() => modal('lifecycle')}>
+                    <Btn
+                      className="icon"
+                      tip="筛选与批量管理资料"
+                      aria-expanded={filterOpen}
+                      onClick={() => toggleFilters(!filterOpen)}
+                    >
                       <Settings2 />
                     </Btn>
                   )}
@@ -582,8 +615,8 @@ function Workspace(
                   setMap('code')
                   setGraphSource(sourceId)
                 }}
-                onFiles={(sourceId, content) => {
-                  fromSource('doc', { sourceId, content })
+                onFiles={(sourceId, content, sourceName) => {
+                  fromSource('doc', { sourceId, sourceName, content, fixedSource: true })
                 }}
               />
             </Activity>
@@ -634,7 +667,12 @@ function Workspace(
               removed={() => change('')}
             />
           ) : view === 'tags' ? (
-            <TagManager {...shared} choose={(t) => reset('doc', { tags: [t.id] })} />
+            <TagManager
+              {...shared}
+              choose={(t) =>
+                reset('doc', { ...rule, tags: [t.id], tagLabels: { [t.id]: t.label }, state: undefined })
+              }
+            />
           ) : (
             <>
               {listing && (
@@ -658,8 +696,14 @@ function Workspace(
                       </Btn>
                     </div>
                   )}
-                  {view === 'doc' && !!lib.docs && (
+                  {view === 'doc' && !!(lib.docs || lib.hasSources || filtered) && (
                     <div className="k-docbar" data-tip-side="bottom">
+                      {!!items.length && batch.checkbox(items, '选择本页资料')}
+                      <Filter
+                        query={rule.query || ''}
+                        set={(query) => filter({ ...rule, query })}
+                        hint="按名称查找资料"
+                      />
                       <ProjectFilter
                         call={call}
                         epoch={epoch}
@@ -681,44 +725,34 @@ function Workspace(
                           ))}
                         </div>
                       )}
-                      <span>
-                        {rule.projectId ||
-                        rule.sourceId ||
-                        rule.content ||
-                        rule.query ||
-                        tags.length ||
-                        rule.state
-                          ? '全库 '
-                          : ''}
-                        {lib.available} 份可用
-                        {lib.pendingIndex ? ' · ' + lib.pendingIndex + ' 份建索引中' : ''}
-                      </span>
-                      {rule.issue && items.length > 0 ? (
-                        <Btn tip="批量重试本页待识别和异常资料" onClick={() => modal('repair', { items })}>
-                          <RefreshCw />
-                          批量重试
-                        </Btn>
-                      ) : (
-                        !!lib.issues && (
-                          <Btn
-                            tip="只看无法使用的资料"
-                            className={lib.failures ? 'k-danger' : ''}
-                            onClick={() => reset('doc', { issue: true })}
-                          >
-                            {[
-                              ['待识别', lib.waiting],
-                              ['排队中', lib.queued],
-                              ['处理中', lib.running],
-                              ['已暂停', lib.paused],
-                              ['未检测到文字', lib.blank],
-                              ['异常', lib.failures ?? lib.issues],
-                            ]
-                              .filter(([, n]) => n)
-                              .map(([label, n]) => label + ' ' + n)
-                              .join(' · ')}
-                          </Btn>
-                        )
-                      )}
+                      {!filtered && !rule.fixedSource && <span>{lib.available} 份可用</span>}
+                      {counts &&
+                        [
+                          ['expired', '已过期', '查看已过期资料'],
+                          ['soon', '30 天内到期', '查看未来 30 天到期资料'],
+                          ['issue', '需要处理', '只看无法使用的资料'],
+                          ['excluded', '已排除', '管理排除项'],
+                        ].map(
+                          ([key, label, tip]) =>
+                            counts[key] > 0 && (
+                              <Btn
+                                key={key}
+                                tip={tip}
+                                onClick={() =>
+                                  filter({
+                                    ...clearFilters(rule),
+                                    sourceId: rule.sourceId,
+                                    sourceName: rule.sourceName,
+                                    ...(key === 'expired' || key === 'soon'
+                                      ? { validity: key }
+                                      : { [key]: true }),
+                                  })
+                                }
+                              >
+                                {label} {counts[key]}
+                              </Btn>
+                            ),
+                        )}
                       <div className="k-inline ml-auto">
                         <Menu
                           tip="筛选内容状态"
@@ -741,20 +775,46 @@ function Workspace(
                           {states[rule.state || 'all']}
                           <ChevronDown />
                         </Menu>
-                        {(tags.length > 0 ||
-                          rule.issue ||
-                          rule.sourceId ||
-                          rule.state ||
-                          rule.content ||
-                          rule.query ||
-                          Object.keys(rule).some((k) => k !== 'kind' && rule[k])) && (
-                          <Btn tip="清除所有筛选" className="icon" onClick={() => reset(view, {})}>
+                        {filtered && (
+                          <Btn tip="清除所有筛选" className="icon" onClick={() => filter(clearFilters(rule))}>
                             <X />
                           </Btn>
                         )}
                       </div>
                     </div>
                   )}
+                  {!graph && filterOpen && <LifecycleFilters call={call} rule={rule} apply={filter} />}
+                  {!graph && (Object.keys(labels).length > 0 || tags.length > 0) && (
+                    <div className="k-docbar">
+                      {Object.entries(labels).map(([key, label]) => (
+                        <Btn
+                          key={key}
+                          tip={'移除条件 ' + label}
+                          onClick={() =>
+                            filter({
+                              ...rule,
+                              [key]: undefined,
+                              ...(key === 'sourceId' ? { sourceName: undefined, projectId: undefined } : {}),
+                            })
+                          }
+                        >
+                          {label}
+                          <X />
+                        </Btn>
+                      ))}
+                      {tags.map((id, index) => (
+                        <Btn
+                          key={id}
+                          tip={'移除标签条件 ' + (rule.tagLabels?.[id] || index + 1)}
+                          onClick={() => filter({ ...rule, tags: tags.filter((t) => t !== id) })}
+                        >
+                          #{rule.tagLabels?.[id] || '标签 ' + (index + 1)}
+                          <X />
+                        </Btn>
+                      ))}
+                    </div>
+                  )}
+                  {!graph && batch.bar}
                   {graph ? (
                     <Relations
                       {...shared}
@@ -794,75 +854,79 @@ function Workspace(
                       }}
                     >
                       {listingRows.rows.map((r) => (
-                        <Btn
-                          key={r.id}
-                          className="k-result"
-                          aria-pressed={target?.id === r.id}
-                          tip={'打开「' + (r.code?.path || r.title) + '」'}
-                          onClick={() => open({ id: r.id, kind: 'doc', query: rule.query })}
-                        >
-                          {status[r.status] && !waitingForImage(r) ? (
-                            <Inbox className="k-danger" />
-                          ) : r.code ? (
-                            <FileCode2 />
-                          ) : (
-                            <Files />
-                          )}
-                          <span className="k-summary">
-                            <b className="k-truncate">{r.title}</b>
-                            <span className="k-truncate">
-                              {r.error ? (
-                                <span className={waitingForImage(r) ? 'k-hint' : 'k-danger'}>
-                                  {dialog === 'upload' || dialog === 'repair' || target?.id === r.id
-                                    ? r.source || '手动添加'
-                                    : mediaNotice(r)}
+                        <div key={r.id} className="k-doc-row">
+                          {batch.checkbox([r], '选择资料 ' + r.title)}
+                          {r.status === 'excluded' ? (
+                            <>
+                              <div className="k-summary">
+                                <b className="k-truncate">{r.title}</b>
+                                <span className="k-truncate">
+                                  {r.source} · {r.reinclude || '已排除'}
                                 </span>
+                              </div>
+                              <Btn
+                                tip={'重新收录「' + r.title + '」'}
+                                disabled={batch.busy}
+                                disabledReason="请等待当前批次完成"
+                                onClick={() => batch.reinclude(r)}
+                              >
+                                重新收录
+                              </Btn>
+                            </>
+                          ) : (
+                            <Btn
+                              className="k-result"
+                              aria-pressed={target?.id === r.id}
+                              tip={'打开「' + (r.code?.path || r.title) + '」'}
+                              onClick={() => open({ id: r.id, kind: 'doc', query: rule.query })}
+                            >
+                              {status[r.status] && !lifecycleLabels[r.status] && !waitingForImage(r) ? (
+                                <Inbox className="k-danger" />
                               ) : r.code ? (
-                                [r.source, r.code.language, r.code.path].filter(Boolean).join(' · ')
+                                <FileCode2 />
                               ) : (
-                                (r.source || '手动添加') +
-                                ' · ' +
-                                (r.indexing
-                                  ? '正在建立索引'
-                                  : r.status === 'available'
-                                    ? r.quality === 'partial'
+                                <Files />
+                              )}
+                              <span className="k-summary">
+                                <b className="k-truncate">{r.title}</b>
+                                <span className="k-truncate">
+                                  {[
+                                    r.source || '手动添加',
+                                    r.code?.path,
+                                    r.error &&
+                                      (dialog === 'upload' || target?.id === r.id ? '' : mediaNotice(r)),
+                                    r.quality === 'partial'
                                       ? '部分收录'
                                       : r.quality === 'sparse'
                                         ? '正文覆盖率过低'
-                                        : '可提问'
-                                    : lifecycleLabels[r.status] || '原文不可用')
+                                        : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </span>
+                              </span>
+                              {waitingForImage(r) ? (
+                                <span className="k-hint">{mediaLabels[r.mediaState] || '待识别'}</span>
+                              ) : (
+                                status[r.status] && (
+                                  <span className={lifecycleLabels[r.status] ? 'k-hint' : 'k-danger'}>
+                                    {status[r.status]}
+                                  </span>
+                                )
                               )}
-                            </span>
-                          </span>
-                          {waitingForImage(r) ? (
-                            <span className="k-hint">{mediaLabels[r.mediaState] || '待识别'}</span>
-                          ) : (
-                            status[r.status] && <span className="k-danger">{status[r.status]}</span>
+                              <span className="k-hint k-time">{date(r.updated)}</span>
+                              <ChevronRight />
+                            </Btn>
                           )}
-                          <span className="k-hint k-truncate k-tags">
-                            {r.tags
-                              ?.slice(0, 2)
-                              .map((t: Row) => '#' + t.label)
-                              .join(' ') || r.origin}
-                          </span>
-                          <span className="k-hint k-time">{date(r.updated)}</span>
-                          <ChevronRight />
-                        </Btn>
+                        </div>
                       ))}
-                      {empty &&
-                      (rule.query ||
-                        rule.projectId ||
-                        rule.sourceId ||
-                        rule.issue ||
-                        tags.length ||
-                        rule.state ||
-                        rule.content) ? (
+                      {empty && filtered ? (
                         <div className="k-empty">
                           <Search />
                           <h2>「{title}」没有匹配内容</h2>
                           <div className="k-inline">
-                            <Btn tip="清除搜索条件并查看全部资料" onClick={() => reset('doc', {})}>
-                              查全部资料
+                            <Btn tip="清除搜索条件" onClick={() => filter(clearFilters(rule))}>
+                              清除条件
                             </Btn>
                           </div>
                         </div>
@@ -902,6 +966,7 @@ function Workspace(
               {target && !full && (
                 <Reader
                   {...shared}
+                  call={readerCall}
                   target={target}
                   open={open}
                   back={() => dismissReader()}
@@ -913,18 +978,6 @@ function Workspace(
           )}
         </div>
       </main>
-      {dialog === 'repair' && (
-        <RetryImports
-          details={(r) => {
-            close()
-            open({ id: r.id, kind: 'doc' })
-          }}
-          call={call}
-          rows={seed.items}
-          close={close}
-          refresh={refresh}
-        />
-      )}
       {dialog === 'upload' && (
         <Intake
           call={call}
@@ -948,19 +1001,6 @@ function Workspace(
           }}
         />
       )}
-      {dialog === 'lifecycle' && (
-        <LifecycleFilters
-          call={call}
-          itemsOnPage={items}
-          refresh={refresh}
-          rule={rule}
-          close={close}
-          apply={(r) => {
-            reset('doc', r)
-            close()
-          }}
-        />
-      )}
       {dialog === 'filters' && (
         <FilterDialog
           manage={() => {
@@ -971,10 +1011,7 @@ function Workspace(
           rule={rule}
           close={close}
           apply={(r) => {
-            if (view !== 'doc') reset('doc', r)
-            else filter({ ...r, tagLabel: undefined })
-            expand(false)
-            close()
+            filter({ ...r, tagLabel: undefined })
           }}
         />
       )}
@@ -1010,8 +1047,10 @@ function FilterDialog({
   manage: () => void
   close: () => void
 }) {
-  const [query, type] = useState(''),
-    [r, set] = useState<Row>({ ...rule, tags: rule.tags || [] })
+  const [query, type] = useState('')
+  const r: Row = { ...rule, tags: rule.tags || [] }
+  const set = (v: Row) =>
+    apply({ ...v, state: v.tags.length && v.state === 'untagged' ? undefined : v.state })
   const { items, pager } = usePages(call, 'tag.list', { query, limit: 30 })
   return (
     <Modal title="筛选标签" close={close}>
@@ -1026,6 +1065,7 @@ function FilterDialog({
             onClick={() =>
               set({
                 ...r,
+                tagLabels: { ...r.tagLabels, [t.id]: t.label },
                 tags: r.tags.includes(t.id) ? r.tags.filter((id: string) => id !== t.id) : [...r.tags, t.id],
               })
             }
@@ -1051,14 +1091,8 @@ function FilterDialog({
         <Btn tip="重置标签筛选" onClick={() => set({ ...r, tags: [], all: false })}>
           重置
         </Btn>
-        <Btn
-          tip="应用筛选"
-          className="primary"
-          onClick={() =>
-            apply({ ...r, state: r.tags.length && r.state === 'untagged' ? undefined : r.state })
-          }
-        >
-          应用
+        <Btn tip="关闭标签筛选" onClick={close}>
+          完成
         </Btn>
       </footer>
     </Modal>

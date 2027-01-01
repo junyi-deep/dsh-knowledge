@@ -23,6 +23,7 @@ export function initLifecycle(s: Store) {
     CREATE INDEX IF NOT EXISTS kb_deadlines ON kb_lifecycle(expires) WHERE expires>0;
     CREATE INDEX IF NOT EXISTS kb_digest ON kb_lifecycle(libraryId,digest);
     CREATE INDEX IF NOT EXISTS kb_title ON kb_items(libraryId,title);
+    CREATE INDEX IF NOT EXISTS kb_browse ON kb_items(libraryId,updated DESC,id DESC);
     INSERT OR IGNORE INTO kb_lifecycle(libraryId,id,ownership,base)
       SELECT p.libraryId,p.id,CASE WHEN src.kind IN ('local','git') OR
         (src.kind='wiki' AND json_extract(src.config,'$.mode')='full') THEN 'synced' ELSE 'managed' END,
@@ -83,11 +84,12 @@ export function manage(c: Catalog, input: Row) {
   guard(p, input)
   if (p.kind !== 'doc' || ['deleted', 'excluded'].includes(p.status)) fail('原文已移除')
   if (input.remove) {
-    if (lifecycle(s, l, id).ownership === 'managed') {
+    const { ownership } = lifecycle(s, l, id)
+    if (ownership === 'managed') {
       removeDocument(c, p)
       s.run("UPDATE sync_docs SET status='deleted' WHERE sourceId=? AND id=?", p.sourceId, p.id)
     } else exclude(c, p)
-    return { id }
+    return { id, ownership, version: p.version + 1 }
   }
   if (input.expires != null) {
     if (!Number.isSafeInteger(input.expires) || input.expires < 0 || input.expires > 8640000000000000)
@@ -139,7 +141,7 @@ export function filterLifecycle(filter: Row, where: string[], args: any[]) {
   const now = Date.now(),
     day = 86400000
   if (filter.validity === 'soon') {
-    where.push('a.expires>? AND a.expires<=?')
+    where.push("a.base<>'expired' AND a.expires>? AND a.expires<=?")
     args.push(now, now + 30 * day)
   } else if (filter.validity === 'expired') {
     where.push("(a.base='expired' OR (a.expires>0 AND a.expires<=?))")
@@ -163,12 +165,13 @@ export function filterLifecycle(filter: Row, where: string[], args: any[]) {
     where.push('p.updated>=?')
     args.push(filter.updatedSince)
   }
+  if (filter.unused) where.push('a.used=0')
   if (filter.usedBefore) {
-    where.push('a.used<?')
+    where.push('a.used>0 AND a.used<?')
     args.push(filter.usedBefore)
   }
   if (filter.expiresBefore) {
-    where.push('a.expires>0 AND a.expires<?')
+    where.push('a.expires>0 AND a.expires<=?')
     args.push(filter.expiresBefore)
   }
   if (filter.offline)
@@ -179,7 +182,7 @@ export function filterLifecycle(filter: Row, where: string[], args: any[]) {
     WHERE b.libraryId=a.libraryId AND b.digest=a.digest AND b.id<>p.id AND q.status NOT IN ('excluded','deleted'))`)
   if (filter.conflict)
     where.push(`EXISTS(SELECT 1 FROM kb_items q JOIN kb_lifecycle b USING(libraryId,id)
-    WHERE q.libraryId=p.libraryId AND q.title=p.title AND b.digest<>a.digest AND q.status NOT IN ('excluded','deleted'))`)
+    WHERE q.libraryId=p.libraryId AND q.title=p.title AND a.digest<>'' AND b.digest<>'' AND b.digest<>a.digest AND q.status NOT IN ('excluded','deleted'))`)
 }
 
 export function removeDocument(c: Catalog, p: Row, removed = Date.now()) {
