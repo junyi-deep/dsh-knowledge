@@ -11,6 +11,24 @@ import { join } from 'node:path'
 import { createServer } from 'node:net'
 import { setTimeout as wait } from 'node:timers/promises'
 
+// A DSH URL can carry the login token. Error messages and stacks may contain
+// document text or file paths, so report only known categories and positions.
+function pageFailure(event, phase, elapsedMs) {
+  const { name, message } = event.error()
+  const { url, line, column } = event.location()
+  const path = URL.parse(url)?.pathname
+  let source = url ? 'other' : 'unknown'
+  if (path === '/plugins/')
+    source = url.includes('dsh-knowledge') ? 'bundle including dsh-knowledge' : 'plugin bundle'
+  else if (path?.startsWith('/plugins/')) source = 'plugin script'
+  else if (path?.startsWith('/assets/')) source = 'host asset'
+  const type = ['TypeError', 'ReferenceError', 'SyntaxError', 'RangeError'].includes(name) ? name : 'Error'
+  const reason = message?.match(
+    /^(Unexpected identifier|Unexpected token|Unexpected end of input|Invalid or unexpected token|Failed to fetch)\b/,
+  )?.[0]
+  return { phase, elapsedMs, type, reason, source, ...(url && { line: line + 1, column: column + 1 }) }
+}
+
 // Public session tests never install the browser or host test probe.
 // Pass an array of checks to restart the packaged host between checks.
 export async function runSession(
@@ -101,7 +119,13 @@ export async function runUI(checks, { publicOnly = false, prepare } = {}) {
           viewport: { width: 1360, height: 810 },
         })
         page = await context.newPage()
-        page.on('pageerror', (error) => errors.push(error.message.slice(0, 140)))
+        // Playwright emits the same pageerror as a WebError with source coordinates.
+        const started = performance.now()
+        let phase = 'navigation'
+        context.on('weberror', (event) => {
+          if (event.page() === page)
+            errors.push(pageFailure(event, phase, Math.round(performance.now() - started)))
+        })
         page.setDefaultTimeout(12000)
         const call = async (op, input = {}) => {
           const reply = await page.evaluate(([op, input]) => globalThis.testKnowledge(op, input), [op, input])
@@ -112,6 +136,7 @@ export async function runUI(checks, { publicOnly = false, prepare } = {}) {
         const click = (name) => button(name).click()
         const field = (name) => page.getByRole('textbox', { name, exact: true }).last()
         await page.goto(url)
+        phase = 'startup'
         if (publicOnly) await button('知识库').waitFor()
         else await page.waitForFunction(() => typeof globalThis.testKnowledge === 'function')
         const notice = page
@@ -130,8 +155,10 @@ export async function runUI(checks, { publicOnly = false, prepare } = {}) {
         await page.addLocatorHandler(notice, accept)
         const signIn = page.getByRole('dialog').getByRole('button', { name: 'Sign in', exact: true }).first()
         await page.addLocatorHandler(signIn, async () => page.keyboard.press('Escape'))
-        if (publicOnly) {
+        if (publicOnly)
           await page.locator('[data-composer-input=true][contenteditable=true]').first().waitFor()
+        phase = 'scenario'
+        if (publicOnly) {
           // Fault injection for interrupted migrations. Only this test's
           // disposable child is signalled, never a discovered process.
           const crash = async () => {
@@ -144,6 +171,8 @@ export async function runUI(checks, { publicOnly = false, prepare } = {}) {
         } else await verify({ fixture, page, call, click, button, field, until, shot })
         assert.deepEqual(errors, [])
       } catch (error) {
+        // A startup error can also prevent the scenario from reaching the final assertion.
+        if (errors.length && error.actual !== errors) console.error('DSH page errors', errors)
         await shot('error-' + verify.name).catch(() => {})
         throw error
       } finally {

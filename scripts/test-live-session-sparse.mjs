@@ -35,7 +35,7 @@ function sparse() {
 }
 const calls = []
 await runSession(
-  async function sparseEvidence({ page, click, until }) {
+  async function sparseEvidence({ page, click, until, shot }) {
     await click('配置当前会话的知识库')
     await page
       .getByLabel('添加文件到本会话')
@@ -55,6 +55,8 @@ await runSession(
       assert.match(text, /1\/5/)
       assert.match(text, /2、3、4、5/)
     }
+    await page.getByText('已核对后续章节').first().waitFor()
+    await shot('sparse-answer')
   },
   {
     generator: fileURLToPath(new URL('./fixtures/selected-model.mjs', import.meta.url)),
