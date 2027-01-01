@@ -6,6 +6,7 @@ import {
   createWriteStream,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   writeFileSync,
   renameSync,
@@ -13,7 +14,7 @@ import {
   lstatSync,
   copyFileSync,
 } from 'node:fs'
-import { join, resolve, dirname, basename } from 'node:path'
+import { join, resolve, basename } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
@@ -116,11 +117,23 @@ if (mode === 'manifest') {
       // Keep upstream archives intact, including Windows ZIP files. Only
       // the five size- and digest-checked entries go into the offline ZIP.
       if (process.platform === 'win32') {
-        const files = names.flatMap((path) => ['-C', dirname(path), basename(path)])
-        // Git Bash may resolve tar.exe to GNU tar, which silently writes
-        // uncompressed tar data for a .zip output. Use Windows' bsdtar.
+        // Windows bsdtar can replace non-ASCII argv characters with '?'.
+        // Pass paths through Node's Unicode cwd/file APIs and give tar only
+        // fixed basenames, even when the cache is on another drive. Git
+        // Bash's GNU tar would silently write plain tar instead of ZIP.
         const tar = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
-        execFileSync(tar, ['-a', '-cf', archive, ...files])
+        const stage = mkdtempSync(join(dir, '.offline-'))
+        try {
+          const files = names.map((file) => {
+            const name = basename(file)
+            copyFileSync(file, join(stage, name))
+            return name
+          })
+          execFileSync(tar, ['-a', '-cf', basename(archive), ...files], { cwd: stage })
+          renameSync(join(stage, basename(archive)), archive)
+        } finally {
+          rmSync(stage, { recursive: true, force: true, maxRetries: 5 })
+        }
       } else execFileSync('zip', ['-q', '-0', '-j', archive, ...names])
       const sum = await checksum(archive)
       writeFileSync(archive + '.sha256', sum + '  ' + basename(archive) + '\n', { flag: 'wx', flush: true })
