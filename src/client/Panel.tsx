@@ -1,11 +1,10 @@
 import { ProjectFilter } from './ProjectFilter'
 import { Trash, LifecycleFilters, lifecycleLabels } from './Lifecycle'
 import { waitingForImage, mediaLabels, mediaNotice } from './upload'
-import { useState, useCallback, useEffect, useRef, type ReactNode } from 'react'
+import { Activity, useState, useCallback, useEffect, useRef, type ReactNode } from 'react'
 import {
   ArrowLeft,
   BookOpen,
-  Boxes,
   Check,
   ChevronDown,
   ChevronRight,
@@ -16,14 +15,12 @@ import {
   Hash,
   HardDrive,
   Inbox,
-  Layers,
   Library,
   List,
   Network,
   PanelLeft,
   Pin,
   Plus,
-  Radio,
   RefreshCw,
   Search,
   Settings2,
@@ -36,7 +33,7 @@ import { Btn, Menu, Modal } from '../ui'
 import { Intake, RetryImports } from './Intake'
 import Relations, { RelationModes, type MapMode } from './Relations'
 import SourceManager from './SourceManager'
-import { Access, Settings } from './Settings'
+import { Settings } from './Settings'
 import { Storage } from './Storage'
 import { Lookup } from './Lookup'
 import { Ask, Editor, Reader } from './Reader'
@@ -66,8 +63,7 @@ const views: Row = {
   search: '知识搜索',
   doc: '全部资料',
   source: '知识源',
-  access: '使用权限',
-  settings: '库设置',
+  settings: '知识库设置',
   graph: '知识图谱',
   tags: '标签管理',
 }
@@ -78,25 +74,6 @@ const states: Row = {
 }
 const status: Row = { ...lifecycleLabels, error: '解析失败', missing: '已缺失' }
 const contents: Row = { all: '全部', docs: '文档', code: '代码' }
-function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
-  const [expanded, set] = useState(true)
-  return (
-    <>
-      <div className="section-title">
-        <Btn
-          tip={(expanded ? '收起' : '展开') + title}
-          aria-expanded={expanded}
-          onClick={() => set(!expanded)}
-        >
-          {title}
-          {expanded ? <ChevronDown /> : <ChevronRight />}
-        </Btn>
-        {action}
-      </div>
-      {expanded && children}
-    </>
-  )
-}
 function TagManager({ call, epoch, refresh, choose, notify }: Shared & { choose: (v: Row) => void }) {
   const [q, set] = useState(''),
     [edit, show] = useState<Row>(),
@@ -125,7 +102,7 @@ function TagManager({ call, epoch, refresh, choose, notify }: Shared & { choose:
           同步分析
         </Btn>
       </div>
-      <p className="k-hint">点击标签查看资料。可将常用标签固定到侧栏顶部，重命名时会保留旧名称。</p>
+      <p className="k-hint">点击标签查看资料。可将常用标签固定到列表顶部，重命名时会保留旧名称。</p>
       {!items.length && (
         <p className="k-hint">
           {loading
@@ -151,7 +128,7 @@ function TagManager({ call, epoch, refresh, choose, notify }: Shared & { choose:
             </Btn>
             <Save
               className="icon"
-              tip={t.pin ? '取消固定' : '固定到导航'}
+              tip={t.pin ? '取消固定' : '固定到列表顶部'}
               run={() => submit(t, { pin: !t.pin })}
             >
               <Pin fill={t.pin ? 'currentColor' : 'none'} />
@@ -182,7 +159,7 @@ function TagManager({ call, epoch, refresh, choose, notify }: Shared & { choose:
         (dest ? (
           <Modal
             title={'将「' + merge.label + '」合并到「' + dest.label + '」？'}
-            description="已有标记和智能集合会一起更新，旧名称保留为别名。已获目标标签授权的会话和连接也将能读取这些资料。"
+            description="已有标记会一起更新，旧名称保留为别名。已获目标标签授权的会话和连接也将能读取这些资料。"
             close={() => to(undefined)}
           >
             <Save tip="确认合并标签" run={() => submit(merge, { target: dest.id })}>
@@ -221,33 +198,53 @@ function Workspace(
   )
   const info = useData(call, 'library.info', {}, epoch)
   const last = useRef<Row>(undefined)
-  const lib = info.value || last.current
+  const lib = info.error ? undefined : info.value || last.current
   useEffect(() => {
     if (info.value) last.current = info.value
   }, [info.value])
   useEffect(() => {
-    if (!props.active || !info.value?.pendingIndex || info.value.offline) return
-    const timer = setTimeout(refresh, 2500)
+    if (
+      !props.active ||
+      !info.value ||
+      info.value.offline ||
+      !(info.value.pendingIndex || info.value.pendingFiles)
+    )
+      return
+    const timer = setTimeout(refresh, info.value.pendingIndex ? 2500 : 10000)
     return () => clearTimeout(timer)
   }, [info.value, refresh, props.active])
-  const [settingsTab, selectSettingsTab] = useState('基本信息')
-  const [view, setView] = useState(sessionId ? 'access' : props.initial?.initialSource ? 'source' : 'doc'),
-    [rule, filter] = useState<Row>({ kind: 'doc', initialSource: props.initial?.initialSource })
+  const [backToSource, returnSource] = useState(false)
+  const [sourceEntry, startSource] = useState<string | undefined>(props.initial?.initialSource)
+  const [settingsTab, selectSettingsTab] = useState(sessionId ? '使用权限' : '基本信息')
+  const [destination, setView] = useState(
+      sessionId ? 'settings' : props.initial?.initialSource ? 'source' : props.initial?.id ? 'doc' : '',
+    ),
+    [rule, filter] = useState<Row>({ kind: 'doc' })
+  const view =
+    destination ||
+    (lib?.available ? 'search' : lib?.hasSources && !lib?.docs && !lib?.pendingFiles ? 'source' : 'doc')
+  useEffect(() => {
+    if (lib && !destination) setView(view)
+  }, [lib, view, destination])
   const [stack, push] = useState<Row[]>(props.initial?.id ? [props.initial] : []),
     target = stack.at(-1)
-  const [dialog, show] = useState(props.initial?.manual ? 'edit' : ''),
-    [seed, setSeed] = useState<Row>(props.initial?.manual ? { manual: true } : {}),
+  const [dialog, show] = useState(''),
+    [seed, setSeed] = useState<Row>({}),
     [drawer, expand] = useState(false),
     [collapsed, collapse] = useState(false)
   const [searchFocus, focusSearch] = useState(0),
     [full, focus] = useState(false)
-  const [collection, current] = useState<Row>()
   const [selectedMap, setMap] = useState<MapMode>()
   const mapMode: MapMode =
     selectedMap || (lib?.codeCount ? (lib.codeCount === lib.docs ? 'code' : 'combined') : 'concept')
   const [graphSource, setGraphSource] = useState('')
   const [initialConcept, setConcept] = useState('')
-  const [lookup, keepLookup] = useState<Row>({ query: '', scroll: 0 })
+  const [searchOpened, keepSearch] = useState(false)
+  useEffect(() => {
+    if (view === 'source' && lib) startSource(undefined)
+    if (view === 'search') keepSearch(true)
+  }, [view, lib])
+  const [lookup, keepLookup] = useState<Row>({ query: '' })
   const graph = view === 'graph',
     listing = graph || view === 'doc'
   // Synchronization can update the list in the background. Keep open editors stable.
@@ -283,16 +280,31 @@ function Workspace(
       document.removeEventListener('visibilitychange', check)
     }
   }, [call, refresh, sequence, watch])
-  const { items: rules, pager: rulePager } = usePages(call, 'collection.list', { limit: 10 }, epoch)
-  const { items, pager, loading, page } = usePages(
-    call,
-    view === 'doc' ? 'browse.list' : '',
-    { ...rule, limit: 50 },
-    epoch,
-  )
+  const {
+    items,
+    pager,
+    loading,
+    page,
+    error: listError,
+  } = usePages(call, 'browse.list', { ...rule, limit: 50 }, epoch, view === 'doc')
   const listKey = JSON.stringify([rule, page])
+  const position = useRef({ key: '', top: 0 })
+  const list = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (list.current && position.current.key === listKey) list.current.scrollTop = position.current.top
+  }, [view, listKey, loading])
   const listingRows = useStableRows(listKey, items)
+  const panel = useRef<HTMLDivElement>(null)
+  const origin = useRef<HTMLElement | null>(null)
+  const rememberFocus = () => {
+    if (document.activeElement instanceof HTMLElement) origin.current = document.activeElement
+  }
+  const dismissReader = (all = false) => {
+    push(all ? [] : stack.slice(0, -1))
+    if (all || stack.length === 1) requestAnimationFrame(() => origin.current?.focus({ preventScroll: true }))
+  }
   const open = (r: Row) => {
+    if (!target) rememberFocus()
     push((prev) => [...prev.slice(-19), r])
   }
   const close = () => show('')
@@ -300,8 +312,9 @@ function Workspace(
     setSeed(data)
     show(name)
   }
-  const reset = (v: string, r: Row = {}, c?: Row) => {
+  const reset = (v: string, r?: Row) => {
     if (view === 'source' && v !== 'source') refresh()
+    if (v !== view) returnSource(false)
     selectSettingsTab('基本信息')
     setView(v)
     if (v === 'search') focusSearch((i) => i + 1)
@@ -313,59 +326,86 @@ function Workspace(
     expand(false)
     push([])
     focus(false)
-    current(c)
-    filter({ ...r, kind: 'doc' })
+    if (r) filter({ ...r, kind: 'doc' })
+  }
+  const fromSource = (v: string, r?: Row) => {
+    reset(v, r)
+    returnSource(true)
   }
   const codeSettings = () => {
     reset('settings')
     selectSettingsTab('CodeGraph')
   }
   useEffect(() => {
-    if (sessionId) {
-      close()
-      reset('access')
-    }
-  }, [sessionId])
-  useEffect(() => {
-    if (!props.active) return
+    if (!props.active || !lib || lib.offline) return
     const handle = (ev: KeyboardEvent) => {
+      const command = (ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey
+      if (ev.key !== 'Escape' && !(command && ['f', 'k'].includes(ev.key.toLowerCase()))) return
       if (
-        (ev.metaKey || ev.ctrlKey) &&
-        ev.key.toLowerCase() === 'k' &&
-        !ev.isComposing &&
-        !blockingDialog()
-      ) {
+        ev.defaultPrevented ||
+        ev.isComposing ||
+        ev.keyCode === 229 ||
+        blockingDialog() ||
+        document.querySelector(
+          '[role=menu]:not([data-ending-style]):not([aria-hidden=true]), [role=listbox]:not([data-ending-style]):not([aria-hidden=true])',
+        )
+      )
+        return
+      if (command && ev.key.toLowerCase() === 'f' && target) {
+        const find = panel.current?.querySelector<HTMLInputElement>('.k-reader input[type=search]')
+        if (!find || !find.checkVisibility()) return
         ev.preventDefault()
-        ev.stopPropagation()
+        ev.stopImmediatePropagation()
+        find.focus()
+        find.select()
+      } else if (command && ev.key.toLowerCase() === 'k') {
+        ev.preventDefault()
+        ev.stopImmediatePropagation()
         reset('search')
+      } else if (ev.key === 'Escape' && (target || full)) {
+        if (ev.target instanceof HTMLInputElement && ev.target.type === 'search' && ev.target.value) return
+        ev.preventDefault()
+        ev.stopImmediatePropagation()
+        if (full) focus(false)
+        else dismissReader()
       }
     }
     window.addEventListener('keydown', handle, true)
     return () => window.removeEventListener('keydown', handle, true)
-  }, [props.active, view])
+  }, [props.active, view, target, full, lib])
   if (!lib)
     return (
       <div className="k-empty">
+        {props.returnToChat && (
+          <Btn tip="返回会话" onClick={props.returnToChat}>
+            <ArrowLeft />
+            返回会话
+          </Btn>
+        )}
         {info.error || '正在读取知识库…'}
-        <Btn tip="重新加载" onClick={refresh}>
-          刷新
-        </Btn>
+        {info.error && (
+          <>
+            <Btn tip="重新加载" onClick={refresh}>
+              重试
+            </Btn>
+            <Btn tip="切换知识库" onClick={switcher}>
+              切换知识库
+            </Btn>
+          </>
+        )}
       </div>
     )
   const shared = { call, epoch, lib, refresh, notify }
   const tags: string[] = rule.tags || []
-  const chosen = (r: Row) =>
-    reset('doc', tags.length === 1 && tags[0] === r.id ? {} : { tags: [r.id], tagLabel: r.label })
-  const nav = (v: string, icon: ReactNode, n?: number) => (
+  const nav = (v: string, icon: ReactNode) => (
     <Btn
       className="nav"
       tip={v === 'search' ? '知识搜索 · ⌘ K / Ctrl K' : v === 'settings' ? '知识库设置' : '查看' + views[v]}
-      aria-current={v === view && !collection && !rule.state && !tags.length ? 'page' : undefined}
+      aria-current={v === view || (v === 'doc' && (graph || view === 'tags')) ? 'page' : undefined}
       onClick={() => reset(v)}
     >
       {icon}
       {views[v]}
-      {n !== undefined && <small>{n}</small>}
     </Btn>
   )
   const rail = (
@@ -386,68 +426,10 @@ function Workspace(
       </div>
       <nav className="scroll">
         {nav('search', <Search />)}
-        {nav('doc', <Files />, lib.docs)}
-        {nav('graph', <Network />)}
-        <Section
-          title="智能集合"
-          action={
-            <Btn className="icon" tip="将当前筛选保存为智能集合" onClick={() => modal('collection')}>
-              <Plus />
-            </Btn>
-          }
-        >
-          {['recent', 'untagged'].map((v, j) => (
-            <Btn
-              key={v}
-              className="nav"
-              tip={'查看' + states[v]}
-              aria-pressed={rule.state === v && !collection}
-              onClick={() => reset('doc', { state: v })}
-            >
-              {j === 0 ? <Radio /> : <Hash />}
-              {states[v]}
-            </Btn>
-          ))}
-          {rules.map((c) => (
-            <div className="k-folder" key={c.id}>
-              <Btn
-                className="nav"
-                tip={'查看集合 ' + c.name}
-                aria-pressed={collection?.id === c.id}
-                onClick={() => reset('doc', c.rule, c)}
-              >
-                <Layers />
-                <span className="k-truncate">{c.name}</span>
-              </Btn>
-              <Menu
-                tip={'管理集合 ' + c.name}
-                className="icon"
-                items={[
-                  { label: '用当前筛选更新', action: () => modal('collection', c) },
-                  { label: '删除集合', action: () => modal('deleteCollection', c) },
-                ]}
-              >
-                <Ellipsis />
-              </Menu>
-            </div>
-          ))}
-          {rulePager}
-        </Section>
-        <Section
-          title="标签"
-          action={
-            <Btn tip="按多个标签筛选" className="icon" onClick={() => modal('filters')}>
-              <SlidersHorizontal />
-            </Btn>
-          }
-        >
-          {nav('tags', <Tags />, lib.tags)}
-          {!!lib.tags && <TagRail call={call} epoch={epoch} tags={tags} choose={chosen} />}
-        </Section>
+        {nav('doc', <Files />)}
+        {nav('source', <Database />)}
       </nav>
       <div className="k-bottom">
-        {nav('source', <Database />)}
-        {nav('access', <Boxes />)}
         <Btn
           tip="查看回收站"
           className="nav"
@@ -463,18 +445,20 @@ function Workspace(
       </div>
     </div>
   )
-  const title = rule.issue
-    ? '提取失败或失联'
-    : collection?.name ||
-      (tags.length
-        ? rule.tagLabel && tags.length === 1
-          ? '#' + rule.tagLabel
-          : '已选 ' + tags.length + ' 个标签'
-        : states[rule.state]) ||
-      views[view]
-  const empty = !items.length && !loading
+  const title =
+    view !== 'doc'
+      ? views[view]
+      : rule.issue
+        ? '提取失败或失联'
+        : (tags.length
+            ? rule.tagLabel && tags.length === 1
+              ? '#' + rule.tagLabel
+              : '已选 ' + tags.length + ' 个标签'
+            : states[rule.state]) || views[view]
+  const empty = !items.length && !loading && !listError
   return (
     <div
+      ref={panel}
       className={'k-app' + (full ? ' k-full' : '')}
       onDragOver={(e) => {
         if (!dialog && e.dataTransfer.types.includes('Files')) e.preventDefault()
@@ -502,18 +486,38 @@ function Workspace(
             >
               <PanelLeft />
             </Btn>
-            <Btn tip="切换知识库" className="k-crumb" onClick={switcher}>
-              <span className="k-truncate">{lib.name}</span>
-              <ChevronDown />
-            </Btn>
-            <span className="k-hint">/</span>
+            {(small || collapsed) && (
+              <>
+                <Btn tip="切换知识库" className="k-crumb" onClick={switcher}>
+                  <span className="k-truncate">{lib.name}</span>
+                  <ChevronDown />
+                </Btn>
+                <span className="k-hint">/</span>
+              </>
+            )}
+            {backToSource && (
+              <Btn tip="返回知识源详情" className="icon" onClick={() => reset('source')}>
+                <ArrowLeft />
+              </Btn>
+            )}
+            {view === 'tags' && (
+              <Btn tip="返回全部资料" className="icon" onClick={() => reset('doc')}>
+                <ArrowLeft />
+              </Btn>
+            )}
+            {props.returnToChat && (
+              <Btn tip="返回会话" onClick={props.returnToChat}>
+                <ArrowLeft />
+                返回会话
+              </Btn>
+            )}
             <strong className="k-truncate">{title}</strong>
             <div className="k-inline ml-auto">
-              {listing && (
+              {listing && !!lib.docs && (
                 <>
                   <Btn
                     className="icon"
-                    tip={graph ? '切换为列表' : '切换为图谱'}
+                    tip={graph ? '切换为列表' : '查看知识图谱'}
                     onClick={() => {
                       reset(graph ? 'doc' : 'graph')
                     }}
@@ -537,12 +541,7 @@ function Workspace(
                   )}
                 </>
               )}
-              {view !== 'source' && (
-                <Btn tip="刷新当前知识库" className="icon" onClick={refresh}>
-                  <RefreshCw />
-                </Btn>
-              )}
-              {listing && (
+              {(listing || view === 'search') && !lib.offline && (
                 <Btn
                   tip="添加文件、目录或 Git 地址"
                   aria-label="添加资料"
@@ -550,13 +549,65 @@ function Workspace(
                   onClick={() => modal('upload')}
                 >
                   <Plus />
-                  <span>添加资料</span>
+                  <span>添加</span>
                 </Btn>
               )}
             </div>
           </div>
         )}
         <div className="k-work">
+          {!lib.offline && (view === 'source' || backToSource) && (
+            <Activity mode={view === 'source' ? 'visible' : 'hidden'}>
+              <SourceManager
+                initialSource={sourceEntry}
+                onOpen={(r) => {
+                  fromSource(r.kind)
+                  open(r)
+                }}
+                libraryId={id}
+                libraryName={lib.name}
+                call={remote}
+                pickDirectory={pickDirectory}
+                notify={notify}
+                onCosts={() => {
+                  fromSource('settings')
+                  selectSettingsTab('模型与费用')
+                }}
+                onCodeSettings={() => {
+                  codeSettings()
+                  returnSource(true)
+                }}
+                onCodeGraph={(sourceId) => {
+                  fromSource('graph')
+                  setMap('code')
+                  setGraphSource(sourceId)
+                }}
+                onFiles={(sourceId, content) => {
+                  fromSource('doc', { sourceId, content })
+                }}
+              />
+            </Activity>
+          )}
+          {!lib.offline && (view === 'search' || searchOpened) && (
+            <Activity mode={view === 'search' ? 'visible' : 'hidden'}>
+              <Lookup
+                {...shared}
+                state={lookup}
+                keep={keepLookup}
+                focusKey={searchFocus}
+                open={(r) => {
+                  if (r) rememberFocus()
+                  push(r ? [r] : [])
+                }}
+                active={target}
+                edit={(r) => modal('edit', r)}
+                setup={() => {
+                  reset('settings')
+                  selectSettingsTab('XERJ')
+                }}
+              />
+            </Activity>
+          )}
           {lib.offline ? (
             <div className="k-empty">
               <HardDrive />
@@ -570,38 +621,11 @@ function Workspace(
                 切换知识库
               </Btn>
             </div>
-          ) : view === 'source' ? (
-            <SourceManager
-              initialSource={rule.initialSource}
-              onOpen={(r) => {
-                reset(r.kind)
-                open(r)
-              }}
-              libraryId={id}
-              libraryName={lib.name}
-              call={remote}
-              pickDirectory={pickDirectory}
-              notify={notify}
-              onCosts={() => {
-                reset('settings')
-                selectSettingsTab('模型与费用')
-              }}
-              onCodeSettings={codeSettings}
-              onCodeGraph={(sourceId) => {
-                reset('graph')
-                setMap('code')
-                setGraphSource(sourceId)
-              }}
-              onFiles={(sourceId, content) => {
-                reset('doc', { sourceId, content })
-              }}
-            />
-          ) : view === 'access' ? (
-            <Access {...shared} sessionId={sessionId} />
           ) : view === 'settings' ? (
             <Settings
               key={settingsTab}
               initialTab={settingsTab}
+              sessionId={sessionId}
               {...shared}
               openLibrary={change}
               trash={props.trash}
@@ -613,22 +637,7 @@ function Workspace(
             <TagManager {...shared} choose={(t) => reset('doc', { tags: [t.id] })} />
           ) : (
             <>
-              {view === 'search' ? (
-                <Lookup
-                  {...shared}
-                  state={lookup}
-                  keep={keepLookup}
-                  focusKey={searchFocus}
-                  open={(r) => push(r ? [r] : [])}
-                  active={target}
-                  edit={(r) => modal('edit', r)}
-                  setup={() => {
-                    reset('settings')
-                    selectSettingsTab('XERJ')
-                  }}
-                  save={() => modal('collection')}
-                />
-              ) : (
+              {listing && (
                 <div className="k-column">
                   {graph && !full && (
                     <RelationModes
@@ -640,6 +649,14 @@ function Workspace(
                         setConcept('')
                       }}
                     />
+                  )}
+                  {view === 'doc' && !!lib.pendingFiles && (
+                    <div className="k-docbar" role="status">
+                      <span>{lib.pendingFiles} 份文件尚未接收</span>
+                      <Btn tip="检查上次未接收的文件" onClick={() => modal('upload')}>
+                        查看批次
+                      </Btn>
+                    </div>
                   )}
                   {view === 'doc' && !!lib.docs && (
                     <div className="k-docbar" data-tip-side="bottom">
@@ -709,7 +726,16 @@ function Workspace(
                           items={Object.keys(states).map((v) => ({
                             label: states[v],
                             selected: (rule.state || 'all') === v,
-                            action: () => filter({ ...rule, state: v === 'all' ? undefined : v }),
+                            action: () =>
+                              filter({
+                                ...rule,
+                                state: v === 'all' ? undefined : v,
+                                ...(v === 'untagged' && {
+                                  tags: undefined,
+                                  all: undefined,
+                                  tagLabel: undefined,
+                                }),
+                              }),
                           }))}
                         >
                           {states[rule.state || 'all']}
@@ -722,13 +748,10 @@ function Workspace(
                           rule.content ||
                           rule.query ||
                           Object.keys(rule).some((k) => k !== 'kind' && rule[k])) && (
-                          <Btn tip="清除所有筛选" className="icon" onClick={() => reset(view)}>
+                          <Btn tip="清除所有筛选" className="icon" onClick={() => reset(view, {})}>
                             <X />
                           </Btn>
                         )}
-                        <Btn className="icon" tip="保存当前筛选为集合" onClick={() => modal('collection')}>
-                          <Layers />
-                        </Btn>
                       </div>
                     </div>
                   )}
@@ -761,7 +784,15 @@ function Workspace(
                       source={(sourceId) => reset('doc', { sourceId })}
                     />
                   ) : (
-                    <div className="scroll k-list" key={listKey} {...listingRows.events}>
+                    <div
+                      className="scroll k-list"
+                      key={listKey}
+                      {...listingRows.events}
+                      ref={list}
+                      onScroll={(e) => {
+                        position.current = { key: listKey, top: e.currentTarget.scrollTop }
+                      }}
+                    >
                       {listingRows.rows.map((r) => (
                         <Btn
                           key={r.id}
@@ -830,31 +861,42 @@ function Workspace(
                           <Search />
                           <h2>「{title}」没有匹配内容</h2>
                           <div className="k-inline">
-                            <Btn tip="清除搜索条件并查看全部资料" onClick={() => reset('doc')}>
+                            <Btn tip="清除搜索条件并查看全部资料" onClick={() => reset('doc', {})}>
                               查全部资料
                             </Btn>
                           </div>
                         </div>
                       ) : (
-                        empty && (
+                        empty &&
+                        !lib.pendingFiles &&
+                        (lib.hasSources && !lib.docs ? (
+                          <div className="k-empty">
+                            <h2>知识源尚无可用资料</h2>
+                            <Btn tip="检查知识源同步进度" onClick={() => reset('source')}>
+                              查看同步进度
+                            </Btn>
+                          </div>
+                        ) : (
                           <div className="k-empty">
                             <BookOpen />
                             <h2>{lib.docs ? '暂无匹配内容' : '从第一份资料开始'}</h2>
-                            <p className="k-hint">
-                              点「添加资料」选择文件、目录或 Git 仓库，也可直接拖入文件。
-                            </p>
-                            <div className="k-inline">
-                              <Btn tip="手动添加一份原始资料" onClick={() => modal('edit', { manual: true })}>
-                                <Plus />
-                                录入资料
-                              </Btn>
-                            </div>
+                            {!lib.docs && (
+                              <p className="k-hint">
+                                点「添加」选择文件、目录或 Git 仓库，也可直接拖入文件。
+                              </p>
+                            )}
                           </div>
-                        )
+                        ))
                       )}
                     </div>
                   )}
                   {!graph && pager}
+                  {!graph && listError && (
+                    <Btn tip="重新读取资料" onClick={refresh}>
+                      <RefreshCw />
+                      重试
+                    </Btn>
+                  )}
                 </div>
               )}
               {target && !full && (
@@ -862,10 +904,8 @@ function Workspace(
                   {...shared}
                   target={target}
                   open={open}
-                  back={() => {
-                    push(stack.slice(0, -1))
-                  }}
-                  close={() => push([])}
+                  back={() => dismissReader()}
+                  close={() => dismissReader(true)}
                   ask={(r) => modal('ask', r)}
                 />
               )}
@@ -895,23 +935,16 @@ function Workspace(
           close={close}
           done={(_, r) => {
             close()
-            reset('doc')
+            reset('doc', {})
             refresh()
             if (r?.id) open({ ...r, kind: 'doc' })
-            notify(
-              r.duplicate
-                ? '已收录，打开已有资料'
-                : waitingForImage(r)
-                  ? '图片已保存，可在「提取与图片」识别或解析'
-                  : r.status === 'error'
-                    ? '已保留原件，请检查提取失败原因'
-                    : '已加入本库',
-            )
+            if (r.duplicate) notify('已收录，打开已有资料')
           }}
           paste={() => modal('edit', { manual: true })}
           source={(_, initialSource) => {
             close()
-            reset('source', { initialSource })
+            startSource(initialSource)
+            reset('source')
           }}
         />
       )}
@@ -930,6 +963,10 @@ function Workspace(
       )}
       {dialog === 'filters' && (
         <FilterDialog
+          manage={() => {
+            close()
+            reset('tags')
+          }}
           call={call}
           rule={rule}
           close={close}
@@ -951,84 +988,17 @@ function Workspace(
           close={close}
           done={(id, kind) => {
             close()
-            if (kind) reset(kind)
+            if (kind) reset(kind, {})
             if (id) open({ id, kind })
           }}
         />
-      )}
-      {dialog === 'collection' && (
-        <NameDialog
-          title={seed.id ? '更新智能集合' : '保存智能集合'}
-          description="按当前状态、搜索词和标签自动更新。"
-          initial={seed.name}
-          close={close}
-          save={async (name) => {
-            const criteria =
-              view === 'search' ? { kind: 'doc', query: lookup.query, projectId: lookup.projectId } : rule
-            await call('collection.save', {
-              name,
-              rule: criteria,
-              id: seed.id,
-              expectedRevision: seed.version,
-            })
-            refresh()
-            close()
-          }}
-        />
-      )}
-      {dialog === 'deleteCollection' && (
-        <Modal title="删除智能集合？" description="保留全部资料。" close={close}>
-          <Save
-            tip="确认删除集合"
-            run={async () => {
-              await call('collection.delete', { id: seed.id, expectedRevision: seed.version })
-              reset('doc')
-              close()
-              refresh()
-            }}
-          >
-            删除
-          </Save>
-        </Modal>
       )}
     </div>
   )
 }
 
-function TagRail({
-  call,
-  epoch,
-  tags,
-  choose,
-}: {
-  call: Call
-  epoch: number
-  tags: string[]
-  choose: (t: Row) => void
-}) {
-  const { items, pager, page } = usePages(call, 'tag.list', { sidebar: true, limit: 40 }, epoch)
-  return (
-    <div className="k-tag-rail">
-      <div className="scroll" key={page}>
-        {items.map((t) => (
-          <Btn
-            key={t.id}
-            className="nav"
-            tip={'筛选标签 ' + t.label}
-            aria-pressed={tags.includes(t.id)}
-            onClick={() => choose(t)}
-          >
-            {t.pin ? <Pin /> : <Hash />}
-            <span className="k-truncate">{t.label}</span>
-            <small>{t.count}</small>
-          </Btn>
-        ))}
-      </div>
-      {pager}
-    </div>
-  )
-}
 function FilterDialog({
+  manage,
   rule,
   call,
   apply,
@@ -1037,6 +1007,7 @@ function FilterDialog({
   rule: Row
   call: Call
   apply: (r: Row) => void
+  manage: () => void
   close: () => void
 }) {
   const [query, type] = useState(''),
@@ -1073,28 +1044,46 @@ function FilterDialog({
         同时包含已选标签（{r.tags.length}）
       </label>
       <footer>
+        <Btn tip="查看标签管理" onClick={manage}>
+          <Tags />
+          管理标签
+        </Btn>
         <Btn tip="重置标签筛选" onClick={() => set({ ...r, tags: [], all: false })}>
           重置
         </Btn>
-        <Btn tip="应用筛选" className="primary" onClick={() => apply(r)}>
+        <Btn
+          tip="应用筛选"
+          className="primary"
+          onClick={() =>
+            apply({ ...r, state: r.tags.length && r.state === 'untagged' ? undefined : r.state })
+          }
+        >
           应用
         </Btn>
       </footer>
     </Modal>
   )
 }
-export default function Panel(props: PanelProps) {
+function LibraryPanel(props: PanelProps) {
   const { call, active, sessionLibraryId } = props
   const [initial, init] = useState<Row>()
+  const [loadError, fail] = useState('')
   const [dropped, drop] = useState<File[]>([])
   const [id, select] = useState<string>(),
     [dialog, modal] = useState(''),
     [alert, notify] = useState(''),
     [small, resize] = useState(false)
+  const [visited, visit] = useState<string[]>([])
+  useEffect(() => {
+    if (id) visit((ids) => (ids.includes(id) ? ids : [...ids, id]))
+  }, [id])
+  useEffect(() => {
+    if (id && !props.sessionId) void call('library.remember', { libraryId: id }).catch(() => {})
+  }, [call, id, props.sessionId])
   const ref = useRef<HTMLDivElement>(null)
   const [epoch, tick] = useState(0)
   useEffect(() => {
-    if (active && sessionLibraryId) {
+    if (active && sessionLibraryId && id !== sessionLibraryId) {
       select(sessionLibraryId)
       init(undefined)
       modal('')
@@ -1103,7 +1092,8 @@ export default function Panel(props: PanelProps) {
   useEffect(() => {
     if (!active || id !== undefined || sessionLibraryId) return
     const controller = new AbortController()
-    const load = () => call('library.list', { limit: 1 }, controller.signal)
+    fail('')
+    const load = () => call('library.list', { limit: 1, home: true }, controller.signal)
     load()
       .catch(async (err) => {
         if (controller.signal.aborted) throw err
@@ -1115,7 +1105,7 @@ export default function Panel(props: PanelProps) {
           if (!controller.signal.aborted) select(v.items[0]?.id || '')
         },
         (e) => {
-          if (!controller.signal.aborted) notify(e.message)
+          if (!controller.signal.aborted) fail(e.message)
         },
       )
     return () => controller.abort()
@@ -1153,6 +1143,7 @@ export default function Panel(props: PanelProps) {
   const change = (v: string) => {
     close()
     init(undefined)
+    if (!v) visit((ids) => ids.filter((l) => l !== id))
     select(v || undefined)
     tick((x) => x + 1)
   }
@@ -1172,19 +1163,27 @@ export default function Panel(props: PanelProps) {
         }
       }}
     >
-      {id ? (
-        <Workspace
-          key={id + epoch}
-          trash={() => modal('trash')}
-          {...props}
-          initial={initial}
-          id={id}
-          change={change}
-          switcher={() => modal('switch')}
-          small={small}
-          notify={notify}
-        />
-      ) : dialog === 'storage' ? (
+      {[...new Set([...visited, ...(id ? [id] : [])])].map((libraryId) => (
+        <Activity key={libraryId} mode={libraryId === id && active ? 'visible' : 'hidden'}>
+          <Workspace
+            trash={() => modal('trash')}
+            {...props}
+            initial={libraryId === id ? initial : undefined}
+            id={libraryId}
+            change={change}
+            switcher={() => modal('switch')}
+            small={small}
+            notify={notify}
+          />
+        </Activity>
+      ))}
+      {!id && props.returnToChat && (
+        <Btn tip="返回会话" onClick={props.returnToChat}>
+          <ArrowLeft />
+          返回会话
+        </Btn>
+      )}
+      {id ? null : dialog === 'storage' ? (
         <main className="k-main k-storage-home">
           <div className="k-bar">
             <Btn className="icon" tip="返回知识库首页" onClick={close}>
@@ -1206,7 +1205,7 @@ export default function Panel(props: PanelProps) {
       ) : (
         <div className="k-empty">
           <Library />
-          <h2>{id === undefined ? '正在打开知识库…' : '添加第一份资料'}</h2>
+          <h2>{id === undefined ? loadError || '正在打开知识库…' : '添加第一份资料'}</h2>
           {id === '' ? (
             <>
               <p className="k-hint">添加后自动创建个人资料库，也可自行建库。</p>
@@ -1237,15 +1236,30 @@ export default function Panel(props: PanelProps) {
               </div>
             </>
           ) : (
-            <Btn tip="重试连接" onClick={() => tick((x) => x + 1)}>
-              重新连接
-            </Btn>
+            loadError && (
+              <Btn tip="重试连接" onClick={() => tick((x) => x + 1)}>
+                重新连接
+              </Btn>
+            )
           )}
         </div>
+      )}
+      {dialog === 'edit' && (
+        <Editor
+          first
+          seed={{}}
+          call={call}
+          close={close}
+          done={(id, kind, libraryId) => {
+            change(libraryId)
+            init({ id, kind })
+          }}
+        />
       )}
       {dialog === 'upload' && (
         <Intake
           call={call}
+          paste={() => modal('edit')}
           pickDirectory={props.pickDirectory}
           files={dropped}
           source={(l, initialSource) => {
@@ -1295,4 +1309,24 @@ export default function Panel(props: PanelProps) {
       )}
     </div>
   )
+}
+
+// Each explicit conversation destination has its own return position. The
+// ordinary panel remains mounted while the user checks a conversation's scope.
+export default function Panel(props: PanelProps) {
+  const [sessions, retain] = useState<string[]>([''])
+  const session = props.sessionId || ''
+  useEffect(() => {
+    if (session) retain((ids) => (ids.includes(session) ? ids : [...ids, session]))
+  }, [session])
+  return [...new Set([...sessions, session])].map((id) => (
+    <Activity key={id} mode={props.active && id === session ? 'visible' : 'hidden'}>
+      <LibraryPanel
+        {...props}
+        active={props.active && session === id}
+        sessionId={id || undefined}
+        sessionLibraryId={session === id ? props.sessionLibraryId : undefined}
+      />
+    </Activity>
+  ))
 }

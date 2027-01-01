@@ -242,14 +242,6 @@ function install(c: Catalog, l: string, lib: PortableLibrary, read: Read) {
   for (const a of lib.aliases) s.run('INSERT INTO kb_alias VALUES(?,?,?)', l, a.label, tags.get(a.tag)!)
   for (const m of lib.marks)
     s.run('INSERT INTO kb_marks VALUES(?,?,?,?)', l, docs.get(m.item)!, tags.get(m.tag)!, m.origin)
-  for (const { name, rule } of lib.collections) {
-    const settings = {
-      ...rule,
-      tags: rule.tags.map((t) => tags.get(t)),
-      sourceId: rule.sourceId ? sources.get(rule.sourceId) : undefined,
-    }
-    s.run('INSERT INTO kb_rules VALUES(?,?,?,?,1)', uid(), l, name, JSON.stringify(settings))
-  }
   for (const d of lib.decisions)
     s.run(
       'INSERT INTO kb_pending_decisions VALUES(?,?,?,?,?,?,?)',

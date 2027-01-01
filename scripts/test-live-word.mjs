@@ -50,7 +50,8 @@ await runSession([
   },
   async function reopened({ click, button, field, page, fixture }) {
     await click('知识库')
-    await button('打开「旧文件.doc」').waitFor({ timeout: 120000 })
+    await button('查看全部资料').waitFor({ timeout: 120000 })
+    await click('查看全部资料')
     await click('打开「旧文件.doc」')
     await page.locator('pre.k-original:visible').filter({ hasText: '交付手册 A-710' }).waitFor()
     await click('下一段原文')
