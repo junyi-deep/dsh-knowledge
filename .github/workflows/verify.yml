@@ -5,13 +5,16 @@ permissions:
 jobs:
   check:
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    outputs:
+      sha256: ${{ steps.candidate.outputs.sha256 }}
+      filename: ${{ steps.candidate.outputs.filename }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: '^24.22.3'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install chromium
@@ -32,8 +35,25 @@ jobs:
       - run: node scripts/test-dsh-compatibility.mjs
       - run: node scripts/test-system-proxy.mjs
       - run: node scripts/test-media.mjs
-      - run: npm pack --ignore-scripts --dry-run
+      - name: Compare the built plugin with a separate pack from the commit
+        id: candidate
+        run: node scripts/package-candidate.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin-candidate
+          path: .cache/candidate/*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+  components:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/feat/dsh-product-ux' || startsWith(github.ref, 'refs/tags/v'))
+    needs: check
+    uses: ./.github/workflows/components.yml
+    with:
+      filename: ${{ needs.check.outputs.filename }}
+      sha256: ${{ needs.check.outputs.sha256 }}
   sessions:
+    needs: check
     strategy:
       fail-fast: false
       matrix:
@@ -45,7 +65,7 @@ jobs:
           - { os: windows-latest, cases: 'word vision-budget components' }
     name: DSH ${{ matrix.os }} ${{ matrix.cases }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       DSH_TEST_VERSION: 0.4.0-rc.1
       DSH_TEST_NPM: .cache/dsh
@@ -54,7 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The upgrade cases install the committed v0.8.2 release first.
+          # The upgrade cases install v0.8.0, v0.8.2 or v0.9.0 first.
           fetch-depth: 0
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -64,7 +84,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install chromium
-      - run: pnpm build
+      - uses: actions/download-artifact@v4
+        with:
+          name: plugin-candidate
+          path: .cache/candidate
       - if: runner.os == 'Windows'
         run: node scripts/test-media.mjs
       - name: Install official DSH and profile package manager
@@ -76,7 +99,12 @@ jobs:
       - name: Fetch and verify XERJ, model and CodeGraph
         run: node scripts/dsh-components.mjs cache .cache/components
       - name: Install packaged plugin and exercise the main conversation
-        run: pnpm test:live ${{ matrix.cases }}
+        env:
+          DSH_TEST_SHA256: ${{ needs.check.outputs.sha256 }}
+        run: node scripts/test-sessions.mjs --package .cache/candidate/${{ needs.check.outputs.filename }} ${{ matrix.cases }}
+      - name: Install the exact pushed Git commit and restart DSH
+        if: always() && !cancelled() && strategy.job-index == 0 && github.event_name == 'push' && (github.ref == 'refs/heads/feat/dsh-product-ux' || startsWith(github.ref, 'refs/tags/v'))
+        run: node scripts/test-sessions.mjs --commit "$GITHUB_SHA" release
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

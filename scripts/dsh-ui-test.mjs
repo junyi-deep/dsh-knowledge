@@ -37,7 +37,10 @@ export async function runSession(
 }
 export async function runUI(checks, { publicOnly = false, prepare } = {}) {
   const prepared = process.argv[2] === '--installed'
-  if (!prepared) assert(process.argv[2]?.endsWith('.tgz'), 'Provide the local Knowledge tarball')
+  const spec = process.argv[2]
+  const pinned =
+    publicOnly && /^git\+https:\/\/github\.com\/junyi-deep\/dsh-knowledge\.git#[0-9a-f]{40}$/.test(spec)
+  if (!prepared && !pinned) assert(spec?.endsWith('.tgz'), 'Provide the local Knowledge tarball')
   const fixture = isolated(prepared ? process.argv[3] : undefined)
   let host, browser, page
   const errors = []
@@ -61,7 +64,9 @@ export async function runUI(checks, { publicOnly = false, prepare } = {}) {
   }
   try {
     if (!prepared)
-      fixture.run(['plugin', '--profile', 'web', 'add', realpathSync(process.argv[2])], { timeout: 240000 })
+      fixture.run(['plugin', '--profile', 'web', 'add', pinned ? spec : realpathSync(spec)], {
+        timeout: 240000,
+      })
     for (const [index, verify] of [checks].flat().entries()) {
       host = browser = page = undefined
       await prepare?.(fixture, index)
