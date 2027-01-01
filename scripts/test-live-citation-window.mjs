@@ -32,6 +32,28 @@ await runSession(
     assert.match(await button('查看本轮引用').innerText(), /回答引用（1）/)
     await click('查看本轮引用')
     await click('核对引用「' + all[0].name + '」')
+    await page.getByRole('dialog').last().locator('mark').filter({ hasText: 'CiteSeriesA' }).waitFor()
+    await click('展开上下文')
+    await button('收起上下文').waitFor()
+
+    // Check before any management action can change the history of the opened item.
+    const panel = await page.context().newPage()
+    await panel.goto(page.url())
+    const control = (name) => panel.getByRole('button', { name, exact: true })
+    await control('知识库').click()
+    await control('查看全部资料').click()
+    const names = [...new Set(all.map((hit) => hit.name))]
+    assert.equal(names.length, 12)
+    const row = (name) => control('打开「' + name + '」')
+    await row(all[0].name).waitFor()
+    await control('筛选与批量管理资料').click()
+    await panel.getByText('更多条件', { exact: true }).click()
+    await panel.getByRole('checkbox', { name: '从未使用', exact: true }).check()
+    await control('移除条件 从未使用').waitFor()
+    for (const name of names.slice(1)) await row(name).waitFor()
+    assert.equal(await row(all[0].name).count(), 0, '已核对引用仍显示为从未使用')
+    await panel.close()
+
     await click('管理资料有效性与收录')
     await page.getByRole('menuitem', { name: '移除', exact: true }).click()
     await click('撤销移除资料')

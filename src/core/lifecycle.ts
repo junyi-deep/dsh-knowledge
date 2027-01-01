@@ -40,6 +40,12 @@ export function lifecycle(s: Store, library: string, id: string): Row {
   return s.one('SELECT * FROM kb_lifecycle WHERE libraryId=? AND id=?', library, id) || fail('资料归属待核对')
 }
 
+export function recordUse(s: Store, library: string, id: string) {
+  const used = Date.now()
+  s.run('UPDATE kb_lifecycle SET used=? WHERE libraryId=? AND id=?', used, library, id)
+  return used
+}
+
 export function visibility(record: Row) {
   if (record.base === 'deleted' || record.base === 'missing') return record.base
   if (record.archived) return 'archived'

@@ -5,6 +5,7 @@ import { citationAction, documentBatch, copyText, firstText, saveText } from './
 import {
   exclusions,
   reinclude,
+  recordUse,
   removeSource,
   undoSource,
   trash,
@@ -520,8 +521,7 @@ async function ask(i: Row, signal: AbortSignal) {
     remaining -= text.length
   }
   verify(evidence)
-  for (const id of new Set(evidence.map((e) => e.id)))
-    s.run('UPDATE kb_lifecycle SET used=? WHERE libraryId=? AND id=?', Date.now(), l, id)
+  for (const id of new Set(evidence.map((e) => e.id))) recordUse(s, l, id)
   const meta = { question, evidence, range, noExternal, warning: hits.warning, retrieval: hits.mode }
   if (!evidence.length || unsupported(question, evidence.map((e) => e.text).join('\n')))
     return {
@@ -892,6 +892,13 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     return codeMeta(s, l, row.id, row.revision)
       ? graph.related(l, row.id, row.revision, scope?.docIds)
       : relatedDocuments(s, l, row.id, scope)
+  }
+  if (op === 'grant.citation') {
+    // Only an explicit read counts. Session refresh and management checks also resolve tickets.
+    signal.throwIfAborted()
+    const citation = grantCall(s, op, i)
+    if (i.userRead === true) citation.lifecycle.used = recordUse(s, l, citation.id)
+    return citation
   }
   if (op === 'item.get') return catalog.detail(l, i.id, i.revision)
   if (op === 'tag.analyze') return catalog.tax(op, i)
