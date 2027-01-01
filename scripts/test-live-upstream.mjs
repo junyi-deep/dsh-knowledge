@@ -125,7 +125,7 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
   renameSync(repo + '离线', repo)
   await click('打开「留存.md」')
   await click('管理资料有效性与收录')
-  await page.getByRole('menuitem', { name: '排除此资料' }).click()
+  await page.getByRole('menuitem', { name: '移除' }).click()
   await button('打开「留存.md」').waitFor({ state: 'hidden' })
   git('-C', repo, 'mv', '留存.md', '改名.md')
   git('-C', repo, 'commit', '-m', 'rename')

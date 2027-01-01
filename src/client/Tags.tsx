@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useCallback } from 'react'
 import { Check, ChevronLeft, ChevronRight, Plus, RefreshCw, X } from 'lucide-react'
 import { Btn, Input, Modal, Textarea } from '../ui'
 import { Filter, Save, useData, type Call, type Row } from './common'
@@ -18,7 +18,58 @@ type DocumentTags = {
   suggestions: string[]
 }
 type Picked = Pick<DocumentTags, 'id' | 'revision' | 'version' | 'tags'>
-const scopeNotice = '按标签授权的会话和连接可读取带有相应标签的资料。'
+export function useTagAccess(remote: Call) {
+  const [pending, review] = useState<{ readers: Row[]; decide: (yes: boolean) => void }>()
+  const call = useCallback<Call>(
+    async (op, input, signal) => {
+      let result = await remote(op, input, signal)
+      while (result?.confirmation && result?.readers) {
+        const readers: Row[] = result.readers
+        if (readers.some((r) => r.kind === 'session')) {
+          const names = new Map<string, string>()
+          let cursor
+          do {
+            const page = await remote('session.list', { limit: 100, cursor }, signal)
+            for (const r of page.items) names.set(r.id, r.name)
+            cursor = page.nextCursor
+          } while (cursor && readers.some((r) => r.kind === 'session' && !names.has(r.id)))
+          for (const r of readers) if (r.kind === 'session') r.name = names.get(r.id) || r.id
+        }
+        const yes = await new Promise<boolean>((decide) => review({ readers, decide }))
+        review(undefined)
+        if (!yes) throw Error('未修改标签，已保留原读取范围。')
+        result = await remote(op, { ...input, confirmation: result.confirmation }, signal)
+      }
+      return result
+    },
+    [remote],
+  )
+  const dialog = pending && (
+    <Modal
+      title="确认新增读取范围"
+      close={() => pending.decide(false)}
+      description="按已有标签授权，以下会话或连接将能读取更多资料。"
+    >
+      <div className="scroll k-choices">
+        {pending.readers.map((r) => (
+          <p key={r.kind + r.id}>
+            {r.kind === 'session' ? '会话' : '连接'}「{r.name}」 · 新增 {r.count} 份
+          </p>
+        ))}
+      </div>
+      <footer>
+        <Btn tip="保留原读取范围" onClick={() => pending.decide(false)}>
+          取消
+        </Btn>
+        <Btn className="primary" tip="允许新增读取并继续" onClick={() => pending.decide(true)}>
+          允许并继续
+        </Btn>
+      </footer>
+    </Modal>
+  )
+  return { call, dialog }
+}
+
 const split = (text: string) =>
   text
     .split(/[,，、\n]/)
@@ -167,7 +218,6 @@ export function TagEditor({ data, call, save, close }: EditorProps) {
           />
         </label>
       </div>
-      <p className="k-hint">{scopeNotice}</p>
       <footer>
         <Btn tip="取消并放弃标签改动" onClick={close}>
           取消
@@ -355,7 +405,6 @@ export function AnalyzeTags({ call, docId, refresh, notify, close }: AnalyzeProp
           </Btn>
         </div>
       )}
-      <p className="k-hint">{scopeNotice}</p>
       {message && (
         <p className="k-danger" role="alert">
           {message}

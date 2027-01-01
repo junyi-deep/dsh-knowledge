@@ -156,7 +156,7 @@ await runSession([
     await click('关闭详情')
     await click('打开「第一份」')
     await click('管理资料有效性与收录')
-    await page.getByRole('menuitem', { name: '移至回收站' }).click()
+    await page.getByRole('menuitem', { name: '移除' }).click()
     await click('查看回收站')
     await click('永久删除「第一份」')
     await click('确认永久删除')

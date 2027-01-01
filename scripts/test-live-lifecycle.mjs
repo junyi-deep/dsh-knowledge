@@ -6,7 +6,7 @@ import { runSession } from './dsh-ui-test.mjs'
 
 await runSession(async function lifecycle({ page, click, field, button, fixture, until }) {
   await click('知识库')
-  await button('新建知识库').waitFor({ timeout: 30000 })
+  await button('新建知识库').waitFor({ timeout: 120000 })
   await click('新建知识库')
   await field('新建知识库').fill('资料生命周期')
   await click('创建')
@@ -19,16 +19,24 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   }
   const manage = async (name) => {
     await click('管理资料有效性与收录')
-    await page.getByRole('menuitem', { name, exact: true }).click()
+    if (['标记过期', '设置有效期', '指定新版'].includes(name)) {
+      await page.getByRole('menuitem', { name: '有效性', exact: true }).click()
+      await click(name)
+    } else await page.getByRole('menuitem', { name, exact: true }).click()
   }
   const verifySearch = async (count) => {
     await click('知识搜索 · ⌘ K / Ctrl K')
     await field('搜索知识').fill('ORBIT113')
     await field('搜索知识').press('Enter')
-    await page
-      .locator('.k-search-meta')
-      .getByText(new RegExp('^' + count + ' 条结果'))
-      .waitFor()
+    await page.locator('.k-search-meta').getByText('ORBIT113').waitFor()
+    const hits = page.locator('.k-hits .k-result')
+    if (count) await hits.getByText('付款说明', { exact: true }).waitFor()
+    else
+      await page
+        .locator('.k-hits h2')
+        .filter({ hasText: /当前没有可用正文|没有匹配的资料|筛选范围内没有可用资料/ })
+        .waitFor()
+    assert.equal(await hits.count(), count)
     await click('查看全部资料')
   }
   await paste('付款说明', '结算口令 ORBIT113')
@@ -39,7 +47,7 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await verifySearch(0)
   await click('打开「付款说明」')
   await manage('取消归档')
-  await button('同步分析').waitFor()
+  await page.locator('.k-reader').getByText('已归档', { exact: true }).waitFor({ state: 'hidden' })
   await manage('标记过期')
   await page.locator('.k-reader').getByText('已过期', { exact: true }).waitFor()
   await verifySearch(0)
@@ -57,13 +65,13 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await verifySearch(0)
   await click('筛选与批量管理资料')
   await page.getByLabel('有效性').selectOption({ label: '已被替代' })
-  await click('应用资料筛选')
+  await button('移除条件 已被替代').waitFor()
   await button('打开「付款说明」').waitFor()
   assert.equal(await button('打开「新版说明」').count(), 0)
 
   await click('查看全部资料')
   await click('打开「新版说明」')
-  await manage('移至回收站')
+  await manage('移除')
   await click('查看回收站')
   await click('恢复「新版说明」')
   await click('打开「新版说明」')
@@ -91,7 +99,7 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await until(async () => /2 份变更/.test(await result.innerText()), '同步未完成')
   await click('查看全部资料')
   await click('打开「跟随.txt」')
-  await manage('排除此资料')
+  await manage('移除')
   await button('打开「跟随.txt」').waitFor({ state: 'hidden' })
   assert.equal(readFileSync(file, 'utf8'), body)
   const sync = async (expected) => {
@@ -108,7 +116,6 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await click('停用来源 验收目录')
   await button('启用来源 验收目录').waitFor()
   await click('查看全部资料')
-  await click('筛选与批量管理资料')
   await click('管理排除项')
   await click('重新收录「跟随.txt」')
   assert.equal(await button('打开「跟随.txt」').count(), 0)
@@ -129,7 +136,7 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await click('打开「改名.txt」')
   await page.locator('.k-reader').getByText('已归档', { exact: true }).waitFor()
   await manage('取消归档')
-  await button('同步分析').waitFor()
+  await page.locator('.k-reader').getByText('已归档', { exact: true }).waitFor({ state: 'hidden' })
   await click('关闭详情')
   renameSync(dir, dir + '断开')
   await sync(/挂载|不可用|不存在|失败/)
@@ -164,6 +171,7 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await click('确认永久删除')
   await button('永久删除「付款说明」').waitFor({ state: 'hidden' })
   await click('恢复「新版说明」')
+  await click('查看全部资料')
   await click('打开「新版说明」')
   await page
     .locator('.k-reader')

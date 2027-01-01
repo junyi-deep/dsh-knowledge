@@ -299,8 +299,11 @@ export function usePages(call: Call, op: string, input: Row, epoch = 0, active =
   const response = useData(read, active ? op : '', { ...input, ...params }, epoch)
   const previous = useRef<{ key: string; page: number; value: Row }>(undefined)
   useEffect(() => {
-    if (response.value && op === 'browse.list') previous.current = { key, page, value: response.value }
-  }, [key, page, response.value, op])
+    // Keep a live page stable during polling. A return from another screen
+    // must not briefly expose a document retired or replaced during sync.
+    if (!active) previous.current = undefined
+    else if (response.value && op === 'browse.list') previous.current = { key, page, value: response.value }
+  }, [active, key, page, response.value, op])
   const { error } = response
   const value =
     response.value ??
