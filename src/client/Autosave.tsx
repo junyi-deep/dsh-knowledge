@@ -17,7 +17,7 @@ class Editor {
   private subscribers = new Set<() => void>()
   private revision = 0
   private busy = false
-  private queued = false
+  private queued?: Row
   private error = ''
   private conflicts = new Set<string>()
   private changes: Row = {}
@@ -67,15 +67,15 @@ class Editor {
     this.update()
     if (immediate) void this.flush()
   }
-  flush = async () => {
+  flush = () => {
+    if (!this.composing && Object.keys(this.changes).length) return this.commit({ ...this.changes })
+  }
+  // A later keystroke waits for its own blur, even when another save is pending.
+  private async commit(submitted: Row) {
     if (this.busy) {
-      this.queued = true
+      this.queued = submitted
       return
     }
-    if (this.composing || !Object.keys(this.changes).length) return
-    // Retry only the edits submitted here. A keystroke in a new field
-    // while a different save is pending must wait for its own blur.
-    const submitted = { ...this.changes }
     this.error = ''
     this.busy = true
     this.update()
@@ -87,8 +87,17 @@ class Editor {
           ),
         )
         if (!Object.keys(patch).length) return
-        const fields = { ...this.base.fields, ...patch }
-        if (this.form.validate(fields)) return
+        let fields = { ...this.base.fields, ...patch }
+        if (this.form.validate(fields)) {
+          // Keep invalid inputs as drafts. In particular, a bad reference
+          // budget must never block revoking an existing model permission.
+          fields = this.base.fields
+          for (const [key, value] of Object.entries(patch)) {
+            const next = { ...fields, [key]: value }
+            if (!this.form.validate(next)) fields = next
+          }
+          if (fields === this.base.fields) return
+        }
         try {
           const result = await this.form.save(this.shared.call, { version: this.base.version, fields })
           this.merge(result, fields)
@@ -105,8 +114,9 @@ class Editor {
       this.busy = false
       this.update()
       if (this.queued) {
-        this.queued = false
-        if (!this.error) void this.flush()
+        const next = this.queued
+        this.queued = undefined
+        if (!this.error) void this.commit(next)
       }
     }
   }
