@@ -45,6 +45,14 @@ pnpm test:live
 
 运行器从固定提交提取已发布构建和原版清单，将旧包交给 DSH 插件管理器安装，再在同一临时 profile 中升级。project-upgrade 通过 `DSH_PROJECT_UPGRADE` 接收候选包路径，上述另外四项通过 `DSH_MIGRATION_UPGRADE` 接收。可运行 `pnpm test:live release-upgrade-080 release-upgrade-090 preference-upgrade upgrade-protection project-upgrade` 单独检查这五项。
 
+## 重新收录和同名重建
+
+运行 `pnpm test:live reinclude-sync reinclude identity-access`，从隔离 DSH 主会话核对三种情形。
+
+- `reinclude-sync` 关闭目录自动更新。手动同步开始提取 60 份附录后，从另一个窗口批量重收已排除的两份资料。运行记录应同时出现手动同步运行中、重新收录排队中。核对仅有一次接续，打开两份资料检查新版。再次排除后，移走合成目录模拟离线，提交重收并重启。两份资料应保留等待原因，目录恢复后自动收录离线期间的修改。
+- `reinclude` 批量重收两份脚本资料并重启。通过合成脚本的执行记录核对，首次接入后，只有点名同步该脚本才会再执行一次。
+- `identity-access` 在会话中单独选择两份资料。删除其中一份，等同步确认移除后再同名重建。核对资料库可见新版，原会话的环回模型只能检索到另一份。重新选择同名资料后，模型才收到新版正文。
+
 ## 会话范围与子会话
 
 `pnpm test:live session-paged session-child` 从会话输入框发起检索，用本机环回模型接收的当轮工具结果核对读取范围。
