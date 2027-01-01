@@ -1,6 +1,6 @@
 # 多源同步与大图谱性能
 
-[返回首页](../README.md) · [存储和同步](data-and-sync.md) · [回归脚本](../scripts/test-performance.mjs)
+[返回首页](../README.md) · [存储和同步](data-and-sync.md) · [后端回归脚本](../scripts/test-performance.mjs) · [隔离主会话大库与持续运行实测](session-scale.md)
 
 在 Apple M1、macOS、Node.js 26.11.1 上使用临时目录和真实 SQLite 进行对照。两轮使用相同的数据生成器、权限条件和同步规则。下表的基线为这一轮性能改动前的工作区快照。时间只覆盖本机处理，不包含 DSH 页面渲染、IPC 传输、外部 XERJ 请求或模型推理。
 
