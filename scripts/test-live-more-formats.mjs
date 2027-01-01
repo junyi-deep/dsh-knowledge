@@ -230,7 +230,7 @@ await runSession(async function moreFormats({ page, click, button, field, fixtur
   await problem.getByText(/超限.zip.*展开超限/).waitFor({ timeout: 60000 })
   await problem.getByText(/外部声明.svg.*DOCTYPE/).waitFor()
   await click('查看已添加的资料')
-  await click('打开「超限.zip」')
+  await page.getByRole('heading', { name: '超限.zip', exact: true }).waitFor()
   await click('重新提取此份资料')
   await page.getByText(/重试后仍无法提取/).waitFor()
   await page
