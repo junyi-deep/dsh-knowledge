@@ -1,14 +1,14 @@
 // Opt-in acceptance through the real DSH session. Only synthetic DSHKB1
 // input, visible controls and externally observable resources are used.
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { runSession } from './dsh-ui-test.mjs'
+import { importSample, writeSample } from './fixtures/scale.mjs'
 
 const list = (n, item) => Array.from({ length: n }, (_, i) => item(i))
 const label = (i) => String(i).padStart(6, '0')
-const digest = (data) => createHash('sha256').update(data).digest()
+const name = '值班中心'
 function sample(dir) {
   const sources = list(2000, (i) => ({
     id: randomUUID(),
@@ -26,54 +26,7 @@ function sample(dir) {
     Buffer.from(list(50, (j) => '组件' + i + 'X' + j + '连接分区' + (i % 100) + 'X' + j + '。').join('\n')),
   )
   blobs.push(Buffer.from('值班手册 SHIFT-712'))
-  const files = blobs.map((b) => ({ hash: digest(b).toString('hex'), size: b.length }))
-  const documents = list(100000, (i) => ({
-    id: randomUUID(),
-    sourceId: 'manual',
-    title: '资料' + label(i),
-    location: '',
-    url: '',
-    summary: null,
-    review: 0,
-    archived: 0,
-    expires: 0,
-    replacement: '',
-    expired: false,
-    excluded: false,
-    key: '',
-    fingerprint: '',
-    remote: '',
-    content: { kind: 'body', ...files[Math.min(i, 2000)] },
-  }))
-  const marks = tags.map(({ id }, i) => ({ item: documents[i].id, tag: id, origin: 'user' }))
-  const library = {
-    id: randomUUID(),
-    name: '值班中心',
-    rules: '',
-    budget: 6000,
-    localIndex: false,
-    sources,
-    schedules,
-    media: [],
-    paused: [],
-    daily: null,
-    legacy: [],
-    pausedMedia: [],
-    tags,
-    aliases: [],
-    marks,
-    decisions: [],
-    documents,
-  }
-  const json = Buffer.from(JSON.stringify({ version: 1, libraries: [library], files }))
-  const prefix = Buffer.alloc(44)
-  prefix.write('DSHKB1\r\n')
-  prefix.writeUInt32BE(json.length, 8)
-  digest(json).copy(prefix, 12)
-  const path = join(dir, 'sample.dshkb')
-  writeFileSync(path, Buffer.concat([prefix, json, ...blobs]))
-  console.log('Manifest bytes', json.length)
-  return path
+  return writeSample(dir, { name, blobs, count: 100000, tags, sources, schedules })
 }
 
 const failures = []
@@ -162,25 +115,7 @@ await runSession(
       'Chromium',
       page.context().browser().version(),
     )
-    const began = performance.now()
-    await click('知识库')
-    await button('新建知识库').waitFor({ timeout: 120000 })
-    console.log('First ready', performance.now() - began)
-    await click('新建知识库')
-    await field('新建知识库').fill('接收站')
-    await click('创建')
-    await click('知识库设置')
-    await click('查看数据管理')
-    await click('导入知识库')
-    await field('迁移文件路径').fill(sample(fixture.cwd))
-    await click('检查迁移文件')
-    const start = performance.now()
-    await button('确认导入').click({ timeout: 30000 })
-    const checked = performance.now()
-    console.log('Checked', checked - start)
-    await button('打开导入的知识库 值班中心').click({ timeout: 900000 })
-    const installed = performance.now()
-    console.log('Installed', installed - checked)
+    const installed = await importSample(ui, sample(fixture.cwd), name)
     await button('查看全部资料').click({ timeout: 45000 })
     await page.getByText('100000 份可用', { exact: true }).waitFor({ timeout: 45000 })
     const docs = '.k-doc-row button.k-result'
