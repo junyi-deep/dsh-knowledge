@@ -1,5 +1,15 @@
 # 验证记录
 
+## 0.10.1 · 标签验证
+
+2027-01-02 03:23（北京时间），[标签 v0.10.1 的 CI](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53177634433) 经三轮执行，**12 个任务全部通过**。标签提交 `7f65b18` 相比候选提交仅更新规模记录和组件测试脚本。两次构建的插件包逐字节一致，SHA-256 均为下文的 `d1ec2627…`。从 Git 安装标签提交并重启也通过。
+
+- [第一轮](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53177634433/attempts/1)的构建检查未分配到 macOS ARM64 运行器，排队 15 分钟后取消，后续任务跳过。
+- [第二轮](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53177634433/attempts/2)通过 9 个任务。macOS ARM64 第 2、3 组同样因容量不足取消。[第 4 组](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53177634433/job/164683631798)仅 `session-sparse` 失败。五页 PDF 的首页证据、1/5 覆盖率和缺页页码核对通过，截图已显示回答，但 02:45:20 的断言报告了 4 次未捕获的页面异常 `Unexpected identifier 'e'`。原日志缺少异常位置，根因未确认。
+- 第三轮用原包和标签原脚本重跑第 2、3、[4 组](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53177634433/job/164695482247)，共 71 项全部通过，含 03:09:35 通过的 `session-sparse`。合计 macOS ARM64 主会话 95/95、Windows x64 专项 3/3、组件实装 6/6。
+
+**同包独立复测**　`session-sparse` 在 Node 26.11.1 下 6 次、24.24.0 下 2 次均通过，未复现异常。后续测试修订 `2c7c169` 增加[回答可见性检查和脱敏诊断](session-tests.md#会话范围与子会话)，记录异常阶段、相对时间、类别及浏览器提供的脚本类别和行列号。页面异常仍会使测试失败。修订未用于标签 CI，也未打入插件包。
+
 ## 0.10.1 · 候选包验证
 
 2027-01-02，[候选 CI · d087f647](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53167358051) 经两次局部重跑，**12 个任务全部通过**。构建检查和独立打包比对通过。四组 macOS ARM64 主会话共 **95/95** 项，Windows x64 专项 **3/3** 项（Word、图片额度、组件准备），另通过媒体测试。macOS、Windows、Ubuntu 24.04 的 x64 和 ARM64 共 **6/6** 个平台均通过组件准备、恢复和自制 ZIP 离线安装。
