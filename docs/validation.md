@@ -1,5 +1,21 @@
 # 验证记录
 
+## 0.10.0 · 第六轮候选验证
+
+2027-01-01，[第六轮 CI](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53137767274) 在复测后 **12 个任务全部通过**。macOS ARM64 四组[首次执行](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53137767274/attempts/1)通过 **86/87** 项，仅离线库重连后的清理超时。使用原提交、原包和原脚本[重跑第 2 组](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53137767274/job/164556120428)，**22/22** 通过，至此 87 项均有通过记录。其余三组未重跑。Windows x64 会话专项首次通过 **3/3**，独立媒体测试通过。组件准备与离线安装首次通过 **6/6** 个平台。
+
+测试按[隔离主会话验收说明](session-tests.md)使用 npm 版 DSH 内核 `0.4.0-rc.1`、临时 Web profile、合成资料和环回模型。
+
+**离线库清理**　[第 2 组首次运行](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53137767274/job/164548758650)中，排除 130 份同步资料后移走测试目录模拟离线，另一库仍能清理已永久删除的资料。接回原目录并重启后，`offline-cleanup` 等待 30 秒，未观察到被排除的正文文件全部清退。没有记录剩余数量，后续抽查外部原件的断言未执行。
+
+**同包独立复测**　原脚本在本机通过。为观察失败后的重试，另在隔离目录临时为合成正文建立硬链接，触发待重试状态。重连前在线库余 0 份正文，离线库余 130 份。重连、移除临时硬链接并重启后，从知识库设置入口可用开始计时，第 30 秒和第 60 秒都余 128 份，60.932 秒余 54 份，61.034 秒归零。全程未手动清理，抽查外部原件 `129.txt` 内容未变。
+
+清理失败会[保留下一次重试时间](https://github.com/junyi-deep/dsh-knowledge/blob/f04f5ec2dff4debfd4e1f5c5bfbcb533a0ae5544/src/core/reclaim.ts#L295-L297)，间隔 60 秒，长于原测试的 30 秒等待时间。上述计数仅来自受控复测，首次 CI 的具体原因仍无法确定。[后续测试修订 aa200e4](https://github.com/junyi-deep/dsh-knowledge/commit/aa200e4d3150c73f57012555b3755f9212f24ade)只将这一项的观察时间延长到 90 秒并记录剩余数量。用同一插件包按修订脚本另测，重启后首次观察余 2 份，1.433 秒归零。插件未改动。
+
+**安装与版本**　[提交 f04f5ec](https://github.com/junyi-deep/dsh-knowledge/commit/f04f5ec2dff4debfd4e1f5c5bfbcb533a0ae5544)的构建检查和重新打包比对通过。`dsh-knowledge-0.10.0.tgz` 的 SHA-256 为 `90d79c1d62ade681255c83325e48e1a6c221bff8a4aaad828c30d2c54efe3639`。[插件索引](https://github.com/junyi-deep/dsh-knowledge/blob/f04f5ec2dff4debfd4e1f5c5bfbcb533a0ae5544/index.json)指向第四轮提交 `406283a`，两者仅测试、文档和索引不同，插件包逐字节一致。macOS 直接安装本轮包和固定 Git 提交 `f04f5ec`，重启前后「关于」均显示插件已安装并运行 `0.10.0`、内核 `0.4.0-rc.1`、XERJ `1.0.0-rc.107`、MiniLM `1110a243…`、CodeGraph `1.6.0`。固定 Git 安装单独计数。本轮 CI 未经插件发现页或发行页安装。
+
+**实测范围**　长文阅读和 200% 缩放检查在本轮首次执行时均通过。0.8.0 和 0.9.0 带数据升级、异常退出后重启、0.9.0 迁移文件导入及 0.8.2 专项均通过。Windows 只跑 Word、图片额度和组件准备三项主会话用例。macOS、Windows、Ubuntu 24.04 各自的 x64 与 ARM64 均验证组件准备、恢复与自用 ZIP 离线安装。全量主会话只在 macOS ARM64 上运行。未覆盖 Tauri 外壳、DSH 0.3 实机、跨内核升级、独立 CLI 和 MCP 客户端或真实远端模型。另见[同包大库实测](session-scale.md#0100-候选包独立复测)和[组件再分发限制](component-review.md)。
+
 ## 0.10.0 · 第五轮候选验证
 
 [第五轮 CI · 431c3ce](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53135759256)（2027-01-01）在 macOS ARM64 上通过 **86/87** 项主会话测试，唯一失败是 200% 缩放时的导航检查。Windows x64 三项主会话专项和独立媒体测试均通过。macOS、Windows 和 Ubuntu 24.04 的 x64、ARM64 共六个平台均通过组件准备与恢复、自用 ZIP 离线安装。沿用下文第四轮的隔离环境和实测范围。
