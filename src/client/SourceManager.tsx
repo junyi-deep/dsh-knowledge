@@ -1390,7 +1390,9 @@ function Manager({
   const [selected, select] = useState<string[]>([])
   const [global, all] = useState(false)
   const [batchId, setBatchId] = useState('')
-  const { value: summary } = useData(call, batchId ? 'source.summary' : '', { id: batchId }, result.revision)
+  // A successful list refresh does not mean the submitted batch was accepted.
+  const [syncError, setSyncError] = useState('')
+  const summary = batchId && result.batchId === batchId ? result.summary : undefined
   const [submitting, setSubmitting] = useState(false)
   const snapshot = useRef<Row | undefined>(undefined)
   const selectionEpoch = useRef(0)
@@ -1460,7 +1462,7 @@ function Manager({
     readPage(
       call,
       tab + '.list',
-      { ...filters, limit, count: tab === 'source' },
+      { ...filters, limit, count: tab === 'source', batchId: (tab === 'source' && batchId) || undefined },
       pages.at(-1),
       pages.length,
       turn,
@@ -1485,7 +1487,7 @@ function Manager({
         if (!ctrl.signal.aborted) wait(false)
       })
     return () => ctrl.abort()
-  }, [call, tab, filters, limit, pages, version])
+  }, [call, tab, filters, limit, pages, version, batchId])
   useEffect(() => {
     const ctrl = new AbortController()
     const timer = setInterval(
@@ -1561,11 +1563,11 @@ function Manager({
         named: Array.from(named.current, ([id, stamp]) => ({ id, stamp })),
         requestId,
       })
+      setSyncError('')
       setBatchId(next.id)
       if (epoch === selectionEpoch.current) reset()
-      load()
     } catch (e) {
-      report(failure(e))
+      setSyncError(failure(e))
     } finally {
       setSubmitting(false)
     }
@@ -2292,6 +2294,7 @@ function Manager({
     if (pending || global) reset()
     load()
   }
+  const listError = error || (tab === 'source' && syncError)
   const noResults = !!(
     filters.query ||
     filters.kind ||
@@ -2519,12 +2522,17 @@ function Manager({
           )}
         </div>
         {feedback ||
-          (error ? (
+          (listError ? (
             <div className="sync-banner" role="alert">
-              <span>{error}</span>
+              <span>{listError}</span>
               <Btn tip="重新加载列表" onClick={update}>
                 重新加载
               </Btn>
+              {!error && (
+                <Btn className="icon" tip="关闭同步提醒" onClick={() => setSyncError('')}>
+                  <X />
+                </Btn>
+              )}
             </div>
           ) : (
             pending > 0 && (
