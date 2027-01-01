@@ -1,3 +1,5 @@
+import { permissionStatus } from './ModelConsent'
+import { modelName } from '../shared/model'
 import { useEffect, useState, useRef, type ReactNode } from 'react'
 import {
   ScanText,
@@ -119,7 +121,15 @@ const visionScopes: Record<string, string> = {
   figures: '图片、扫描页和 PDF 插图页',
 }
 
-export function ModelCosts({ call, library }: { call: Call; library?: string }) {
+export function ModelCosts({
+  call,
+  library,
+  current = '',
+}: {
+  call: Call
+  library?: string
+  current?: string
+}) {
   const [epoch, reload] = useState(0)
   const { value, error } = useData(call, 'media.total', {}, epoch)
   const update = () => reload((n) => n + 1)
@@ -143,14 +153,19 @@ export function ModelCosts({ call, library }: { call: Call; library?: string }) 
       {library && (
         <div className="k-proc-form">
           <strong>「{library}」的外发范围</strong>
+          <span>默认模型 · {modelName(current)}</span>
           <span>
             库内回答 ·{' '}
-            {!value.answer ? '未授权' : local ? '仅本机检索，已暂停' : 'DSH 默认模型接收问题、要求和命中内容'}
+            {!value.answer || !current || value.answerTarget !== current
+              ? permissionStatus(value.answer && (value.answerTarget || true), current)
+              : local
+                ? '仅本机检索，已暂停'
+                : 'DSH 默认模型接收问题、要求和命中内容'}
           </span>
           <span>
             模型重排 ·{' '}
-            {!value.retrieval.rerank
-              ? '未授权'
+            {!value.retrieval.rerank || !current || value.rerankTarget !== current
+              ? permissionStatus(value.retrieval.rerank && (value.rerankTarget || true), current)
               : local
                 ? '仅本机检索，已暂停'
                 : 'DSH 默认模型接收问题和候选片段'}

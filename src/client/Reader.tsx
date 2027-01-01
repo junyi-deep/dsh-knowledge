@@ -392,6 +392,7 @@ export function Ask({
   const inherited = !!seed.searchContext?.noExternal || lib.retrieval?.mode === 'local'
   const [privateRequest, only] = useState(!!seed.privateRequest)
   const local = inherited || privateRequest
+  const model = lib.model && !seed.extractsOnly && !!lib.currentModel && lib.answerTarget === lib.currentModel
   const [answer, set] = useState<Row | undefined>(seed.answer),
     [failure, err] = useState(''),
     [busy, wait] = useState(false)
@@ -424,7 +425,7 @@ export function Ask({
           pins: seed.pins,
           range: seed.searchContext?.range,
           noExternal: local,
-          allowModel: !!lib.model && !local,
+          allowModel: !!model && !local,
           passages,
         },
         c.signal,
@@ -445,9 +446,15 @@ export function Ask({
   const description = local
     ? '禁止外发，仅查找本机原文。无法使用模型回答。'
     : [
-        lib.model ? '将问题和命中片段发送给 DSH 当前模型，可能产生费用。' : '未启用模型回答，仅显示原文。',
+        model
+          ? '将问题和命中片段发送给 DSH 当前模型，可能产生费用。'
+          : lib.model
+            ? '模型问答已暂停，仅显示原文。请在「模型与外发」核对默认模型。'
+            : '未启用模型回答，仅显示原文。',
         !inline && !seed.concept && lib.retrieval?.rerank
-          ? 'AI 重排会向模型发送问题和候选片段，可能产生费用。'
+          ? lib.rerankTarget && lib.currentModel === lib.rerankTarget
+            ? 'AI 重排会向模型发送问题和候选片段，可能产生费用。'
+            : 'AI 重排已暂停。'
           : '',
         inline
           ? '仅根据此次搜索的前 8 处命中和引用上限作答。'
@@ -555,7 +562,7 @@ export function Ask({
                   : '本地检索'}
           </strong>
           {result.warning && <span className="k-danger">{result.warning}</span>}
-          {result.retry && !local && !!lib.model && (
+          {result.retry && !local && !!model && (
             <Btn tip="使用原问题重试模型回答" onClick={() => void submit(result)}>
               重试回答
             </Btn>

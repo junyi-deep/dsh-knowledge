@@ -1,8 +1,18 @@
+import { useDefaultModel } from './ModelConsent'
 import { useDocumentBatch } from './DocumentBatch'
 import { ProjectFilter } from './ProjectFilter'
 import { Trash, LifecycleFilters, lifecycleLabels, clearFilters, filterLabels } from './Lifecycle'
 import { waitingForImage, mediaLabels, mediaNotice } from './upload'
-import { Activity, useState, useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import {
+  Activity,
+  useMemo,
+  useState,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from 'react'
 import {
   ArrowLeft,
   BookOpen,
@@ -438,6 +448,11 @@ function Workspace(
     window.addEventListener('keydown', handle, true)
     return () => window.removeEventListener('keydown', handle, true)
   }, [props.active, view, target, full, lib])
+  const currentModel = useDefaultModel(
+    call,
+    !!(props.active && lib && !lib.offline && (view === 'settings' || lib.model || lib.retrieval?.rerank)),
+  )
+  const modelLibrary = useMemo(() => lib && { ...lib, currentModel }, [lib, currentModel])
   if (!lib)
     return (
       <div className="k-empty">
@@ -460,7 +475,7 @@ function Workspace(
         )}
       </div>
     )
-  const shared = { call, epoch, lib, refresh, notify }
+  const shared = { call, epoch, lib: modelLibrary, refresh, notify }
   const tags: string[] = rule.tags || []
   const labels = filterLabels(rule)
   const filtered = !!(rule.query || tags.length || Object.keys(labels).length)
@@ -678,9 +693,9 @@ function Workspace(
                 }}
                 active={target}
                 edit={(r) => modal('edit', r)}
-                setup={() => {
+                setup={(tab) => {
                   reset('settings')
-                  selectSettingsTab('检索与处理')
+                  selectSettingsTab(tab)
                 }}
               />
             </Activity>
@@ -1082,7 +1097,14 @@ function Workspace(
         />
       )}
       {dialog === 'ask' && (
-        <Ask seed={seed} call={call} lib={lib} close={close} open={open} edit={(r) => modal('edit', r)} />
+        <Ask
+          seed={seed}
+          call={call}
+          lib={modelLibrary}
+          close={close}
+          open={open}
+          edit={(r) => modal('edit', r)}
+        />
       )}
       {dialog === 'edit' && (
         <Editor
