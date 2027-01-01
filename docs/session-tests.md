@@ -4,7 +4,7 @@
 
 ## 运行
 
-以下命令适用于 macOS，需安装 Git、tar、zip、OpenSSL、Node 24.22.3 以上的 24.x 和 pnpm 10.32.1。请从包含 v0.8.2 提交的仓库运行。为临时 profile、原件和索引预留空间，全新安装建议预留 3 GiB 可用空间，XERJ 写入还需满足磁盘水位限制。
+以下命令适用于 macOS，需安装 Git、tar、zip、OpenSSL、Node 24.22.3 以上的 24.x 和 pnpm 10.32.1。升级用例需包含 v0.8.0、v0.8.2 和 v0.9.0 的 Git 历史，候选包版本需高于 0.9.0。为临时 profile、原件和索引预留空间，全新安装建议预留 3 GiB 可用空间，XERJ 写入还需满足磁盘水位限制。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -38,7 +38,10 @@ pnpm test:live
 | 会话范围与引用   | selected、session-coverage、session-conflict、session-retention、session-upload-race、citations 通过真实会话与环回模型核对                                                                                                                      |
 | 项目与索引       | projects、project-access、rebuild-recovery、index-space 检查权限、建图、重建和清理。运行器设置 `DSH_TEST_ENGINE=1`，要求本机 XERJ 真正写入并回收索引                                                                                            |
 | 生命周期与迁移   | lifecycle、versions、space、migration、transfer-sources、relocation 检查原件、回收站、空间与迁移结果                                                                                                                                            |
-| 已发布版本升级   | 从 v0.8.2 的提交 `bd34213` 提取已发布构建，用 DSH 插件管理器升级。preference-upgrade 和 upgrade-protection 设置 `DSH_MIGRATION_UPGRADE`，project-upgrade 设置 `DSH_PROJECT_UPGRADE`，均指向本次候选包。使用原版清单，请确保候选版本号高于 0.8.2 |
+| 带数据升级       | release-upgrade-080 / release-upgrade-090 从 v0.8.0（`6f7843a`）和 v0.9.0（`47bfec6`）安装。检查集合清退、人工标签与摘要、会话读取、暂停计划及异常退出后重启。v0.8.0 仅导出离线 JSON 快照，v0.9.0 导出并在候选版导入 `.dshkb`。逐字节核对旧文件 |
+| 其他升级         | preference-upgrade、upgrade-protection 和 project-upgrade 从 v0.8.2（`bd34213`）检查来源偏好、托管原件缺失时的升级保护和旧项目读取范围                                                                                                          |
+
+运行器从固定提交提取已发布构建和原版清单，将旧包交给 DSH 插件管理器安装，再在同一临时 profile 中升级。project-upgrade 通过 `DSH_PROJECT_UPGRADE` 接收候选包路径，上述另外四项通过 `DSH_MIGRATION_UPGRADE` 接收。可运行 `pnpm test:live release-upgrade-080 release-upgrade-090 preference-upgrade upgrade-protection project-upgrade` 单独检查这五项。
 
 ## 候选包、固定提交和重启
 

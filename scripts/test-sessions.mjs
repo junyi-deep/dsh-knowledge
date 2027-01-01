@@ -17,10 +17,17 @@ const { values, positionals } = parseArgs({
   },
   allowPositionals: true,
 })
+const releases = {
+  '0.8.0': '6f7843a9e5c842160c92b6194fa47d7fcad38639',
+  '0.8.2': 'bd34213afcb54cb33992ae38f4cc1072818fbc6a',
+  '0.9.0': '47bfec6feb8095f7b3579bdcd517beecffab3858',
+}
 const upgrades = {
-  'preference-upgrade': 'DSH_MIGRATION_UPGRADE',
-  'upgrade-protection': 'DSH_MIGRATION_UPGRADE',
-  'project-upgrade': 'DSH_PROJECT_UPGRADE',
+  'preference-upgrade': ['0.8.2', 'DSH_MIGRATION_UPGRADE'],
+  'upgrade-protection': ['0.8.2', 'DSH_MIGRATION_UPGRADE'],
+  'project-upgrade': ['0.8.2', 'DSH_PROJECT_UPGRADE'],
+  'release-upgrade-080': ['0.8.0', 'DSH_MIGRATION_UPGRADE'],
+  'release-upgrade-090': ['0.9.0', 'DSH_MIGRATION_UPGRADE'],
 }
 const files = readdirSync('scripts')
   .filter((name) => /^test-live-[\w-]+\.mjs$/.test(name))
@@ -38,7 +45,7 @@ if (values.shard) {
 }
 for (const name of cases) {
   const fixture = upgrades[name]
-    ? 'v0.8.2 → candidate via ' + upgrades[name]
+    ? 'v' + upgrades[name][0] + ' → candidate via ' + upgrades[name][1]
     : name === 'format-upgrade'
       ? 'build parser versions 1 → 2'
       : name === 'index-space'
@@ -72,8 +79,9 @@ const pack = (cwd, dest = '.') => {
   }).trim()
   return realpathSync(join(cwd, dest, name))
 }
-function baseline(dir) {
-  const commit = 'bd34213afcb54cb33992ae38f4cc1072818fbc6a' // v0.8.2
+function baseline(dir, version) {
+  const commit = releases[version]
+  console.log('Installing baseline', version, commit)
   const tar = join(dir, 'baseline.tar')
   execFileSync('git', [
     'archive',
@@ -94,7 +102,7 @@ function baseline(dir) {
   execFileSync('tar', ['-xf', tar, '-C', dir])
   const manifest = join(dir, 'package.json')
   const released = JSON.parse(readFileSync(manifest, 'utf8'))
-  assert.equal(released.version, '0.8.2')
+  assert.equal(released.version, version)
   return pack(dir)
 }
 mkdirSync('.cache', { recursive: true })
@@ -112,22 +120,26 @@ try {
     console.log('DSH plugin SHA-256', sha256)
     if (process.env.DSH_TEST_SHA256) assert.equal(sha256, process.env.DSH_TEST_SHA256)
   }
-  let old
+  const packages = {}
   for (const [i, name] of cases.entries()) {
     console.log(`[${i + 1}/${cases.length}] ${name}`)
     const test = join('scripts', 'test-live-' + name + '.mjs')
     const env = { ...process.env, DSH_KNOWLEDGE_COMPONENTS: components, DSH_TEST_ENGINE: '1' }
     if (env.DSH_TEST_SCREENSHOTS) env.DSH_TEST_SCREENSHOTS = resolve(env.DSH_TEST_SCREENSHOTS, name)
-    const key = upgrades[name]
+    const [version, key] = upgrades[name] || []
     if (key) {
       // Isolate the released artifact even when a development package has the same filename.
-      old ??= baseline(mkdtempSync(resolve(temp, 'baseline-')))
+      packages[version] ??= baseline(mkdtempSync(resolve(temp, 'baseline-')), version)
       env[key] = pkg
     }
-    const result = spawnSync(env.DSH_TEST_WRAPPER || process.execPath, [test, key ? old : pkg], {
-      env,
-      stdio: 'inherit',
-    })
+    const result = spawnSync(
+      env.DSH_TEST_WRAPPER || process.execPath,
+      [test, key ? packages[version] : pkg],
+      {
+        env,
+        stdio: 'inherit',
+      },
+    )
     if (result.error) throw result.error
     if (result.signal) throw Error(name + ' interrupted: ' + result.signal)
     if (result.status !== 0) failures.push(name)
