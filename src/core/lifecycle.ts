@@ -197,6 +197,14 @@ export function removeDocument(c: Catalog, p: Row, removed = Date.now()) {
 export function removeLibrary(c: Catalog, lib: Row) {
   const s = c.s
   s.run('DELETE FROM kb_removed_sources WHERE libraryId=?', lib.id)
+  s.run(
+    `UPDATE kb_media_policy SET config=json_set(config,'$.autoVision',json('false')),version=version+1 WHERE l=? AND json_extract(config,'$.autoVision')`,
+    lib.id,
+  )
+  s.run(
+    `UPDATE kb_retrieval SET settings=json_set(settings,'$.rerank',json('false')),version=version+1 WHERE libraryId=?`,
+    lib.id,
+  )
   s.run('INSERT OR REPLACE INTO kb_removed_libraries VALUES(?,?)', lib.id, lib.name)
   for (const p of s.all(
     "SELECT * FROM kb_items WHERE libraryId=? AND kind='doc' AND status<>'deleted'",
@@ -214,14 +222,50 @@ export function trash(c: Catalog, op: string, i: Row) {
     AND EXISTS(SELECT 1 FROM kb_versions v WHERE v.libraryId=p.libraryId AND v.id=p.id AND v.revision=p.revision)`
   const cutoff = Date.now() - trashRetention
   if (op === 'trash.list') {
+    const filter = i.original ? ' AND p.libraryId=?' : ''
+    const limit = i.selection ? 500 : 50
+    const fields = i.selection
+      ? ''
+      : ',p.title,coalesce(old.name,b.name) libraryName,b.deleted,a.removed,a.size'
+    const order = i.order === 'asc' ? 'ASC' : 'DESC'
     const items = s.all(
-      `SELECT p.id,p.version,p.title,p.libraryId,coalesce(old.name,b.name) libraryName,b.deleted,a.removed
-      ${from} AND instr(lower(p.title),?)>0 ORDER BY a.removed DESC,p.id LIMIT 51 OFFSET ?`,
+      `SELECT p.id,p.version,p.libraryId${fields}
+      ${from}${filter} AND instr(lower(p.title),?)>0 ORDER BY a.removed ${order},p.libraryId,p.id LIMIT ? OFFSET ?`,
       cutoff,
+      ...(i.original ? [i.original] : []),
       String(i.query || '').toLowerCase(),
-      Math.max(0, Number(i.offset) || 0),
+      limit + 1,
+      Math.max(0, Math.trunc(Number(i.offset) || 0)),
     )
-    return { items: items.slice(0, 50), more: items.length > 50 }
+    const groups = i.selection
+      ? []
+      : s.all(
+          `SELECT p.libraryId,coalesce(old.name,b.name) name,b.deleted,count(*) count
+      ${from} GROUP BY p.libraryId ORDER BY b.deleted DESC,name,p.libraryId`,
+          cutoff,
+        )
+    return { items: items.slice(0, limit), more: items.length > limit, groups }
+  }
+  if (op === 'trash.batch') {
+    if (!Array.isArray(i.rows) || !i.rows.length || i.rows.length > 100) fail('请选择回收站资料')
+    return s.tx(() =>
+      i.rows.map(({ libraryId, id, version }: Row) => {
+        s.db.exec('SAVEPOINT trash_item')
+        try {
+          return trash(c, i.purge ? 'trash.purge' : 'trash.restore', {
+            libraryId,
+            id,
+            expectedRevision: version,
+            confirmed: i.confirmed,
+          })
+        } catch (e: any) {
+          s.db.exec('ROLLBACK TO trash_item')
+          return { libraryId, id, error: e.message }
+        } finally {
+          s.db.exec('RELEASE trash_item')
+        }
+      }),
+    )
   }
   return s.tx(() => {
     const { libraryId: l, id } = i
@@ -242,6 +286,11 @@ export function trash(c: Catalog, op: string, i: Row) {
     if (op !== 'trash.restore') fail('未知回收站操作')
     s.paths.require('library', l)
     s.version(l, id, p.revision)
+    if (p.sourceId === 'manual' && p.path) {
+      const file = s.one('SELECT hash FROM kb_imports WHERE libraryId=? AND id=?', l, id)
+      if (!file || !originalKey(s, l, p.path) || file.hash !== hashData(p.path))
+        fail('托管原件已更改，请核对存储位置')
+    }
     if (p.deleted) {
       const base = String(p.previous || '恢复的资料')
       let name = base,
@@ -376,7 +425,7 @@ export function undoSource(c: Catalog, i: Row) {
     id,
     Date.now() - undoWindow,
   )
-  if (!old) fail('撤销时间已过，请重新添加来源')
+  if (!old || old.removed !== i.removed) fail('撤销时间已过或来源已变化，请核对后重试')
   if (s.one('SELECT 1 FROM sync_sources WHERE libraryId=? AND name=? AND deleted=0', l, old.name))
     fail('已有同名知识源，请先改名')
   if (

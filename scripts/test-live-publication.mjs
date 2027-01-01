@@ -21,6 +21,7 @@ await runSession([
     await click('知识库设置')
     await click('查看全部知识库设置')
     await click('查看存储空间')
+    await click('查看存储位置与移动目录')
     home = await page.locator('[data-storage-scope="library"] code').innerText()
     mkdirSync(home, { recursive: true })
     writeFileSync(join(home, 'excerpts'), '外部文件，禁止覆盖', { flag: 'wx' })

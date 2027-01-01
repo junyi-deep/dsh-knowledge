@@ -35,6 +35,7 @@ await runSession([
     await click('知识库设置')
     await click('查看全部知识库设置')
     await click('查看存储空间')
+    await click('查看存储位置与移动目录')
     const root = page.locator('[data-storage-scope="root"] code')
     home = await root.innerText()
     const lib = await page.locator('[data-storage-scope="library"] code').innerText()
@@ -81,6 +82,8 @@ await runSession([
   },
   async function afterInterruption({ click, button, page }) {
     await click('知识库')
+    await button('查看全部资料').waitFor({timeout:90000})
+    await click('查看全部资料')
     await button('打开「迁移依据」').waitFor({ timeout: 60000 })
     await click('打开「迁移依据」')
     await page
@@ -90,6 +93,7 @@ await runSession([
     await click('知识库设置')
     await click('查看全部知识库设置')
     await click('查看存储空间')
+    await click('查看存储位置与移动目录')
     assert.equal(await page.locator('[data-storage-scope="root"] code').innerText(), home)
     renameSync(target + '断开', target)
   },
@@ -99,6 +103,7 @@ await runSession([
     await click('知识库设置')
     await click('查看全部知识库设置')
     await click('查看存储空间')
+    await click('查看存储位置与移动目录')
     const root = page.locator('[data-storage-scope="root"] code')
     assert.equal(await root.innerText(), home)
     assert(!existsSync(join(home, 'migration.json')))
@@ -114,6 +119,8 @@ await runSession([
   },
   async function verifyRestart({ click, button, page }) {
     await click('知识库')
+    await button('查看全部资料').waitFor({timeout:90000})
+    await click('查看全部资料')
     await button('打开「迁移依据」').waitFor({ timeout: 60000 })
     await click('打开「迁移依据」')
     await page
@@ -123,6 +130,7 @@ await runSession([
     await click('知识库设置')
     await click('查看全部知识库设置')
     await click('查看存储空间')
+    await click('查看存储位置与移动目录')
     assert.equal(await page.locator('[data-storage-scope="root"] code').innerText(), target)
     assert.equal(readFileSync(legacy, 'utf8'), '原有备份')
     assert.equal(readFileSync(foreign, 'utf8'), '不要迁移')

@@ -44,6 +44,7 @@ await runSession([
     await click('知识库设置')
     await click('查看全部知识库设置')
     await click('查看存储空间')
+    await click('查看存储位置与移动目录')
     dir = await page.locator('[data-storage-scope="library"] code').innerText()
     assert.equal(copies(dir, text), 1, '同库正文应复用同一物理文件')
     const source = join(fixture.cwd, '空间' + Date.now())
@@ -98,9 +99,10 @@ await runSession([
     await click('知识库设置')
     await click('查看全部知识库设置')
     await click('查看存储空间')
+    await click('查看存储位置与移动目录')
     const storage = page.locator('.k-storage')
     await storage
-      .getByText(/可释放/)
+      .getByText(/可安全释放/)
       .first()
       .waitFor()
     await click('查看空间明细')
@@ -179,6 +181,7 @@ await runSession([
     await click('知识库设置')
     await click('查看全部知识库设置')
     await click('查看存储空间')
+    await click('查看存储位置与移动目录')
     await click('查看空间明细')
     await storage
       .getByText(/空间核对.*已移除/)
@@ -197,6 +200,8 @@ await runSession([
     await button('查看回收站').waitFor({ timeout: 45000 })
     await click('查看回收站')
     await click('恢复「第二份」')
+    await click('打开恢复的知识库')
+    await click('查看全部资料')
     await click('打开「第二份」')
     await page
       .locator('.k-reader')

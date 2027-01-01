@@ -84,6 +84,7 @@ await runSession(async function migration({ page, click, button, field, fixture 
   // destination library. Never fill the test disk, even on a failed check.
   await click('查看全部知识库设置')
   await click('查看存储空间')
+  await click('查看存储位置与移动目录')
   const storage = await page.locator('[data-storage-scope="root"] code').innerText()
   await click('查看本库设置')
   await click('查看数据管理')
@@ -201,6 +202,7 @@ await runSession(async function migration({ page, click, button, field, fixture 
   await click('知识库设置')
   await click('查看全部知识库设置')
   await click('查看存储空间')
+  await click('查看存储位置与移动目录')
   const dir = await page.locator('[data-storage-scope="library"] code').innerText()
   const kept = readdirSync(dir, { recursive: true }).find((name) => name.endsWith('.dshexample'))
   assert(kept)

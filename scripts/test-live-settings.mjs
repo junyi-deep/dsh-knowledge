@@ -72,6 +72,7 @@ await runSession([
     assert.equal(await button('更改全局数据目录').count(), 0)
     await click('查看全部知识库设置')
     await click('查看存储空间')
+    await click('查看存储位置与移动目录')
     await button('更改全局数据目录').waitFor()
     assert.equal(await button('导出知识库').count(), 0)
     await click('查看模型与外发')

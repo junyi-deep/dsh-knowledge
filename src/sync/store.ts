@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS sync_requests(
 const policies = {
   source: {
     from: 'sync_sources s LEFT JOIN sync_runs r ON r.id=s.latestId',
-    select: `(SELECT h.runId FROM sync_holds h JOIN sync_runs u ON u.id=h.runId WHERE h.sourceId=s.id AND u.status<>'running') held,s.id,s.libraryId,s.revision,s.name,s.kind,s.enabled,s.reconnect,s.updated,json_extract(s.config,'$.location') AS location,
+    select: `(SELECT h.runId FROM sync_holds h JOIN sync_runs u ON u.id=h.runId WHERE h.sourceId=s.id AND u.status<>'running') held,s.id,s.libraryId,s.revision,s.name,s.kind,s.enabled,s.reconnect,s.updated,json_extract(s.config,'$.content') AS content,json_extract(s.config,'$.location') AS location,
     CASE WHEN s.kind='git' THEN json_extract(s.config,'$.branch') END AS branch,
     (SELECT succeeded.ended FROM sync_runs succeeded WHERE succeeded.sourceId=s.id AND succeeded.status='success' ORDER BY succeeded.created DESC,succeeded.id DESC LIMIT 1) AS lastSuccess,r.status,r.message,r.ended,r.id AS runId,
     (SELECT count(*) FROM sync_schedules WHERE sourceId=s.id AND enabled=1) AS plans`,

@@ -55,6 +55,7 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
   }
   await click('查看全部知识库设置')
   await click('查看存储空间')
+  await click('查看存储位置与移动目录')
   const library = await page.locator('[data-storage-scope="library"] code').innerText()
   const cache = await page.locator('[data-storage-scope="cache"] code').innerText()
   const root = await page.locator('[data-storage-scope="root"] code').innerText()

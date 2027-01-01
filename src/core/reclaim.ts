@@ -84,7 +84,7 @@ function verify(s: Store, row: Row) {
 // A failed replacement leaves the catalog head untouched. Protect both the
 // current revision and its one explicit rollback, including while in trash.
 // Older deleted rows have no removal time and require a separate decision.
-function candidates(s: Store, now: number, limit: number) {
+function candidates(s: Store, now: number, limit: number, deferred: string[] = []) {
   return s.all(
     `WITH revisions AS (
  SELECT v.libraryId,v.id,v.revision,v.file,v.path,p.revision head,r.revision rollback,
@@ -94,7 +94,8 @@ function candidates(s: Store, now: number, limit: number) {
  FROM kb_versions v JOIN kb_items p USING(libraryId,id)
  JOIN kb_lifecycle a USING(libraryId,id)
  LEFT JOIN kb_rollback r USING(libraryId,id)
- WHERE p.kind='doc' AND NOT (p.status='deleted' AND a.removed=${unknownRemoval})
+ WHERE v.libraryId NOT IN (SELECT value FROM json_each(?))
+ AND p.kind='doc' AND NOT (p.status='deleted' AND a.removed=${unknownRemoval})
  AND NOT EXISTS(SELECT 1 FROM kb_media_jobs j WHERE j.l=v.libraryId AND j.doc=v.id AND j.state<>'done' AND j.rev=v.revision)
  )
  SELECT * FROM revisions WHERE purge OR
@@ -102,6 +103,7 @@ function candidates(s: Store, now: number, limit: number) {
  h.libraryId=revisions.libraryId AND h.id=revisions.id AND h.revision=head)) LIMIT ?`,
     now - trashRetention,
     now - undoWindow,
+    JSON.stringify(deferred),
     limit,
   )
 }
@@ -186,6 +188,9 @@ export class Reclaimer {
   warning = ''
   private last = -1
   private next = 0
+  // The catalog retains the work. Only retry timing is transient, so a
+  // reconnected disk gets an immediate check when the host restarts.
+  private deferred = new Map<string, { at: number; delay: number }>()
   constructor(private s: Store) {
     initCleanup(s)
   }
@@ -232,23 +237,38 @@ export class Reclaimer {
         this.warning = '缓存目录暂不可用，稍后自动重试。'
       }
       removed += retiredIndices(s, true).released
-      const rows = candidates(s, now, 128)
+      // Skip blocked libraries before LIMIT. A single disconnected drive
+      // with a full page of candidates must never monopolize every pass.
+      for (const [id, retry] of this.deferred) {
+        if (!force && now < retry.at) continue
+        try {
+          s.paths.require('library', id)
+          this.deferred.delete(id)
+        } catch {
+          retry.delay = Math.min(retry.delay * 2, 15 * 60000)
+          retry.at = now + retry.delay
+        }
+      }
+      const rows = candidates(s, now, 128, [...this.deferred.keys()])
       if (rows.length === 128) this.next = 0
       if (rows.length)
         s.tx(() => {
           for (const row of rows) {
+            if (this.deferred.has(row.libraryId)) continue
             s.db.exec('SAVEPOINT retire')
             try {
               s.paths.require('library', row.libraryId)
               detach(s, row)
             } catch {
               s.db.exec('ROLLBACK TO retire')
-              this.warning = '离线或文件异常的资料已保留。请核对磁盘与文件权限后重试。'
+              this.deferred.set(row.libraryId, { at: now + 60000, delay: 60000 })
             } finally {
               s.db.exec('RELEASE retire')
             }
           }
         })
+      if (this.deferred.size)
+        this.warning = this.deferred.size + ' 个库的资料暂时无法清理。请核对磁盘与文件权限，稍后自动重试。'
       const queue = s.all(
         'SELECT * FROM kb_retired_files WHERE retry<=? ORDER BY retry LIMIT 192',
         force ? Number.MAX_SAFE_INTEGER : now,

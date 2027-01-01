@@ -46,7 +46,7 @@ import { Reclaimer, track, originalKey } from './reclaim.ts'
 import { beginUpgrade } from './upgrade.ts'
 import { Storage } from './storage.ts'
 import { recoverImports, processImports } from './install-libraries.ts'
-import { exportLibrary, importLibrary } from './transfer.ts'
+import { exportLibrary, importLibrary, transferDirectories } from './transfer.ts'
 import { loadPaths, check } from './paths.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
@@ -187,6 +187,14 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
     ingest: (item) => catalog.ingest(item),
     retryMedia: (l, source) => processing.retrySource(l, source),
     exclusions: (l, id) => exclusions(s, l, id),
+    removalImpact: (l, id) => ({
+      grants: forgetReplacedSource(s, l, id, true),
+      vision: s.one(
+        "SELECT version FROM kb_media_policy WHERE l=? AND source=? AND json_extract(config,'$.autoVision')",
+        l,
+        id,
+      )?.version,
+    }),
     removeSource: (l, id) => {
       forgetReplacedSource(s, l, id)
       removeSource(catalog, l, id)
@@ -719,6 +727,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     const released = cleanup.run(true)
     return { released, warning: cleanup.warning }
   }
+  if (op === 'transfer.directories') return transferDirectories(s, i.reset)
   if (op === 'transfer.estimate' || op === 'transfer.export') return exportLibrary(s, op, i)
   if (['transfer.list', 'transfer.check', 'transfer.import'].includes(op)) {
     const value = importLibrary(catalog, op, i)

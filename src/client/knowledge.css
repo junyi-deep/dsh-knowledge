@@ -1177,3 +1177,34 @@ blockquote {
 .k-answer-options[open] > * + * {
   margin-top: 12px;
 }
+.modal.k-trash .k-inline {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.modal.k-trash select {
+  min-width: 0;
+  max-width: 45%;
+}
+.modal.k-trash .k-choices > .k-inline {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.modal.k-trash .k-choices :is(strong, label) {
+  flex: 1 1 140px;
+  overflow-wrap: anywhere;
+}
+.k-storage-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(114px, 1fr));
+  margin: 0;
+  gap: 12px;
+}
+.k-storage-summary dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.k-storage-summary dd {
+  margin: 2px 0;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
