@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, useMemo } from 'react'
 import { ArrowLeft, ArrowRight, ExternalLink, RefreshCw, ScanText, Search, Copy } from 'lucide-react'
 import { Btn, Input, Modal } from '../ui'
 import { useSyntax, queryPattern } from './Syntax'
-import { Markup } from './Markup'
+import { Markup, type Passage } from './Markup'
 import { Processing, ImagePreview } from './Processing'
 import { WordHelp } from './Word'
 import { type Row, type Shared, Save, useData } from './common'
@@ -305,42 +305,87 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
   const [processing, configure] = useState(false)
   const [ocr, recognize] = useState(false)
   const status = useData(call, ocr ? 'source.ocrStatus' : '', {})
-  const segments: Row[] = d.segments?.length ? d.segments : [{ text: d.text, location: '第 1 段' }]
-  const query = target.quote || target.query || ''
-  const [part, turn] = useState(() => {
-    if (segments[target.segment]) return target.segment
-    if (!query) return 0
-    const term = query.toLowerCase()
-    const match = (p: Row) => p.text.toLowerCase().includes(term)
-    if (target.locator) {
-      const initial = segments.findIndex((p) => p.location === target.locator && match(p))
-      if (initial >= 0) return initial
-    }
-    return Math.max(0, segments.findIndex(match))
-  })
-  const content = useRef<HTMLDivElement>(null)
-  const mark = useRef<HTMLElement>(null)
-  const current = segments[part]
+  const segments: Row[] = useMemo(
+    () => (d.segments?.length ? d.segments : [{ text: d.text, location: '第 1 段' }]),
+    [d],
+  )
   const manual = !!d.managed
   const format = formatInfo(d.managed?.format || d.path || d.title)
   const markdown = format?.label === 'Markdown' || (d.sourceId === 'manual' && !manual && !d.path)
-  const located = !!query || target.segment != null
-  const [raw, showRaw] = useState(located)
-  const whole = markdown && d.text.length <= previewLimit && !(raw && located)
+  const whole = markdown && d.text.length <= previewLimit
+  const [part, turn] = useState<number>(() => {
+    if (segments[target.segment]) return target.segment
+    const q = (target.quote || target.query || '').toLowerCase()
+    const located = segments.findIndex((p) => p.location === target.locator)
+    return located >= 0
+      ? located
+      : Math.max(
+          0,
+          segments.findIndex((p) => p.text.toLowerCase().includes(q)),
+        )
+  })
+  const [raw, showRaw] = useState(false)
+  const current = segments[part]
   const text: string = whole ? d.text : current.text
   const previewable = markdown && text.length <= previewLimit
   const preview = previewable && !raw
-  const offset = target.offset
-  const position =
-    !query || preview
-      ? -1
-      : (target.segment ?? 0) === part && Number.isSafeInteger(offset) && text.startsWith(query, offset)
-        ? offset
-        : text.toLowerCase().indexOf(query.toLowerCase())
+  const [term, find] = useState<string>(target.query || '')
+  const [selected, select] = useState(() => {
+    const quote = target.quote || ''
+    const q = target.query || ''
+    const start = Number.isInteger(target.offset) ? target.offset : current.text.indexOf(quote)
+    if (quote && !current.text.startsWith(quote, start)) return
+    const local = q ? (quote || current.text).toLowerCase().indexOf(q.toLowerCase()) : -1
+    if (!quote && local < 0) return
+    return {
+      part,
+      start: (quote ? start : 0) + Math.max(0, local),
+      length: local < 0 ? quote.length : q.length,
+    }
+  })
+  const hit = useMemo(() => {
+    if (!selected || (!whole && part !== selected.part)) return
+    let start = 0
+    if (whole) {
+      for (let i = 0; i <= selected.part; i++) {
+        start = text.indexOf(segments[i].text, start)
+        if (start < 0) return
+        if (i < selected.part) start += segments[i].text.length
+      }
+    }
+    return { start: start + selected.start, length: selected.length }
+  }, [selected, part, whole, text, segments])
+  const matches = useMemo(() => {
+    const result: (Passage & { part: number })[] = []
+    if (!term.trim()) return result
+    const q = term.toLowerCase()
+    for (const [part, s] of segments.entries()) {
+      const contents = s.text.toLowerCase()
+      for (let start = contents.indexOf(q); start >= 0; start = contents.indexOf(q, start + q.length)) {
+        result.push({ part, start, length: q.length })
+      }
+    }
+    return result
+  }, [term, segments])
+  const index = matches.findIndex((m) => m.part === selected?.part && m.start === selected.start)
+  function move(previous: boolean) {
+    if (!matches.length) return
+    const next =
+      matches[
+        index < 0
+          ? previous
+            ? matches.length - 1
+            : 0
+          : (index + (previous ? -1 : 1) + matches.length) % matches.length
+      ]
+    turn(next.part)
+    select(next)
+  }
+  const content = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (position >= 0) mark.current?.scrollIntoView({ block: 'center' })
+    if (hit) content.current?.querySelector('mark')?.scrollIntoView({ block: 'center' })
     else if (part) content.current?.scrollIntoView({ block: 'nearest' })
-  }, [part, position, preview])
+  }, [part, hit, preview])
   const old = d.revision !== d.selectedRevision
   const media = format?.media
   const restricted = !!target.searchContext?.noExternal
@@ -546,66 +591,117 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
       )}
       {text && (
         <>
-          <div className="k-inline k-parts">
-            {!whole && (
-              <>
-                <Btn
-                  className="icon"
-                  tip="上一段原文"
-                  disabled={!part}
-                  disabledReason="已是第一段"
-                  onClick={() => turn(part - 1)}
-                >
-                  <ArrowLeft />
-                </Btn>
-                <span>{current.location}</span>
-                {segments.length > 1 && (
-                  <>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={segments.length}
-                      aria-label="跳到第几段可读原文"
-                      key={part}
-                      defaultValue={part + 1}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && segments[e.currentTarget.valueAsNumber - 1])
-                          turn(e.currentTarget.valueAsNumber - 1)
-                      }}
-                    />{' '}
-                    / {segments.length}
-                  </>
-                )}
-                <Btn
-                  className="icon"
-                  tip="下一段原文"
-                  disabled={part >= segments.length - 1}
-                  disabledReason="已是最后一段"
-                  onClick={() => turn(part + 1)}
-                >
-                  <ArrowRight />
-                </Btn>
-              </>
-            )}
-            {previewable && (
-              <Btn tip={preview ? '查看 Markdown 源码' : '预览 Markdown'} onClick={() => showRaw(!raw)}>
-                {preview ? '查看源码' : '预览'}
+          <div className="k-code-controls">
+            <div className="k-inline k-find-code">
+              <Input
+                type="search"
+                aria-label="在本文中查找"
+                placeholder="在本文中查找"
+                maxLength={256}
+                value={term}
+                onChange={(e) => {
+                  find(e.target.value)
+                  select(undefined)
+                }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    move(e.shiftKey)
+                  }
+                  if (e.key === 'Escape' && term) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    find('')
+                    select(undefined)
+                  }
+                }}
+              />
+              {term.trim() && (
+                <span className="k-hint" role="status">
+                  {matches.length ? (index < 0 ? '' : index + 1 + '/') + matches.length + ' 处' : '无匹配'}
+                </span>
+              )}
+              <Btn
+                tip="上一处匹配 (Shift+Enter)"
+                className="icon"
+                disabled={!matches.length}
+                disabledReason="没有匹配的原文"
+                onClick={() => move(true)}
+              >
+                <ArrowLeft />
               </Btn>
-            )}
-            {markdown && !previewable && <span className="k-hint">本段较长，仅显示源码</span>}
+              <Btn
+                tip="下一处匹配 (Enter)"
+                className="icon"
+                disabled={!matches.length}
+                disabledReason="没有匹配的原文"
+                onClick={() => move(false)}
+              >
+                <ArrowRight />
+              </Btn>
+            </div>
+            <div className="k-inline k-parts">
+              {!whole && (
+                <>
+                  <Btn
+                    className="icon"
+                    tip="上一段原文"
+                    disabled={!part}
+                    disabledReason="已是第一段"
+                    onClick={() => turn(part - 1)}
+                  >
+                    <ArrowLeft />
+                  </Btn>
+                  <span>{current.location}</span>
+                  {segments.length > 1 && (
+                    <>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={segments.length}
+                        aria-label="跳到第几段可读原文"
+                        key={part}
+                        defaultValue={part + 1}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && segments[e.currentTarget.valueAsNumber - 1])
+                            turn(e.currentTarget.valueAsNumber - 1)
+                        }}
+                      />{' '}
+                      / {segments.length}
+                    </>
+                  )}
+                  <Btn
+                    className="icon"
+                    tip="下一段原文"
+                    disabled={part >= segments.length - 1}
+                    disabledReason="已是最后一段"
+                    onClick={() => turn(part + 1)}
+                  >
+                    <ArrowRight />
+                  </Btn>
+                </>
+              )}
+              {previewable && (
+                <Btn tip={preview ? '查看 Markdown 源码' : '预览 Markdown'} onClick={() => showRaw(!raw)}>
+                  {preview ? '查看源码' : '预览'}
+                </Btn>
+              )}
+              {markdown && !previewable && <span className="k-hint">本段较长，仅显示源码</span>}
+            </div>
           </div>
           <div ref={content}>
             {preview ? (
-              <Markup text={text} />
+              <Markup text={text} hit={hit} />
             ) : (
               <pre className="k-pre k-original">
-                {position < 0 ? (
+                {!hit ? (
                   text
                 ) : (
                   <>
-                    {text.slice(0, position)}
-                    <mark ref={mark}>{text.slice(position, position + query.length)}</mark>
-                    {text.slice(position + query.length)}
+                    {text.slice(0, hit.start)}
+                    <mark>{text.slice(hit.start, hit.start + hit.length)}</mark>
+                    {text.slice(hit.start + hit.length)}
                   </>
                 )}
               </pre>

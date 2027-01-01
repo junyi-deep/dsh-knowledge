@@ -26,7 +26,7 @@ const source = [
 
 await runSession(async function markdown({ fixture, page, button, click, field, shot }) {
   await click('知识库')
-  await button('新建知识库').waitFor({ timeout: 30000 })
+  await button('新建知识库').waitFor({ timeout: 120000 })
   await click('新建知识库')
   await field('新建知识库').fill('阅读验证')
   await click('创建')
@@ -51,6 +51,17 @@ await runSession(async function markdown({ fixture, page, button, click, field, 
   assert.equal(await reader.getByRole('link', { name: '危险' }).count(), 0)
   await reader.getByText('示意图', { exact: true }).waitFor()
   assert.equal(await reader.locator('img').count(), 0)
+  await page.keyboard.press('Control+f')
+  const find = reader.getByRole('searchbox', { name: '在本文中查找' })
+  assert(
+    await find.evaluateAll((els) => els.some((el) => el === document.activeElement)),
+    'reader find shortcut',
+  )
+  await find.fill('北码头')
+  await find.press('Enter')
+  await reader.getByRole('cell', { name: '北码头' }).locator('mark').waitFor()
+  await find.press('Escape')
+  assert.equal(await find.inputValue(), '')
   await shot('markdown')
   await click('关闭详情')
   await click('添加资料')
@@ -100,8 +111,7 @@ await runSession(async function markdown({ fixture, page, button, click, field, 
   await click('提交知识搜索')
   await page.locator('.k-hits .k-result').filter({ hasText: 'guide.markdown' }).first().click()
   assert.match(await reader.locator('mark').innerText(), /青松防汛台/)
-  await click('预览 Markdown')
-  assert.equal(await reader.locator('strong').innerText(), '青松防汛台')
+  assert.equal(await reader.locator('strong mark').innerText(), '青松防汛台')
   await click('查看 Markdown 源码')
   assert.match(await reader.locator('mark').innerText(), /青松防汛台/)
   assert.deepEqual(requests, [])

@@ -5,12 +5,49 @@ import { Btn } from '../ui'
 import type { Row } from './common'
 import { CodeSnippet } from './Syntax'
 
+export type Passage = { start: number; length: number }
+
+// Source offsets, including Markdown punctuation, identify a single occurrence.
+// The HAST tree contains only parsed nodes. Never inject raw HTML to add a mark.
+function locate(text: string, hit: Passage) {
+  return () => (tree: Row) => {
+    const visit = (parent: Row) => {
+      parent.children = parent.children.flatMap((node: Row) => {
+        const from = node.position?.start.offset,
+          to = node.position?.end.offset
+        if (from == null || to == null || hit.start >= to || hit.start + hit.length <= from) return [node]
+        if (node.children) visit(node)
+        if (node.type !== 'text' || !node.value) return [node]
+        const delta = text.slice(from, to).indexOf(node.value)
+        if (delta < 0) return [node]
+        const start = Math.max(0, hit.start - from - delta)
+        const end = Math.min(node.value.length, hit.start + hit.length - from - delta)
+        if (start >= end) return [node]
+        const leaf = (value: string) => ({ type: 'text', value })
+        return [
+          leaf(node.value.slice(0, start)),
+          {
+            type: 'element',
+            tagName: 'mark',
+            properties: {},
+            children: [leaf(node.value.slice(start, end))],
+          },
+          leaf(node.value.slice(end)),
+        ]
+      })
+    }
+    visit(tree)
+  }
+}
+
 export const Markup = memo(function Markup({
   text,
+  hit,
   evidence = [],
   cite,
 }: {
   text: string
+  hit?: Passage
   evidence?: Row[]
   cite?: (r: Row) => void
 }) {
@@ -39,6 +76,7 @@ export const Markup = memo(function Markup({
     <div className="k-md">
       <Markdown
         skipHtml
+        rehypePlugins={hit ? [locate(text, hit)] : []}
         remarkPlugins={[remarkGfm]}
         components={{
           code: ({ children, className }) => {
