@@ -20,7 +20,7 @@ import { Highlight, CodeSnippet } from './Syntax'
 import { Btn, Menu } from '../ui'
 import { levels, type Level } from '../shared/retrieval'
 import { Ask } from './Reader'
-import { useCheckedEvidence, type Shared, type Row } from './common'
+import { useCheckedEvidence, type EvidenceLocation, passage, type Shared, type Row } from './common'
 
 type Props = Shared & {
   state: Row
@@ -100,7 +100,7 @@ export function Lookup({
     if (value && list.current) list.current.scrollTop = position.current
   }, [value, question])
   const matched = value?.matched || query
-  const items: Row[] = value?.items || []
+  const items: (Row & EvidenceLocation & { quote: string })[] = value?.items || []
   const visible = items.slice(0, shown)
   const constrained = !!projectId || chips(range).some(([value]) => value)
   const pending = !!lib.pendingFiles || !!lib.pendingIndex
@@ -193,13 +193,7 @@ export function Lookup({
                       ask({
                         question: query,
                         searchContext,
-                        passages: items.slice(0, 8).map(({ id, revision, segment, offset, quote }) => ({
-                          id,
-                          revision,
-                          segment,
-                          offset,
-                          length: quote.length,
-                        })),
+                        passages: items.slice(0, 8).map((r) => passage(r, r.quote)),
                       })
                     }}
                   >

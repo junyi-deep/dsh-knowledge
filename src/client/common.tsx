@@ -3,6 +3,10 @@ import { ChevronLeft, ChevronRight, Search, X, Check } from 'lucide-react'
 import { Btn, Input, Modal } from '../ui'
 
 export type Row = Record<string, any>
+export type EvidenceLocation = { id: string; revision: string; segment: number; offset: number }
+export function passage({ id, revision, segment, offset }: EvidenceLocation, content: string) {
+  return { id, revision, segment, offset, length: content.length }
+}
 export type Call = (op: string, input?: Row, signal?: AbortSignal) => Promise<any>
 export type PanelProps = {
   call: Call
