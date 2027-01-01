@@ -74,6 +74,17 @@ await runSession(
     const strict = await ask('严格查找')
     assert.match(strict, /WEST463NOTE/)
     assert.doesNotMatch(strict, /EAST872/)
+    await click('知识库')
+    await click('查看全部资料')
+    await page.getByRole('combobox', { name: '筛选代码项目' }).selectOption({ label: '行星 · 东' })
+    await click('项目「行星 · 东」的更多操作')
+    await page.getByRole('menuitem', { name: '用于当前会话' }).click()
+    await click('确认用于当前会话')
+    await page.getByRole('dialog', { name: '用于当前会话' }).waitFor({ state: 'hidden' })
+    await page.getByText('Synthetic fixture', { exact: true }).last().click()
+    const both = await ask('加入东项目')
+    assert.match(both, /EAST872NOTE/)
+    assert.match(both, /WEST463NOTE/)
   },
   {
     observe(r) {

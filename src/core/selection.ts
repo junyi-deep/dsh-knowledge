@@ -473,7 +473,7 @@ export function documentChoices(s: Store, i: Row) {
     .toLowerCase()
     .slice(0, 256)
   const project = i.kind === 'project'
-  const where = project
+  let where = project
     ? `FROM kb_projects pr JOIN kb_items p USING(libraryId,id,sourceId)
     JOIN kb_libraries l ON l.id=p.libraryId AND l.deleted=0
     JOIN sync_sources a ON a.libraryId=l.id AND a.id=p.sourceId AND a.deleted=0
@@ -483,6 +483,10 @@ export function documentChoices(s: Store, i: Row) {
       AND (p.sourceId='manual' OR a.id IS NOT NULL)
       AND (instr(lower(${title}),?) OR instr(lower(l.name),?) OR instr(lower(a.name),?))`
   const args = [term, term, term]
+  if (i.id) {
+    where += ' AND p.libraryId=? AND ' + (project ? 'pr.projectId' : 'p.id') + '=?'
+    args.push(required(i.libraryId), required(i.id))
+  }
   const total = s.one(
     'SELECT ' + (project ? 'count(DISTINCT pr.projectId)' : 'count(*)') + ' n ' + where,
     ...args,

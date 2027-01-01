@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Ellipsis } from 'lucide-react'
 import { Btn } from '../ui'
 import { Filter, useData } from './common'
-import { change, same, type Entry, type SessionScope } from './session'
+import { change, same, treePosition, type Entry, type SessionScope } from './session'
 
 function toggle(values: string[], id: string) {
   return values.includes(id) ? values.filter((v) => v !== id) : [...values, id]
@@ -20,13 +20,15 @@ export function SessionTree({
   details: () => void
 }) {
   const id = useId()
-  const view = session.view
+  // The library settings filter is independent from the conversation picker.
+  const [local] = useState(treePosition)
+  const view = libraryId ? local : session.view
   const [query, search] = useState(view.query)
   const [expanded, expand] = useState<string[]>(view.expanded)
-  const [collapsed, collapse] = useState<string[]>([])
+  const [collapsed, collapse] = useState(view.collapsed)
   const [bulk, showBulk] = useState<Entry>()
   const list = useRef<HTMLDivElement>(null)
-  const [top, scroll] = useState(query ? 0 : view.scroll)
+  const [top, scroll] = useState(query ? view.filteredScroll : view.scroll)
   const [recent] = useState<string[]>(() => session.state.snapshot?.recent || [])
   const height = matchMedia('(pointer:coarse)').matches ? 44 : 38
   const cursor = Math.max(0, Math.floor(top / height / 16) * 16 - 8)
@@ -46,7 +48,8 @@ export function SessionTree({
   const refresh = (q: string) => {
     view.query = q
     search(q)
-    collapse([])
+    view.filteredScroll = 0
+    collapse((view.collapsed = []))
     showBulk(undefined)
     scroll(q ? 0 : view.scroll)
   }
@@ -90,7 +93,8 @@ export function SessionTree({
           if (!value) return
           const y = e.currentTarget.scrollTop
           scroll(y)
-          if (!query) view.scroll = y
+          if (query) view.filteredScroll = y
+          else view.scroll = y
         }}
       >
         <div style={{ height: total.current * height, paddingTop: cursor * height, boxSizing: 'border-box' }}>
@@ -119,7 +123,7 @@ export function SessionTree({
             }
             function toggleGroup() {
               locate()
-              if (query) collapse(toggle(collapsed, l))
+              if (query) collapse((view.collapsed = toggle(collapsed, l)))
               else expand((view.expanded = toggle(expanded, l)))
             }
             function edit() {

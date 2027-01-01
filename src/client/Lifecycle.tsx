@@ -1,3 +1,4 @@
+import { useSessionAction } from './UseInSession'
 import { fileTypes, importFile, autoImageNotice, checkImagePolicy, hasMedia } from './upload'
 import { useState } from 'react'
 import { Ellipsis } from 'lucide-react'
@@ -23,6 +24,7 @@ export function endDate(value: string) {
 type Actions = Pick<Shared, 'call' | 'refresh' | 'notify'> & { data: Row; close: () => void }
 export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
   const [modal, show] = useState('')
+  const session = useSessionAction(call)
   const a = d.lifecycle
   const update = { id: d.id, expectedRevision: d.version }
   const [file, pick] = useState<File>(),
@@ -67,9 +69,13 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
   })
   return (
     <div className="k-inline">
+      {session.dialog}
       <Menu
         tip="管理资料有效性与收录"
         items={[
+          ...(d.selectedRevision && d.status === 'available'
+            ? session.items({ kind: 'doc', id: d.id, revision: d.selectedRevision })
+            : []),
           ...(d.selectedRevision && d.sourceId === 'manual'
             ? [
                 {

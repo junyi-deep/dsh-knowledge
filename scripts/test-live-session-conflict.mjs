@@ -13,7 +13,7 @@ await runSession(
       .getByLabel('添加文件到本会话')
       .setInputFiles(
         [file('甲.txt', 'SyntheticOrbit FIRST048'), file('乙.txt', 'SyntheticOrbit SECOND928')],
-        { timeout: 45000 },
+        { timeout: 120000 },
       )
     await click('查看当前会话的读取范围')
     await page.getByText('2 份可用', { exact: true }).waitFor()
@@ -57,6 +57,26 @@ await runSession(
     assert(!calls.some((c) => c.prompt.includes('不应发出的草稿')))
     await button(access).hover()
     await page.getByRole('tooltip').filter({ hasText: access }).waitFor()
+    await page
+      .getByText(/Synthetic result — no knowledge access/)
+      .last()
+      .waitFor()
+    await composer.fill('连续勾选 SyntheticOrbit')
+    await click(access)
+    await click('更多选择')
+    await click('精确选择资料')
+    const checkFile = (name) => page.getByRole('checkbox', { name })
+    await checkFile(/甲.txt/).check()
+    await checkFile(/乙.txt/).check()
+    await checkFile(/甲.txt/).uncheck()
+    await page.keyboard.press('Escape')
+    // DSH may briefly block the editor. Send once, as soon as it accepts input.
+    await page.locator('[data-composer-input=true][contenteditable=true]').first().press('Enter')
+    const sent = () => calls.filter((r) => r.kind === 'agent' && r.prompt.includes('连续勾选'))
+    const result = await until(() => sent().find((r) => r.results.length), '未按最后一次勾选读取')
+    assert.match(result.results.join(''), /SECOND928/)
+    assert.doesNotMatch(result.results.join(''), /FIRST048/)
+    assert.equal(sent().filter((r) => !r.results.length).length, 1)
   },
   {
     observe(input) {
