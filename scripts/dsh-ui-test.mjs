@@ -45,8 +45,8 @@ export async function runUI(checks, { publicOnly = false, prepare } = {}) {
   let host, browser, page
   const errors = []
   const directory = process.env.DSH_TEST_SCREENSHOTS
-  async function until(test, message) {
-    const deadline = Date.now() + 30000
+  async function until(test, message, timeout = 30000) {
+    const deadline = Date.now() + timeout
     while (Date.now() < deadline) {
       if (host.exitCode !== null || host.signalCode !== null) throw Error('DSH exited early')
       const result = await test()
