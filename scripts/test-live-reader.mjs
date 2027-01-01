@@ -5,7 +5,7 @@ import { runSession } from './dsh-ui-test.mjs'
 const document = [
   '# 开始',
   '[跳到交接](#交接)',
-  ...Array.from({length: 700}, (_, i)=> '## 台站 ' + i + '\n\n' + '检查夜航标志。'.repeat(16)),
+  ...Array.from({ length: 700 }, (_, i) => '## 台站 ' + i + '\n\n' + '检查夜航标志。'.repeat(16)),
   '## 交接',
   '夜班 **月港**，次日 **月港**。',
   '```js\nconst duty = true\n```',
@@ -13,42 +13,42 @@ const document = [
 await runSession([
   async function read({ page, button, click, field, shot }) {
     await click('知识库')
-    await button('添加资料').waitFor({timeout:120000})
+    await button('添加资料').waitFor({ timeout: 120000 })
     await click('添加资料')
     await click('粘贴文字作为原始资料')
     await field('标题').fill('长篇手册')
     await field('正文').fill(document)
     await click('保存到原始资料')
     const reader = page.locator('.k-reading:visible')
-    await reader.getByRole('heading', {name:'开始',exact:true}).waitFor()
-    assert.equal(await reader.getByRole('heading',{name:'交接',exact:true}).count(), 0)
-    assert.equal(await button('同步分析').isVisible(),false)
-    await reader.getByRole('link',{name:'跳到交接'}).click()
-    await reader.getByRole('heading', {name:'交接',exact:true}).waitFor()
+    await reader.getByRole('heading', { name: '开始', exact: true }).waitFor()
+    assert.equal(await reader.getByRole('heading', { name: '交接', exact: true }).count(), 0)
+    assert.equal(await button('同步分析').isVisible(), false)
+    await reader.getByRole('link', { name: '跳到交接' }).click()
+    await reader.getByRole('heading', { name: '交接', exact: true }).waitFor()
     await button('复制代码').waitFor()
     await page.keyboard.press('Meta+f')
-    const find=reader.getByRole('searchbox',{name:'在本文中查找'})
+    const find = reader.getByRole('searchbox', { name: '在本文中查找' })
     await find.fill('月港')
     await find.press('Enter')
     await reader.getByText('1/2 处').waitFor()
     await find.press('Shift+Enter')
     await reader.getByText('2/2 处').waitFor()
-    assert.equal(await reader.locator('strong').last().locator('mark').innerText(),'月港')
+    assert.equal(await reader.locator('strong').last().locator('mark').innerText(), '月港')
     await click('查看资料信息')
     await page.getByLabel('阅读布局').selectOption('wide')
     await shot('wide')
     await click('关闭详情')
   },
-  async function resume({page, click, button}) {
+  async function resume({ page, click, button }) {
     await click('知识库')
-    await button('查看全部资料').waitFor({timeout:120000})
+    await button('查看全部资料').waitFor({ timeout: 120000 })
     await click('查看全部资料')
     await click('打开「长篇手册」')
     const reader = page.locator('.k-reading:visible')
-    await reader.getByRole('heading',{name:'交接',exact:true}).waitFor()
-    assert.equal(await reader.getByRole('searchbox').inputValue(),'')
+    await reader.getByRole('heading', { name: '交接', exact: true }).waitFor()
+    assert.equal(await reader.getByRole('searchbox').inputValue(), '')
     await click('查看资料信息')
-    assert.equal(await page.getByLabel('阅读布局').inputValue(),'wide')
+    assert.equal(await page.getByLabel('阅读布局').inputValue(), 'wide')
     await page.getByLabel('阅读布局').selectOption('auto')
   },
 ])

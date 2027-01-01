@@ -81,7 +81,10 @@ await runSession(async function markdown({ fixture, page, button, click, field, 
   mkdirSync(dir)
   writeFileSync(join(dir, 'notice.txt'), '# 保持纯文本')
   writeFileSync(join(dir, 'record.mdx'), '# 运行记录\n\n' + '检查水位。'.repeat(13000) + '\n## 确认完成')
-  writeFileSync(join(dir, 'guide.markdown'), '# 操作步骤\n\n## 复核\n\n**青松防汛台**')
+  writeFileSync(
+    join(dir, 'guide.markdown'),
+    '# 操作步骤\n\n## 复核\n\n**青松防汛台**\n\n[手册](record.mdx#确认完成) [缺失](missing.md) [越界](../outside.md)',
+  )
   await click('查看知识源')
   await click('新增知识源')
   await field('来源名称').fill('站点手册')
@@ -100,12 +103,25 @@ await runSession(async function markdown({ fixture, page, button, click, field, 
   await click('关闭详情')
   await click('打开「record.mdx」')
   // One unbroken line exceeds the preview budget. It must still be readable in full.
-  assert.equal(await reader.locator('pre').textContent(), '# 运行记录\n\n' + '检查水位。'.repeat(13000))
+  assert.equal(
+    (await reader.locator('pre').textContent()).trimEnd(),
+    '# 运行记录\n\n' + '检查水位。'.repeat(13000),
+  )
   await click('下一段原文')
   await reader.getByRole('heading', { name: '确认完成' }).waitFor()
   await click('关闭详情')
   await click('打开「guide.markdown」')
   await reader.getByRole('heading', { name: '复核' }).waitFor()
+  await reader.getByRole('link', { name: '缺失' }).click()
+  await reader.getByText(/未找到可访问的资料/).waitFor()
+  await reader.getByRole('link', { name: '越界' }).click()
+  await reader.getByText(/未找到可访问的资料/).waitFor()
+  await find.fill('保持草稿')
+  await reader.getByRole('link', { name: '手册' }).click()
+  await reader.getByRole('heading', { name: '确认完成' }).waitFor()
+  await click('返回上一项')
+  await reader.getByRole('heading', { name: '复核' }).waitFor()
+  assert.equal(await find.inputValue(), '保持草稿')
   await click('知识搜索 · ⌘ K / Ctrl K')
   await field('搜索知识').fill('青松防汛台')
   await click('提交知识搜索')

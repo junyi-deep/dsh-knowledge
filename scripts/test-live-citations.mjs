@@ -20,7 +20,10 @@ await runSession(
     for (const name of [scoped, privateName]) {
       const dir = join(fixture.cwd, name)
       mkdirSync(dir)
-      writeFileSync(join(dir, name + '.md'), '# 结算\nSyntheticOrbit 结算暗号是 **PULSE854**\n\n# 存档\nSyntheticOrbit 历史暗号是 **PULSE854**')
+      writeFileSync(
+        join(dir, name + '.md'),
+        '# 结算\nSyntheticOrbit 结算暗号是 **PULSE854**\n\n# 存档\nSyntheticOrbit 历史暗号是 **PULSE854**',
+      )
       await click('新增知识源')
       await field('来源名称').fill(name)
       await field('目录或文件绝对路径').fill(dir)
@@ -47,17 +50,19 @@ await runSession(
     await click('Send message')
     await until(() => observations.some((r) => r.includes('PULSE854')), '会话未收到资料')
     assert.doesNotMatch(JSON.stringify(observations), /独立目录/)
-    await page.getByText(/来自 共享目录.md .*〔资料/).first().waitFor()
+    await page
+      .getByText(/来自 共享目录.md .*〔资料/)
+      .first()
+      .waitFor()
     await click('配置当前会话的知识库')
     assert.match(await button('查看本轮引用').innerText(), /回答引用（1）/)
     await click('查看本轮引用')
-    await page.getByText(/其他工具命中/).first().waitFor()
-    await click('核对引用「共享目录.md」')
     await page
-      .getByRole('dialog')
-      .last()
-      .locator('strong mark').filter({hasText:'PULSE854'})
+      .getByText(/其他工具命中/)
+      .first()
       .waitFor()
+    await click('核对引用「共享目录.md」')
+    await page.getByRole('dialog').last().locator('strong mark').filter({ hasText: 'PULSE854' }).waitFor()
     await button('复制带出处的引用').waitFor()
     await click('管理资料有效性与收录')
     await page.getByRole('menuitem', { name: '归档', exact: true }).click()

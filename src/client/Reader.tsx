@@ -109,8 +109,13 @@ export function Reader(props: ReaderProps) {
         </Btn>
       </div>
       {!value ? (
-        <div className="k-hint"><p>{error || '正在读取…'}</p>
-          {target.revision && error?.includes('版本已更新') && <Btn tip="单独查看最新版本" onClick={()=>props.open({id:target.id,latest:true})}>查看新版</Btn>}
+        <div className="k-hint">
+          <p>{error || '正在读取…'}</p>
+          {target.revision && error?.includes('版本已更新') && (
+            <Btn tip="单独查看最新版本" onClick={() => props.open({ id: target.id, latest: true })}>
+              查看新版
+            </Btn>
+          )}
         </div>
       ) : (
         <Content
@@ -126,9 +131,9 @@ export function Reader(props: ReaderProps) {
             target.anchor,
           ].join(':')}
           layout={width}
-          changeLayout={next=>{
+          changeLayout={(next) => {
             setLayout(next)
-            void call('item.layout',{layout:next}).catch(()=>props.notify('阅读布局未能保存'))
+            void call('item.layout', { layout: next }).catch(() => props.notify('阅读布局未能保存'))
           }}
           data={value}
           {...props}
@@ -139,43 +144,57 @@ export function Reader(props: ReaderProps) {
 }
 // A navigation entry can remember drafts and disclosure state in memory.
 // Only numeric coordinates for an explicit reading position cross the IPC.
-const states = new WeakMap<Row,Row>()
-function Content(props: ReaderProps & { data: Row; layout:string; changeLayout:(layout:string)=>void }) {
+const states = new WeakMap<Row, Row>()
+function Content(props: ReaderProps & { data: Row; layout: string; changeLayout: (layout: string) => void }) {
   const { data: d, call, open, refresh, notify } = props
-  const {target} = props
+  const { target } = props
   const [frame] = useState<Row>(() => {
     const prev = states.get(target)
-    if(prev?.revision===d.selectedRevision && prev) return prev
-    const fresh = target.query || target.quote || target.anchor || target.segment!=null || target.code?.start
-    return {revision:d.selectedRevision,...(!fresh && d.reading),fresh}
+    if (prev && prev.revision === d.selectedRevision) return prev
+    const fresh = !!(
+      target.query ||
+      target.quote ||
+      target.anchor ||
+      target.segment != null ||
+      target.code?.start
+    )
+    return { revision: d.selectedRevision, ...(!fresh && d.reading), fresh }
   })
   const scroll = useRef<HTMLDivElement>(null)
   const [details, detail] = useState(!!frame.details)
-  useLayoutEffect(()=>{
+  useLayoutEffect(() => {
     states.set(target, frame)
-    const node=scroll.current!
-    if (frame.top!=null) node.scrollTop=frame.top
+    const node = scroll.current!
+    if (frame.top != null) node.scrollTop = frame.top
     let timer: ReturnType<typeof setTimeout> | undefined
-    function save(){
+    function save() {
       clearTimeout(timer)
-      if (frame.part==null || frame.fresh) return
-      void call('item.position',{id:d.id,revision:d.selectedRevision,part:frame.part,top:frame.top || 0}).catch(()=>{})
+      if (frame.part == null || frame.fresh) return
+      void call('item.position', {
+        id: d.id,
+        revision: d.selectedRevision,
+        part: frame.part,
+        top: frame.top || 0,
+      }).catch(() => {})
     }
-    function remember(){
-      frame.top=Math.max(0,Math.round(node.scrollTop))
+    function remember() {
+      frame.top = Math.max(0, Math.round(node.scrollTop))
       clearTimeout(timer)
-      timer=setTimeout(save,300)
+      timer = setTimeout(save, 300)
     }
-    node.addEventListener('scroll',remember)
-    return ()=>{
-      node.removeEventListener('scroll',remember)
+    node.addEventListener('scroll', remember)
+    return () => {
+      node.removeEventListener('scroll', remember)
       save()
     }
-  },[frame,call,d.id,d.selectedRevision,target])
+  }, [frame, call, d.id, d.selectedRevision, target])
   const [meta, set] = useState(false)
   const [analyze, showAnalysis] = useState(false)
   const old = d.selectedRevision !== d.revision
   const [related, expand] = useState(!!frame.related)
+  useLayoutEffect(() => {
+    Object.assign(frame, { details, related })
+  }, [details, related, frame])
   const links = useData(
     call,
     !old && !d.review && d.status === 'available' ? 'item.related' : '',
@@ -195,14 +214,17 @@ function Content(props: ReaderProps & { data: Row; layout:string; changeLayout:(
     <div ref={scroll} className="scroll k-reading">
       <h2>{d.title}</h2>
       <div className="k-inline">
-      <Btn tip="查看资料信息" aria-expanded={details} onClick={()=>detail(frame.details=!details)}><Info/>资料信息</Btn>
-      {!old && <Lifecycle {...props} />}
-      {!!links?.length && (
-        <Btn tip="查看关联资料" aria-expanded={related} onClick={() => expand(frame.related=!related)}>
-          <Network />
-          {d.code ? '调用与定义' : '关联资料'}
+        <Btn tip="查看资料信息" aria-expanded={details} onClick={() => detail(!details)}>
+          <Info />
+          资料信息
         </Btn>
-      )}
+        {!old && <Lifecycle {...props} />}
+        {!!links?.length && (
+          <Btn tip="查看关联资料" aria-expanded={related} onClick={() => expand(!related)}>
+            <Network />
+            {d.code ? '调用与定义' : '关联资料'}
+          </Btn>
+        )}
       </div>
       {related &&
         links?.map((item, j) => (
@@ -217,43 +239,73 @@ function Content(props: ReaderProps & { data: Row; layout:string; changeLayout:(
             </span>
           </Btn>
         ))}
-      {details && <div className="k-info">
-      <div className="k-inline"><span className="k-hint">{date(d.updated)} · {d.selectedRevision.slice(0,8)}</span>
-      <select data-tip="设置本库阅读布局" aria-label="阅读布局" value={props.layout} onChange={e=>props.changeLayout(e.target.value)}>
-        <option value="auto">自动布局</option><option value="wide">宽屏阅读</option>
-      </select></div>
-      <div className="k-inline">
-        <Menu
-          align="end"
-          tip="查看版本历史"
-          items={d.versions.map((v: Row) => ({
-            label: date(v.ts) + ' · ' + v.revision.slice(0, 7),
-            selected: d.selectedRevision === v.revision,
-            action: () => open({ id: d.id, revision: v.revision }),
-          }))}
-        >
-          <History />
-          历史
-        </Menu>
-        {!old && (
-          <Btn tip="整理标签和摘要" onClick={() => set(true)}>
-            <Tags />
-            标签
-          </Btn>
-        )}
-        {!old && d.status === 'available' && (
-          <Btn aria-label="同步分析" tip="同步分析本文，预览标签建议" onClick={() => showAnalysis(true)}>
-            <RefreshCw />
-            同步分析
-          </Btn>
-        )}
-      </div>
-      {d.tags.length > 0 && (
-        <p className="k-hint k-reading-tags scroll">{d.tags.map((t: Row) => '#' + t.label).join('　')}</p>
+      {details && (
+        <div className="k-info">
+          <div className="k-inline">
+            <span className="k-hint">
+              {date(d.versions.find((row: Row) => row.revision === d.selectedRevision)?.ts || d.updated)} ·{' '}
+              {d.selectedRevision.slice(0, 8)}
+            </span>
+            <select
+              data-tip="设置本库阅读布局"
+              aria-label="阅读布局"
+              value={props.layout}
+              onChange={(e) => props.changeLayout(e.target.value)}
+            >
+              <option value="auto">自动布局</option>
+              <option value="wide">宽屏阅读</option>
+            </select>
+          </div>
+          <div className="k-inline">
+            <Menu
+              align="end"
+              tip="查看版本历史"
+              items={d.versions.map((v: Row) => ({
+                label: date(v.ts) + ' · ' + v.revision.slice(0, 7),
+                selected: d.selectedRevision === v.revision,
+                action: () => open({ id: d.id, revision: v.revision }),
+              }))}
+            >
+              <History />
+              历史
+            </Menu>
+            {!old && (
+              <Btn tip="整理标签和摘要" onClick={() => set(true)}>
+                <Tags />
+                标签
+              </Btn>
+            )}
+            {!old && d.status === 'available' && (
+              <Btn aria-label="同步分析" tip="同步分析本文，预览标签建议" onClick={() => showAnalysis(true)}>
+                <RefreshCw />
+                同步分析
+              </Btn>
+            )}
+          </div>
+          {!old && d.managed && (
+            <details className="k-copy-path">
+              <summary data-tip="查看托管副本在本机的保存位置">
+                托管副本 · {Math.ceil(d.managed.size / 1024)} KB
+              </summary>
+              <p className="k-hint">{d.path}</p>
+            </details>
+          )}
+          {!old && d.tags.length > 0 && (
+            <p className="k-hint k-reading-tags scroll">{d.tags.map((t: Row) => '#' + t.label).join('　')}</p>
+          )}
+          {!old && !d.code && !!d.summary && !d.text.startsWith(d.summary) && (
+            <blockquote>{d.summary}</blockquote>
+          )}
+        </div>
       )}
-      {!d.code && !!d.summary && !d.text.startsWith(d.summary) && <blockquote>{d.summary}</blockquote>}
-      </div>}
-      {old && <p className="k-hint">正在查看历史版本。<Btn tip="单独查看最新版本" onClick={()=>open({id:d.id,latest:true})}>查看新版</Btn></p>}
+      {old && (
+        <p className="k-hint">
+          正在查看历史版本。
+          <Btn tip="单独查看最新版本" onClick={() => open({ id: d.id, latest: true })}>
+            查看新版
+          </Btn>
+        </p>
+      )}
       {target.latest && <p className="k-hint">这是最新版本，不能作为旧回答的证据。</p>}
       <Original {...props} frame={frame} />
       {meta && <TagEditor data={d} call={call} save={update} close={() => set(false)} />}
@@ -289,9 +341,9 @@ export function Ask({
 }) {
   const [query, type] = useState(seed.question || '')
   const inherited = !!seed.searchContext?.noExternal || lib.retrieval?.mode === 'local'
-  const [privateRequest, only] = useState(false)
+  const [privateRequest, only] = useState(!!seed.privateRequest)
   const local = inherited || privateRequest
-  const [answer, set] = useState<Row>(),
+  const [answer, set] = useState<Row | undefined>(seed.answer),
     [failure, err] = useState(''),
     [busy, wait] = useState(false)
   const { value: result, error } = useCheckedEvidence(
@@ -363,10 +415,34 @@ export function Ask({
       ]
         .filter(Boolean)
         .join(' ')
+  const questionInput = useRef<HTMLInputElement>(null)
+  const restore = useRef(seed.returnToEvidence)
+  useLayoutEffect(() => {
+    if (restore.current == null || !result) return
+    const dialog = questionInput.current?.closest('[role="dialog"]')
+    const active = dialog?.querySelectorAll<HTMLButtonElement>('.k-evidence')[restore.current]
+    restore.current = undefined
+    if (dialog && active) {
+      dialog.scrollTop = seed.answerTop || 0
+      active.focus({ preventScroll: true })
+    }
+  }, [result, seed])
   function cite(e: Row) {
     if (!inline) close()
     open({
       id: e.id,
+      // The navigation entry lives only in this panel. On return the answer
+      // is locally revalidated in useCheckedEvidence, never resubmitted.
+      returnAsk: inline
+        ? undefined
+        : {
+            ...seed,
+            question: query,
+            privateRequest,
+            answer: result,
+            answerTop: questionInput.current?.closest('[role="dialog"]')?.scrollTop,
+            returnToEvidence: result?.evidence.indexOf(e),
+          },
       searchContext: { ...seed.searchContext, noExternal: local || result?.noExternal },
       revision: e.revision,
       quote: e.text,
@@ -391,6 +467,7 @@ export function Ask({
       ) : (
         <div className="k-inline">
           <Input
+            ref={questionInput}
             aria-label="问题"
             placeholder="输入要查询的问题…"
             autoFocus
@@ -442,7 +519,12 @@ export function Ask({
             </Btn>
           )}
           {result.mode === 'extract' ? null : (
-            <Markup text={result.answer} evidence={result.evidence} cite={cite} />
+            <Markup
+              text={result.answer}
+              evidence={result.evidence}
+              cite={cite}
+              restricted={local || result.noExternal}
+            />
           )}
           {!!result.evidence.length && (
             <span className="k-hint">{result.mode === 'empty' ? '相关资料，仅供核对' : '查看依据'}</span>
