@@ -1,4 +1,5 @@
 import { undoWindow } from '../shared/retention'
+import { Reconnect } from './Reconnect'
 import { SourceName } from './SourceName'
 import { formats } from '../shared/formats.generated'
 import { fileLimitMiB } from '../shared/file-limits'
@@ -2407,6 +2408,7 @@ function Manager({
                 </Btn>
               </div>
             ))}
+        {tab === 'source' && <Reconnect rows={result.items} call={call} refresh={load} />}
         {tab === 'source' && summary?.total > 0 && (
           <div className="sync-banner" role="status">
             <span>

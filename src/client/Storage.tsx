@@ -112,6 +112,7 @@ function Migration({
         return
       }
       if (action === 'preview') {
+        previousPath.current = path
         if (!revision) throw new Error('请刷新存储统计后重试。')
         if (!reset && !/^(?:\/|[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(path))
           throw new Error('请填写完整的绝对目录，或使用文件夹按钮选择目录。')
@@ -163,7 +164,19 @@ function Migration({
       void run('preview')
     }
   }, [])
+  // A completed directory entry can be previewed without a separate click.
+  // Leave the editable path in place until the user pauses or presses Enter.
+  const previousPath = useRef('')
+  useEffect(() => {
+    if (stage || reset || plan || !path || !revision || previousPath.current === path) return
+    const timer = setTimeout(() => {
+      previousPath.current = path
+      void run('preview')
+    }, 800)
+    return () => clearTimeout(timer)
+  }, [path, stage, reset, plan, revision])
   function back() {
+    previousPath.current = path
     if (busy.current) return
     setPlan(undefined)
     setReset(false)
@@ -701,6 +714,7 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
         const dir = action === 'find' ? path : await pickDirectory()
         if (!dir) return
         const names: string[] = await call('transfer.list', { path: dir })
+        setPath(dir)
         offer(names)
         if (!names.length) fail('所选目录没有 .dshkb 文件。')
         if (names.length === 1) {
@@ -760,6 +774,24 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
       setBusy(false)
     }
   }
+  useEffect(() => {
+    if (mode !== 'import' || busy || checked || error || !draft?.endsWith('.dshkb')) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      call('transfer.check', { path: draft }, controller.signal).then(
+        (value) => {
+          if (!controller.signal.aborted) inspect(value)
+        },
+        (err) => {
+          if (!controller.signal.aborted) fail(err.message)
+        },
+      )
+    }, 800)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [mode, draft, busy, checked, error, call])
   const resetDirectory = directories.value?.[mode] && (
     <Btn
       className="icon"
@@ -871,7 +903,14 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
                 </Btn>
               </div>
               {files.length > 1 && (
-                <select aria-label="选择迁移文件" value={path} onChange={(e) => setPath(e.target.value)}>
+                <select
+                  aria-label="选择迁移文件"
+                  value={path}
+                  onChange={(e) => {
+                    setPath(e.target.value)
+                    fail('')
+                  }}
+                >
                   <option value="">选择迁移文件</option>
                   {files.map((file) => (
                     <option key={file} value={file}>
