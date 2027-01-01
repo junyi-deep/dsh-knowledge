@@ -1,3 +1,4 @@
+import { Diagnostics } from './Diagnostics'
 import { SessionAccess } from './SessionAccess'
 import { basic, librarySnapshot, useAutosave } from './Autosave'
 import { Preferences } from './Preferences'
@@ -91,30 +92,35 @@ const permissions = {
 }
 type Permission = keyof typeof permissions
 function CreateConnection({
+  initial,
+  suggestion,
   call,
   library,
   close,
   save,
 }: {
+  initial?: Row
+  suggestion: string
   library: string
   close: () => void
   call: Call
   save: (name: string, access: Permission, raw: Row) => Promise<void>
 }) {
   const group = useId()
-  const [access, setAccess] = useState<Permission>('read')
-  const [raw, setRaw] = useState(selected(undefined))
-  const [name, setName] = useState('')
+  const [access, setAccess] = useState<Permission>(initial?.access === 'manage' ? 'manage' : 'read')
+  const [raw, setRaw] = useState(selected(initial))
+  const [name, setName] = useState<string>(initial?.name || suggestion)
   const [pending, setPending] = useState(false)
   const manage = access === 'manage'
   return (
     <Modal
-      title="新建连接"
+      title={initial ? '重新配置连接' : '新建连接'}
       description={
         '授权外部 Agent 访问「' + library + '」内所选资料。片段可能发送给外部模型。连接长期有效，可随时撤销。'
       }
       close={() => !pending && close()}
     >
+      {initial && <p>确认后原连接立即失效。请在客户端替换原配置。</p>}
       <Input
         aria-label="连接名称"
         placeholder="输入连接名称"
@@ -150,7 +156,7 @@ function CreateConnection({
           取消
         </Btn>
         <Save
-          tip="创建"
+          tip={initial ? '确认替换连接' : '创建'}
           run={async () => {
             if (!name.trim()) throw new Error('请输入连接名称')
             const scope = serialize(manage ? { ...raw, sources: [] } : raw)
@@ -163,7 +169,7 @@ function CreateConnection({
             }
           }}
         >
-          创建
+          {initial ? '确认替换连接' : '创建'}
         </Save>
       </footer>
     </Modal>
@@ -171,15 +177,26 @@ function CreateConnection({
 }
 
 function ClientConfig({
+  replace,
+  target,
+  choose,
   call,
   row,
   bin,
   file,
   notify,
-}: { bin: string; file: string; call: Call; row: Row } & Pick<Shared, 'notify'>) {
-  const [target, setTarget] = useState('Claude Code')
+}: {
+  replace: () => void
+  target: string
+  choose: (value: string) => void
+  bin: string
+  file: string
+  call: Call
+  row: Row
+} & Pick<Shared, 'notify'>) {
   const server = 'knowledge_' + row.id.replaceAll('-', '').slice(0, 12)
-  const [status, report] = useState('')
+  const [test, report] = useState<Row>()
+  const lastCall = test?.lastCall || row.lastCall
   const permission = row.access === 'manage' ? permissions.manage : permissions.read
   const windows = /^(?:[a-z]:[\\/]|\\\\)/i.test(bin)
   const shell = (value: string) => "'" + value.replaceAll("'", windows ? "''" : "'\\''") + "'"
@@ -197,7 +214,7 @@ function ClientConfig({
     <section className="k-connection-code">
       <p className="k-connection-scope scroll">
         <strong>{permission.label}</strong> · {scopeLabel(row)} ·{' '}
-        {row.raw?.includeCode ? '含已纳入的源码' : '不含源码，需新建连接以授权源码'}
+        {row.raw?.includeCode ? '含已纳入的源码' : '不含源码'}
       </p>
       {row.access === 'manage' && <p className="k-hint">{permission.hint}请保管好连接文件。</p>}
       <div className="k-inline">
@@ -205,21 +222,19 @@ function ClientConfig({
           className=""
           tip="测试连接"
           run={async () => {
-            report('')
-            const test = await call('connection.test', { id: row.id })
-            const current = (await call('connection.list')).items.find((r: Row) => r.id === row.id)
-            report(
-              '宿主可达 · ' +
-                (current?.lastCall ? '客户端已调用' : '尚未收到客户端调用') +
-                (test.readable ? '' : ' · 当前范围无可读资料'),
-            )
+            report(undefined)
+            report(await call('connection.test', { id: row.id }))
           }}
         >
           测试连接
         </Save>
+        <Btn tip="重新配置连接" onClick={replace}>
+          重新配置
+        </Btn>
         <span role="status" className="k-hint">
-          {status ||
-            (row.lastCall ? '客户端已调用 · ' + date(row.lastCall) : '配置已生成 · 请在客户端完成接入')}
+          {test ? '宿主可达' : '配置已生成'} ·{' '}
+          {lastCall ? '本连接收到调用 · ' + date(lastCall) : '尚未收到调用'}
+          {test && !test.readable && ' · 当前范围无可读资料'}
         </span>
       </div>
       <div className="k-tabs">
@@ -228,7 +243,7 @@ function ClientConfig({
             key={label}
             tip={'查看' + label + '配置'}
             aria-pressed={target === label}
-            onClick={() => setTarget(label)}
+            onClick={() => choose(label)}
           >
             {label}
           </Btn>
@@ -260,13 +275,37 @@ function ClientConfig({
 function Connections({ call, epoch, refresh, lib, notify }: Shared) {
   const { value, error } = useData(call, 'connection.list', {}, epoch)
   const [snapshot, preview] = useState<Row>()
-  const [create, show] = useState(false),
-    [active, select] = useState('')
+  const [create, show] = useState<{ initial?: Row }>()
+  const [preference, selectClient] = useState('')
+  const [failure, fail] = useState('')
+  const target = preference || value?.target || 'Claude Code'
+  async function choose(label: string) {
+    selectClient(label)
+    fail('')
+    try {
+      await call('connection.preference', { target: label })
+    } catch {
+      fail('未能记住客户端类型。')
+    }
+  }
+  const used = new Set(value?.items.map((item: Row) => item.name))
+  let suggestion = target
+  for (let n = 2; used.has(suggestion); n++) suggestion = target + ' ' + n
+  const [active, select] = useState('')
   return (
     <>
-      <p className="k-hint">连接需要 DSH 保持运行。连接文件含访问凭据，请仅保留在本机。</p>
+      <p className="k-hint">
+        仅授权访问「{lib.name}」。连接文件含凭据，请保留在本机。DSH
+        需保持运行，调用记录无法区分使用同一配置的客户端。
+      </p>
       <div className="k-inline">
-        <Btn className="primary" tip="新建连接，默认只读，可选管理知识" onClick={() => show(true)}>
+        <Btn
+          className="primary"
+          tip="新建连接，默认只读，可选管理知识"
+          disabled={!value}
+          disabledReason="正在读取连接"
+          onClick={() => show({})}
+        >
           <Plus /> 新建连接
         </Btn>
         <Save
@@ -277,7 +316,22 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
           <Download /> 导出离线快照
         </Save>
       </div>
-      {error && <span role="alert">{error}</span>}
+      {error && (
+        <span role="alert">
+          {error}
+          <Btn tip="重新读取连接" onClick={refresh}>
+            重试
+          </Btn>
+        </span>
+      )}
+      {failure && (
+        <span role="alert">
+          {failure}
+          <Btn tip="重试保存客户端类型" onClick={() => void choose(target)}>
+            重试
+          </Btn>
+        </span>
+      )}
       {snapshot && (
         <Modal
           title="导出离线快照"
@@ -350,7 +404,16 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
                 </Save>
               </div>
               {!expired && active === r.id && (
-                <ClientConfig call={call} row={r} bin={value.bin} file={r.file} notify={notify} />
+                <ClientConfig
+                  replace={() => show({ initial: r })}
+                  target={target}
+                  choose={choose}
+                  call={call}
+                  row={r}
+                  bin={value.bin}
+                  file={r.file}
+                  notify={notify}
+                />
               )}
             </div>
           )
@@ -360,11 +423,18 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
         <CreateConnection
           call={call}
           library={lib.name}
-          close={() => show(false)}
+          initial={create.initial}
+          suggestion={suggestion}
+          close={() => show(undefined)}
           save={async (name, access, raw) => {
-            const result = await call('connection.create', { name, access, raw })
+            const result = await call('connection.create', {
+              name,
+              access,
+              raw,
+              replaceId: create.initial?.id,
+            })
             select(result.createdId ?? result.items[0].id)
-            show(false)
+            show(undefined)
             refresh()
           }}
         />
@@ -621,7 +691,11 @@ const advancedTabs = ['外部连接', '诊断与记录', '关于']
 type Navigation = { tab: string; set: (tab: string) => void }
 function SettingsNav({ tab, set, library }: Navigation & { library?: string }) {
   const parent =
-    tab === '手动资料与图片' ? '检索与处理' : ['XERJ', 'CodeGraph'].includes(tab) ? '诊断与记录' : tab
+    tab === '手动资料与图片' || tab === '重排'
+      ? '检索与处理'
+      : ['XERJ', 'CodeGraph'].includes(tab)
+        ? '诊断与记录'
+        : tab
   const groups = [
     ...(library ? [{ name: '本库', tabs: localTabs }] : []),
     { name: '全部知识库', tabs: globalTabs },
@@ -650,7 +724,11 @@ function SettingsNav({ tab, set, library }: Navigation & { library?: string }) {
       <Tabs names={group.tabs} tab={parent} set={set} />
       {parent === '检索与处理' && (
         <div className="k-tabs">
-          <Btn tip="查看检索方式" aria-pressed={tab === '检索与处理'} onClick={() => set('检索与处理')}>
+          <Btn
+            tip="查看检索方式"
+            aria-pressed={tab === '检索与处理' || tab === '重排'}
+            onClick={() => set('检索与处理')}
+          >
             检索方式
           </Btn>
           <Btn
@@ -699,9 +777,23 @@ function GlobalSection(props: GlobalProps & Navigation) {
       <>
         <ModelCosts call={call} library={lib?.name} />
         {lib && (
-          <Btn tip="查看本库手动资料与图片" onClick={() => set('手动资料与图片')}>
-            本库手动资料与图片
-          </Btn>
+          <>
+            <strong>本库授权设置 · {lib.name}</strong>
+            <div className="k-inline">
+              <Btn tip="调整本库模型问答授权" onClick={() => set('基本信息')}>
+                模型问答
+              </Btn>
+              <Btn tip="调整本库模型重排授权" onClick={() => set('重排')}>
+                模型重排
+              </Btn>
+              <Btn tip="调整本库语义索引授权" onClick={() => set('XERJ')}>
+                语义索引
+              </Btn>
+              <Btn tip="查看本库手动资料与图片" onClick={() => set('手动资料与图片')}>
+                本库手动资料与图片
+              </Btn>
+            </div>
+          </>
         )}
       </>
     )
@@ -714,8 +806,19 @@ function GlobalSection(props: GlobalProps & Navigation) {
         libraryId={lib?.id}
       />
     )
-  if (tab === '组件与网络') return <NetworkSettings {...props} />
-  return <p>DSH Knowledge · 本机组件已验证</p>
+  if (tab === '组件与网络')
+    return (
+      <>
+        <div className="k-inline">
+          <span>本机组件已验证，按需启动。</span>
+          <Btn tip="查看组件版本与运行状态" onClick={() => set('关于')}>
+            组件详情
+          </Btn>
+        </div>
+        <NetworkSettings {...props} />
+      </>
+    )
+  return <Diagnostics call={call} about={tab === '关于'} jump={set} />
 }
 
 export function GlobalSettings(props: GlobalProps) {
@@ -839,8 +942,8 @@ export function Settings(
         <Session {...props} />
       ) : tab === '外部连接' ? (
         <Connections {...props} />
-      ) : tab === '检索与处理' ? (
-        <RetrievalSettings {...props} />
+      ) : tab === '检索与处理' || tab === '重排' ? (
+        <RetrievalSettings {...props} advanced={tab === '重排'} />
       ) : tab === '手动资料与图片' ? (
         <Processing call={call} sourceId="manual" refresh={refresh} costs={() => set('模型与外发')} />
       ) : tab === '数据管理' ? (
@@ -871,7 +974,11 @@ export function Settings(
       ) : tab === 'CodeGraph' ? (
         <CodeGraphSettings {...props} />
       ) : tab === '诊断与记录' ? (
-        <Log {...props} />
+        <>
+          <Diagnostics call={call} about={false} jump={set} />
+          <h3>本库操作记录</h3>
+          <Log {...props} />
+        </>
       ) : (
         <GlobalSection {...props} tab={tab} set={set} />
       )}

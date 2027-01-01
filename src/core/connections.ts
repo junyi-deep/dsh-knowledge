@@ -110,6 +110,7 @@ export function connections(c: Catalog, home = c.s.dir) {
   })
   function list(l: string) {
     return {
+      target: s.one('SELECT target FROM kb_client_preference WHERE slot=1')?.target || 'Claude Code',
       bin: fileURLToPath(new URL('../../bin/knowledge.mjs', import.meta.url)),
       items: s
         .all(
@@ -148,6 +149,11 @@ export function connections(c: Catalog, home = c.s.dir) {
     call(op: string, i: Row) {
       const l = i.libraryId
       if (op === 'connection.list') return list(l)
+      if (op === 'connection.preference') {
+        const target = z.enum(['Claude Code', 'Codex', 'CLI']).parse(i.target)
+        s.run('INSERT OR REPLACE INTO kb_client_preference VALUES(1,?)', target)
+        return { target }
+      }
       if (op === 'connection.test') {
         const id = required(i.id)
         const row = s.one(
@@ -155,7 +161,7 @@ export function connections(c: Catalog, home = c.s.dir) {
           l,
           id,
         )
-        if (!row) fail('此连接已失效')
+        if (!row) fail('此连接已失效，请重新创建连接')
         let valid = false
         try {
           const info = lstatSync(file(id))
@@ -173,10 +179,20 @@ export function connections(c: Catalog, home = c.s.dir) {
         const state = visibility(s, grant)
         if (state === 'offline') fail('宿主可达，当前知识库的存储目录已离线', 'STORAGE')
         const readable = state === 'ready'
-        return { host: true, readable }
+        return {
+          host: true,
+          readable,
+          lastCall: s.one('SELECT lastCall FROM kb_client_scope WHERE clientId=?', id)?.lastCall,
+        }
       }
       if (op === 'connection.create') {
-        if (s.one('SELECT count(*) n FROM kb_clients WHERE libraryId=?', l)!.n >= 100)
+        const previous = i.replaceId == null ? undefined : z.uuid().parse(i.replaceId)
+        if (
+          previous &&
+          !s.one('SELECT 1 FROM kb_clients WHERE libraryId=? AND id=? AND expires IS NULL', l, previous)
+        )
+          fail('原连接已撤销或失效，请重新核对授权')
+        if (!previous && s.one('SELECT count(*) n FROM kb_clients WHERE libraryId=?', l)!.n >= 100)
           fail('请先清理不再使用的连接')
         const serialized = rawScope(s, l, i.raw)
         if (!serialized) fail('请选择知识库、知识源或标签')
@@ -196,9 +212,20 @@ export function connections(c: Catalog, home = c.s.dir) {
           access,
         )
         s.run('INSERT INTO kb_client_scope(clientId,scope) VALUES(?,?)', id, serialized)
-        writeFileSync(file(id), JSON.stringify({ id, token, endpoint }), { mode: 0o600, flag: 'wx' })
+        if (previous) {
+          s.run('DELETE FROM kb_clients WHERE id=?', previous)
+          s.touch(l, 'connection.revoke', previous)
+        }
         s.touch(l, op, id)
-        return { ...list(l), createdId: id }
+        const result = { ...list(l), createdId: id }
+        writeFileSync(file(id), JSON.stringify({ id, token, endpoint }), { mode: 0o600, flag: 'wx' })
+        try {
+          if (previous && existsSync(file(previous))) unlinkSync(file(previous))
+        } catch {
+          unlinkSync(file(id))
+          fail('无法移除原连接文件，请检查文件权限后重试')
+        }
+        return result
       }
       if (op === 'connection.revoke') {
         const row =

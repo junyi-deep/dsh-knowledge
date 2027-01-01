@@ -19,6 +19,7 @@ import {
   type Response,
 } from '../shared/remote'
 import { createKnowledge } from '../core/service'
+import { updates, versions } from './diagnostics'
 import { visionChoices, visionModel } from './vision.ts'
 import { retrievalGuidance, type Preflight } from './retrieval'
 
@@ -349,7 +350,10 @@ class KnowledgeHost extends TypertRemoteService {
           .some((a) => a.session.id === input.sessionId && a.session.header.origin === 'subagent')
       )
         return { ok: false, code: 'FORBIDDEN', error: '子会话无法直接授权，请切换到主会话。' }
-      if (op === 'session.list' || op === 'media.models') this.core.requireReady()
+      if (op === 'session.list' || op === 'media.models' || op.startsWith('diagnostics.'))
+        this.core.requireReady()
+      if (op === 'diagnostics.updates') return { ok: true, data: await updates(this.ctx, control) }
+      if (op === 'diagnostics.versions') return { ok: true, data: await versions(this.ctx) }
       const value =
         op === 'media.models'
           ? await visionChoices(this.ctx)
