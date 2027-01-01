@@ -1,3 +1,5 @@
+import { undoWindow } from '../shared/retention'
+import { Reconnect } from './Reconnect'
 import { SourceName } from './SourceName'
 import { formats } from '../shared/formats.generated'
 import { fileLimitMiB } from '../shared/file-limits'
@@ -1362,9 +1364,9 @@ function Manager({
   const removed = useData(call, 'source.removed', {}, result.revision)
   const [now, time] = useState(() => Date.now())
   useEffect(() => {
-    const expires = removed.value?.items?.filter((r: Row) => r.removed + 300000 > now).at(-1)?.removed
+    const expires = removed.value?.items?.filter((r: Row) => r.removed + undoWindow > now).at(-1)?.removed
     if (!expires) return
-    const timer = setTimeout(() => time(Date.now()), Math.max(0, expires + 300001 - Date.now()))
+    const timer = setTimeout(() => time(Date.now()), Math.max(0, expires + undoWindow + 1 - Date.now()))
     return () => clearTimeout(timer)
   }, [removed.value, now])
   const [busy, wait] = useState(false)
@@ -1704,6 +1706,18 @@ function Manager({
       const data = await call(op, { ...x, requestId })
       if (mounted.current) {
         problem(undefined)
+        if (data?.removal) {
+          const { name, signature, message } = data.removal
+          confirm({
+            title: '移除知识源',
+            body: '「' + name + '」' + message,
+            ok: '确认移除来源',
+            run: async () => {
+              await action(op, { ...x, reviewed: signature }, note)
+            },
+          })
+          return
+        }
         if (op === 'source.change' && x.action === 'delete' && scope) home()
         if (x.action === 'delete') {
           inspect(undefined)
@@ -1999,7 +2013,9 @@ function Manager({
             />
             <p>
               移除会停止跟踪并让资料退出检索，原件保留。5 分钟内可撤销。
-              {context.config.kind === 'wiki' && '托管资料进入回收站，保留 30 天。'}
+              {context.config.kind === 'wiki' &&
+                context.config.mode === 'delta' &&
+                '托管资料进入回收站，保留 30 天。'}
             </p>
             <SourceName
               key={context.id}
@@ -2377,18 +2393,22 @@ function Manager({
         {!run &&
           !schedule &&
           removed.value?.items
-            ?.filter((r: Row) => r.removed + 300000 > now)
+            ?.filter((r: Row) => r.removed + undoWindow > now)
             .map((r: Row) => (
               <div className="sync-line" key={r.id}>
-                已停止跟踪「{r.name}」，5 分钟内可撤销
+                已停止跟踪「{r.name}」，5 分钟内可撤销。已撤销的权限不会恢复。
+                {r.kind === 'wiki' && '脚本需重新授权。'}
                 <Btn
                   tip={'撤销移除「' + r.name + '」'}
-                  onClick={() => action('source.change', { id: r.id, action: 'undo' }, '已恢复知识源')}
+                  onClick={() =>
+                    action('source.change', { id: r.id, removed: r.removed, action: 'undo' }, '已恢复知识源')
+                  }
                 >
                   撤销移除
                 </Btn>
               </div>
             ))}
+        {tab === 'source' && <Reconnect rows={result.items} call={call} refresh={load} />}
         {tab === 'source' && summary?.total > 0 && (
           <div className="sync-banner" role="status">
             <span>
