@@ -15,9 +15,9 @@ import { setTimeout as wait } from 'node:timers/promises'
 // Pass an array of checks to restart the packaged host between checks.
 export async function runSession(
   verify,
-  { beforeStart, observe, generator = '', components = process.env.DSH_KNOWLEDGE_COMPONENTS } = {},
+  { beforeStart, observe, generator = '', subagent, components = process.env.DSH_KNOWLEDGE_COMPONENTS } = {},
 ) {
-  const server = modelServer({ observe, generator })
+  const server = modelServer({ observe, generator, subagent })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   try {

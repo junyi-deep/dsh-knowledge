@@ -45,6 +45,13 @@ pnpm test:live
 
 运行器从固定提交提取已发布构建和原版清单，将旧包交给 DSH 插件管理器安装，再在同一临时 profile 中升级。project-upgrade 通过 `DSH_PROJECT_UPGRADE` 接收候选包路径，上述另外四项通过 `DSH_MIGRATION_UPGRADE` 接收。可运行 `pnpm test:live release-upgrade-080 release-upgrade-090 preference-upgrade upgrade-protection project-upgrade` 单独检查这五项。
 
+## 会话范围与子会话
+
+`pnpm test:live session-paged session-child` 从会话输入框发起检索，用本机环回模型接收的当轮工具结果核对读取范围。
+
+- `session-paged` 批量选择 42 个来源，再新增一个来源，对照整库与指定来源能读取的资料。两个窗口从同一份整库授权取消不同来源，检查旧窗口的修改被拒绝。缩小后再次新增来源，核对未加载的来源和独立单份仍可读，手动资料、仅随整库授权的已取消资料、源码及后加来源均未返回。
+- `session-child` 由隔离主会话通过 DSH 内置的 `subagent` 发起一次合成任务，检查子会话收到的工具列表和主会话后续检索。此用例只核对内置子会话。Agent Bridge 需要额外插件，未在此覆盖。
+
 ## 默认模型切换与授权
 
 `pnpm test:live model-change` 在两个隔离页面间切换默认模型，通过本机环回请求中的模型编号和合成资料核对问答、重排各自的收据。包含原文摘录、分项确认、重启和撤销。切换由 DSH 主会话完成，等待知识库显示授权暂停后再搜索。用例覆盖同一提供商的 Flash 和 Pro，未模拟其他提供商的内部路由。
