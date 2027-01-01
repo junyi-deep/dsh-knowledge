@@ -199,6 +199,11 @@ export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Prop
               ) : item.state === 'saved' ? (
                 <>
                   <span>已添加 · {item.result!.name} · 后台同步</span>
+                  {item.result!.overlaps?.map((v: Row) => (
+                    <span key={v.id}>
+                      「{v.name}」已覆盖 {v.count} 份{!v.enabled && ' · 已停用'}，仅添加未覆盖范围。
+                    </span>
+                  ))}
                   {!!item.result!.oversized && (
                     <span className="k-danger">超出单份上限 {item.result!.oversized} 份，已跳过</span>
                   )}
