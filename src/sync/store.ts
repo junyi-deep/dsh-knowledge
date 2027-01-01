@@ -237,7 +237,14 @@ export class SyncStore {
         SELECT runId FROM sync_merged_plans WHERE scheduleId=?)`)
       values.push(scheduleId, scheduleId)
     }
-    if (query) {
+    if (query && view === 'schedule' && !query.includes(' ')) {
+      // A single token cannot span the separator. Match each source name
+      // once, without joining every nonmatching plan to its source first.
+      terms.push(`(instr(lower(p.name),lower(?))>0 OR p.sourceId IN (
+        SELECT id FROM sync_sources WHERE libraryId=? AND deleted=0 AND instr(lower(name),lower(?))>0
+      ))`)
+      values.push(query, l, query)
+    } else if (query) {
       const field =
         view === 'schedule'
           ? "p.name||' '||s.name"
