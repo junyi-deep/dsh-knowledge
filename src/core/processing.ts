@@ -86,6 +86,12 @@ function visionCandidates(q: Quality, cfg: Config, format: string) {
     ...(cfg.vision === 'figures' ? q.imagePages || [] : []),
   ])
 }
+function parsedBy(q: Quality, cfg: Config, page: number) {
+  return (
+    q.visionPages?.includes(page) &&
+    (q.visionModels?.[page] || q.visionModel) === cfg.provider + '/' + cfg.model
+  )
+}
 function cleanAnalysis(output: string | undefined) {
   let result
   try {
@@ -376,17 +382,12 @@ export class Processing {
       for (const n of page ? [page] : missing) if (!seen.has(n) || page) todo.push({ kind: 'ocr', page: n })
     }
     if (mode === 'vision' || (mode === 'auto' && cfg.autoVision && cfg.vision !== 'off')) {
+      if (page && parsedBy(q, cfg, page)) return todo
       const allowed = visionCandidates(q, cfg, format)
       if (page && cfg.vision !== 'figures')
         check(allowed.includes(page), '授权范围不包含该页，请先更改图片解析范围')
       const candidates = page ? [page] : allowed
-      for (const n of candidates)
-        if (
-          page ||
-          !q.visionPages?.includes(n) ||
-          (q.visionModels?.[n] || q.visionModel) !== cfg.provider + '/' + cfg.model
-        )
-          todo.push({ kind: 'vision', page: n })
+      for (const n of candidates) if (!parsedBy(q, cfg, n)) todo.push({ kind: 'vision', page: n })
     }
     return todo
   }
@@ -501,7 +502,7 @@ export class Processing {
     const done = new Set(
       s
         .all("SELECT kind,page FROM kb_media_steps WHERE token=? AND error=''", j.token)
-        .map((r) => r.kind + r.page),
+        .map((r) => (r.kind === 'skip' ? 'vision' : r.kind) + r.page),
     )
     const todo = tasks.filter((p) => !done.has(p.kind + p.page))
     s.run(
@@ -672,9 +673,19 @@ export class Processing {
     await this.read(row, signal)
     this.validate(j, signal)
     const steps = s.all(
-      "SELECT kind,page,body FROM kb_media_steps WHERE token=? AND error='' ORDER BY page,kind",
+      "SELECT kind,page,body FROM kb_media_steps WHERE token=? AND error='' AND kind<>'skip' ORDER BY page,kind",
       j.token,
     )
+    const skipped =
+      s.one("SELECT count(*) n FROM kb_media_steps WHERE token=? AND kind='skip'", j.token)?.n || 0
+    if (skipped && !steps.some((step) => step.body !== '[]')) {
+      s.run(
+        "UPDATE kb_media_jobs SET state='done',message=? WHERE token=?",
+        '已跳过 ' + skipped + ' 页，保留已有结果',
+        j.token,
+      )
+      return
+    }
     const ocrPages = new Set(q.ocrPages),
       empty = new Set(q.emptyPages),
       blanks = new Set(q.blankPages),
@@ -805,11 +816,16 @@ export class Processing {
         } else s.run('INSERT OR REPLACE INTO kb_extract VALUES(?,?,?,?)', l, id, revision, JSON.stringify(q))
         s.run(
           "UPDATE kb_media_jobs SET state='done',message=?,rev=? WHERE token=?",
-          blanks.size ? blanks.size + ' 页未识别出文字，请核对空白页或插图' : '已完成',
+          skipped
+            ? '已跳过 ' + skipped + ' 页'
+            : blanks.size
+              ? blanks.size + ' 页未识别出文字，请核对空白页或插图'
+              : '已完成',
           revision,
           j.token,
         )
-        s.run("DELETE FROM kb_media_steps WHERE token=? AND error=''", j.token)
+        // A quota wait or a later failure must not make a skipped page billable again.
+        s.run("DELETE FROM kb_media_steps WHERE token=? AND error='' AND kind<>'skip'", j.token)
         waitForQuota()
         if (issue) {
           const retry = errors.every((e) => /页识别失败/.test(e.error)) && j.attempts < 3
@@ -903,12 +919,15 @@ export class Processing {
   private list(l: string, source: string, id: string): Row[] {
     const rows = this.s.all(
       `SELECT p.id,p.libraryId,p.revision,p.sourceId,p.title,p.status,p.path,p.error,coalesce(json_extract(a.info,'$.quality'),e.meta) meta,
-       j.mode,j.token,j.state,j.done,j.total,j.errors,j.message FROM kb_items p
+       j.mode,j.token,j.state,j.done,j.total,j.errors,j.message,
+       (SELECT page FROM kb_media_steps WHERE token=j.token AND error=? LIMIT 1) uncertainPage
+       FROM kb_items p
        LEFT JOIN kb_candidates a ON a.libraryId=p.libraryId AND a.id=p.id
        LEFT JOIN kb_extract e ON e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision
        LEFT JOIN kb_media_jobs j ON j.l=p.libraryId AND j.doc=p.id AND j.rev=p.revision
        WHERE p.libraryId=? AND p.sourceId=? AND ${currentSQL} AND (?='' OR p.id=?)
        ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'failed' THEN 1 WHEN 'paused' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END, p.status DESC,p.title`,
+      uncertain,
       l,
       source,
       id,
@@ -1163,12 +1182,34 @@ export class Processing {
     if (doc && 'token' in i) check(rows[0]?.token === i.token, '任务已更新，请重试。')
     if (doc) check(rows.length && i.revision === doc.revision, '资料已更新，请刷新后重试')
     if (op === 'media.control') {
-      check(['pause', 'resume', 'retry', 'cancel'].includes(i.action), '无效操作')
+      check(['pause', 'resume', 'retry', 'cancel', 'skip'].includes(i.action), '无效操作')
+      if (i.action === 'skip') check(doc && rows[0].uncertainPage, '该请求已核对')
       let count = 0
       s.tx(() => {
         for (const row of rows) {
           if (!row.token || row.state === 'done') continue
-          if (i.action === 'cancel') {
+          if (row.uncertainPage && i.action !== 'pause') {
+            if (!id) continue
+            check(i.reviewed === row.token && ['skip', 'retry'].includes(i.action), uncertain)
+            check(['failed', 'paused'].includes(row.state), '任务已更新，请重试')
+            // Rotate the token so a second click can never authorize a subsequent lost response.
+            const token = uid()
+            if (i.action === 'skip') {
+              s.run(
+                "UPDATE kb_media_steps SET kind='skip',error='' WHERE token=? AND error=?",
+                row.token,
+                uncertain,
+              )
+            } else {
+              s.run('DELETE FROM kb_media_steps WHERE token=? AND error=?', row.token, uncertain)
+            }
+            s.run('UPDATE kb_media_steps SET token=? WHERE token=?', token, row.token)
+            s.run(
+              "UPDATE kb_media_jobs SET token=?,state='queued',attempts=0,message='' WHERE token=?",
+              token,
+              row.token,
+            )
+          } else if (i.action === 'cancel') {
             s.run('DELETE FROM kb_media_jobs WHERE token=?', row.token)
           } else {
             const pause = i.action === 'pause'
@@ -1179,11 +1220,6 @@ export class Processing {
             )
               continue
             if (i.action === 'retry') {
-              if (s.one('SELECT 1 FROM kb_media_steps WHERE token=? AND error=?', row.token, uncertain)) {
-                if (!id) continue
-                check(i.reviewed === row.token, uncertain)
-                s.run('DELETE FROM kb_media_steps WHERE token=? AND error=?', row.token, uncertain)
-              }
               this.resumeFailed(row.token)
             } else
               s.run(
@@ -1213,6 +1249,7 @@ export class Processing {
       check(doc && Number.isSafeInteger(i.page) && i.page > 0 && i.page <= 5000, '请选择有效的文档页')
       const q = this.quality(l, id, doc.revision)
       if (q?.pageCount) check(i.page <= q.pageCount, '页码超出有效范围')
+      if (mode === 'vision' && q && parsedBy(q, current.config, i.page)) return { count: 0, queued: false }
       if (mode === 'vision' && current.config.vision === 'missing' && q?.pageCount && !q.audit)
         check(
           visionCandidates(q, current.config, formatOf(doc.path)).includes(i.page),

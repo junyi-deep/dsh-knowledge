@@ -556,7 +556,7 @@ export function Processing({ call, sourceId, docId, refresh, onOpen, costs }: Pr
   const manage = (type: string, r?: Row) => {
     const Icon = glyphs[type],
       verb = actionNames[type]
-    if (type === 'retry' && r?.message?.includes('模型请求结果不明'))
+    if (type === 'retry' && r?.uncertainPage)
       return (
         <Btn tip={'核对「' + r.title + '」的模型请求'} onClick={() => ask({ review: r })}>
           <RotateCcw />
@@ -797,7 +797,23 @@ export function Processing({ call, sourceId, docId, refresh, onOpen, costs }: Pr
       )}
       {confirm?.review && (
         <div className="k-proc-form">
-          <span>{confirm.review.title} · 上次模型请求结果不明，再次发送可能重复收费。请核对账单。</span>
+          <span>
+            {confirm.review.title} · 第 {confirm.review.uncertainPage}{' '}
+            页请求结果不明，再次发送可能重复收费。请核对账单。
+          </span>
+          <Save
+            tip="已核对，跳过本次并继续后续页面"
+            run={async () => {
+              await act('media.control', {
+                ...target(confirm.review),
+                action: 'skip',
+                reviewed: confirm.review.token,
+              })
+              ask(undefined)
+            }}
+          >
+            跳过本次，继续后续页面
+          </Save>
           <Save
             tip="已核对，重新请求模型"
             run={async () => {
@@ -904,9 +920,9 @@ export function Processing({ call, sourceId, docId, refresh, onOpen, costs }: Pr
             </div>
             <div className="k-proc-row">
               {['running', 'queued', 'waiting'].includes(r.state) && manage('pause', r)}
-              {r.state === 'paused' && manage('resume', r)}
-              {r.state === 'failed' && manage('retry', r)}
-              {r.state && r.state !== 'done' && manage('cancel', r)}
+              {r.state === 'paused' && !r.uncertainPage && manage('resume', r)}
+              {(r.state === 'failed' || (r.state === 'paused' && r.uncertainPage)) && manage('retry', r)}
+              {r.state && !r.uncertainPage && r.state !== 'done' && manage('cancel', r)}
             </div>
           </div>
         ))}
