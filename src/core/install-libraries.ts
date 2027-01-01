@@ -261,7 +261,13 @@ function install(c: Catalog, l: string, lib: PortableLibrary, read: Read) {
 export function installLibraries(c: Catalog, libraries: PortableLibrary[], read: Read) {
   const s = c.s,
     ids = remap(libraries)
+  // A large migration inserts random UUIDs into multiple indexes in one
+  // transaction. Keep their hot pages resident while writing the new library.
+  // This is a per-connection hint. Restore it even on a rejected import.
+  const large = libraries.some((library) => library.documents.length >= 10000)
+  const previous = large ? s.one('PRAGMA main.cache_size')?.cache_size : undefined
   try {
+    if (previous !== undefined) s.db.exec('PRAGMA main.cache_size=-65536')
     s.tx(() => {
       for (const l of ids.values()) {
         check(!existsSync(s.paths.require('library', l)), '目标库目录已存在')
@@ -270,6 +276,7 @@ export function installLibraries(c: Catalog, libraries: PortableLibrary[], read:
     })
     return s.tx(() => libraries.map((lib) => install(c, ids.get(lib.id)!, lib, read)))
   } finally {
+    if (previous !== undefined) s.db.exec('PRAGMA main.cache_size=' + previous)
     recoverImports(s)
   }
 }
