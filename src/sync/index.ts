@@ -601,6 +601,17 @@ export function createSync(env: Environment) {
         : undefined,
     )
   }
+  function batchSummary(l: string, id: string) {
+    return db.one(
+      `SELECT count(*) AS total,count(*) FILTER(WHERE b.skipped IS NOT NULL) AS skipped,
+       count(*) FILTER(WHERE r.status='success') AS completed,
+       count(*) FILTER(WHERE r.status IN ('failed','canceled')) AS failed,
+       group_concat(DISTINCT b.skipped) AS reasons
+       FROM sync_batch_sources b LEFT JOIN sync_runs r ON r.id=b.runId WHERE b.libraryId=? AND b.batch=?`,
+      l,
+      id,
+    )
+  }
   function sourceTargets(l: string, x: Row) {
     ensure(db.sequence(l) === x.revision, '知识源已更新，请核对列表后再同步')
     return db.list('source', { ...x.filters, libraryId: l }, { except: [] }).items
@@ -815,15 +826,7 @@ export function createSync(env: Environment) {
           return { token: issue(l, 'source', { targets }), count: targets.length }
         }
         case 'source.summary':
-          return db.one(
-            `SELECT count(*) AS total,count(*) FILTER(WHERE b.skipped IS NOT NULL) AS skipped,
-            count(*) FILTER(WHERE r.status='success') AS completed,
-            count(*) FILTER(WHERE r.status IN ('failed','canceled')) AS failed,
-            group_concat(DISTINCT b.skipped) AS reasons
-            FROM sync_batch_sources b LEFT JOIN sync_runs r ON r.id=b.runId WHERE b.libraryId=? AND b.batch=?`,
-            l,
-            idField.parse(x.id),
-          )
+          return batchSummary(l, idField.parse(x.id))
         case 'source.preferences':
           return readPreferences(db, l, x)
         case 'source.removed':
@@ -837,7 +840,13 @@ export function createSync(env: Environment) {
                 )
               : [],
           }
-        case 'source.list':
+        case 'source.list': {
+          if (!x.batchId) return db.list(view, x)
+          const batchId = idField.parse(x.batchId)
+          // A terminal summary must describe the same revision the panel
+          // will use to submit its next filtered batch.
+          return db.tx(() => ({ ...db.list(view, x), batchId, summary: batchSummary(l, batchId) }))
+        }
         case 'schedule.list':
         case 'run.list':
         case 'run.history':
