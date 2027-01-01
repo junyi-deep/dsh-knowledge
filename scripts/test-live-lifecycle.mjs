@@ -74,6 +74,7 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await manage('移除')
   await click('查看回收站')
   await click('恢复「新版说明」')
+  await click('打开恢复的知识库')
   await click('打开「新版说明」')
   await page
     .locator('.k-reader')
@@ -171,6 +172,7 @@ await runSession(async function lifecycle({ page, click, field, button, fixture,
   await click('确认永久删除')
   await button('永久删除「付款说明」').waitFor({ state: 'hidden' })
   await click('恢复「新版说明」')
+  await click('打开恢复的知识库')
   await click('查看全部资料')
   await click('打开「新版说明」')
   await page

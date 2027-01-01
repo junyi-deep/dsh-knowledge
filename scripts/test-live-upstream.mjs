@@ -79,8 +79,12 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
   await click('查看知识源')
   await click('查看知识源详情 变更流')
   await click('移除知识源')
+  await page.getByText(/脚本停止执行/).waitFor()
+  await click('确认移除来源')
   await click('查看回收站')
   await click('恢复「上游资料」')
+  await click('打开恢复的知识库')
+  await click('查看全部资料')
   await click('打开「上游资料」')
   await page
     .locator('.k-reader')
@@ -148,6 +152,7 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
   await click('查看知识源')
   await click('查看知识源详情 远端分支')
   await click('移除知识源')
+  await button('撤销移除「远端分支」').waitFor()
   await click('知识库设置')
   await click('查看数据管理')
   await click('导出知识库')
@@ -172,6 +177,7 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
     .waitFor()
   await click('切换知识库')
   await click('上游有效性（副本）')
+  await click('查看全部资料')
   await click('打开「上游资料」')
   await page
     .locator('.k-reader')

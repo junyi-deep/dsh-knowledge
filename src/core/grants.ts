@@ -994,7 +994,8 @@ export function grantCall(s: Store, op: string, i: Row): Row {
       ...targets(s, session),
       recent: s
         .all(
-          "SELECT libraryId,max(used) t FROM kb_picker_recent WHERE kind<>'target' GROUP BY libraryId ORDER BY t DESC LIMIT 50",
+          `SELECT r.libraryId,max(r.used) t FROM kb_picker_recent r JOIN kb_libraries l ON l.id=r.libraryId
+           WHERE r.kind<>'target' AND l.deleted=0 GROUP BY r.libraryId ORDER BY t DESC LIMIT 50`,
         )
         .map((r) => r.libraryId),
       unfinished: s.all(

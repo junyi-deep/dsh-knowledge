@@ -1,4 +1,5 @@
 import {
+  accessSync,
   closeSync,
   constants,
   fstatSync,
@@ -13,7 +14,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { ancestor, check, syncDirectory } from './paths.ts'
 import { uid, required, hash, type Row, type Store } from './store.ts'
@@ -65,20 +66,19 @@ function openFile(path: string) {
   return openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
 }
 
-export function exportLibrary(s: Store, op: string, i: Row) {
-  const { data, paths } = snapshot(s, i.all === true ? undefined : required(i.libraryId))
-  validate(data)
-  const header = encode(data)
-  const bytes = data.files.reduce((n, file) => n + file.size, header.length)
-  const stamp = header.subarray(12, prefix).toString('hex')
-  if (op === 'transfer.estimate')
-    return {
-      bytes,
-      stamp,
-      libraries: data.libraries.length,
-      dependencies: data.libraries.flatMap((l) => l.sources.map((src) => src.config.name)),
-    }
-  check(stamp === i.stamp, '资料已变更，请重新核对导出范围')
+// The two directories are device preferences. They never travel with a library.
+export function transferDirectories(s: Store, reset?: string) {
+  if (reset === 'export' || reset === 'import') s.run('DELETE FROM kb_transfer_dirs WHERE kind=?', reset)
+  return Object.fromEntries(s.all('SELECT * FROM kb_transfer_dirs').map((r) => [r.kind, r.path]))
+}
+function remember(s: Store, kind: string, path: string) {
+  try {
+    s.run('INSERT OR REPLACE INTO kb_transfer_dirs VALUES(?,?)', kind, path)
+  } catch {
+    // Failure to store a preference must not retry a completed transfer.
+  }
+}
+function destination(s: Store, i: Row, bytes: number) {
   const path = required(i.path, 4096)
   check(isAbsolute(path), '请填写完整的导出目录')
   const dir = realpathSync(path)
@@ -89,6 +89,26 @@ export function exportLibrary(s: Store, op: string, i: Row) {
   for (const row of s.all("SELECT proof FROM sync_sources WHERE kind='local' AND deleted=0 AND proof<>''"))
     check(!ancestor(row.proof, dir), '请选择同步目录以外的位置，避免迁移文件被同步')
   room(dir, bytes)
+  accessSync(dir, constants.W_OK | constants.X_OK)
+  return dir
+}
+
+export function exportLibrary(s: Store, op: string, i: Row) {
+  const { data, paths } = snapshot(s, i.all === true ? undefined : required(i.libraryId))
+  validate(data)
+  const header = encode(data)
+  const bytes = data.files.reduce((n, file) => n + file.size, header.length)
+  const stamp = header.subarray(12, prefix).toString('hex')
+  if (op === 'transfer.estimate')
+    return {
+      available: i.path ? available(destination(s, i, bytes)) : undefined,
+      bytes,
+      stamp,
+      libraries: data.libraries.length,
+      dependencies: data.libraries.flatMap((l) => l.sources.map((src) => src.config.name)),
+    }
+  check(stamp === i.stamp, '资料已变更，请重新核对导出范围')
+  const dir = destination(s, i, bytes)
   const target = join(dir, '知识库-' + new Date().toISOString().slice(0, 10) + '-' + uid() + '.dshkb')
   const temp = target + '.part'
   const fd = openSync(temp, 'wx+', 0o600)
@@ -117,6 +137,7 @@ export function exportLibrary(s: Store, op: string, i: Row) {
     }
     linkSync(temp, target)
     syncDirectory(dir)
+    remember(s, 'export', required(i.path, 4096))
     return { path: target, bytes }
   } finally {
     unlinkSync(temp)
@@ -181,6 +202,7 @@ export function importLibrary(c: Catalog, op: string, i: Row) {
   const fd = openFile(path)
   try {
     const { data, offsets, stamp } = decode(fd)
+    accessSync(c.s.paths.require('root'), constants.W_OK | constants.X_OK)
     if (op === 'transfer.check')
       return {
         stamp,
@@ -199,11 +221,13 @@ export function importLibrary(c: Catalog, op: string, i: Row) {
     check(libraries.length, '请选择要导入的知识库')
     const bytes = libraries.reduce((n, l) => n + estimate(l), 0)
     room(c.s.paths.root, bytes)
-    return installLibraries(c, libraries, (file) => {
+    const installed = installLibraries(c, libraries, (file) => {
       const value = readBytes(fd, offsets.get(file.hash)!, file.size)
       check(createHash('sha256').update(value).digest('hex') === file.hash, '导入期间文件已更改')
       return value
     })
+    remember(c.s, 'import', dirname(path))
+    return installed
   } finally {
     closeSync(fd)
   }

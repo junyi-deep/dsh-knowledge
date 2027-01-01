@@ -473,7 +473,7 @@ export function documentChoices(s: Store, i: Row) {
     .toLowerCase()
     .slice(0, 256)
   const project = i.kind === 'project'
-  const where = project
+  let where = project
     ? `FROM kb_projects pr JOIN kb_items p USING(libraryId,id,sourceId)
     JOIN kb_libraries l ON l.id=p.libraryId AND l.deleted=0
     JOIN sync_sources a ON a.libraryId=l.id AND a.id=p.sourceId AND a.deleted=0
@@ -483,6 +483,10 @@ export function documentChoices(s: Store, i: Row) {
       AND (p.sourceId='manual' OR a.id IS NOT NULL)
       AND (instr(lower(${title}),?) OR instr(lower(l.name),?) OR instr(lower(a.name),?))`
   const args = [term, term, term]
+  if (i.id) {
+    where += ' AND p.libraryId=? AND ' + (project ? 'pr.projectId' : 'p.id') + '=?'
+    args.push(required(i.libraryId), required(i.id))
+  }
   const total = s.one(
     'SELECT ' + (project ? 'count(DISTINCT pr.projectId)' : 'count(*)') + ' n ' + where,
     ...args,
@@ -506,7 +510,8 @@ export function documentChoices(s: Store, i: Row) {
 
 // Replacing the upstream location or branch must not transfer a single-file
 // exception to the new material. A rename or schedule edit keeps its identity.
-export function forgetReplacedSource(s: Store, l: string, id: string) {
+export function forgetReplacedSource(s: Store, l: string, id: string, preview = false) {
+  const affected: unknown[] = []
   // Remove direct grants as well as picks. Whole-library and tag scopes
   // continue to follow their own rules. Never promote a narrowed manager.
   const narrow = (serialized: string) => {
@@ -523,6 +528,10 @@ export function forgetReplacedSource(s: Store, l: string, id: string) {
   for (const row of s.all('SELECT * FROM kb_session_scope WHERE libraryId=?', l)) {
     const scope = narrow(row.scope)
     if (!scope) continue
+    if (preview) {
+      affected.push(['session', row.session, row.scope])
+      continue
+    }
     s.run('UPDATE kb_session_scope SET scope=? WHERE libraryId=? AND session=?', scope, l, row.session)
     s.run('UPDATE kb_grants SET version=version+1 WHERE libraryId=? AND session=?', l, row.session)
     bumpSession(s, row.session)
@@ -532,12 +541,17 @@ export function forgetReplacedSource(s: Store, l: string, id: string) {
     l,
   )) {
     const scope = narrow(row.scope)
-    if (scope) s.run('UPDATE kb_client_scope SET scope=? WHERE clientId=?', scope, row.clientId)
+    if (preview && scope) affected.push(['client', row.clientId, row.scope])
+    else if (scope) s.run('UPDATE kb_client_scope SET scope=? WHERE clientId=?', scope, row.clientId)
   }
   for (const row of s.all('SELECT * FROM kb_session_picks WHERE libraryId=?', l)) {
     const picks: Picked[] = JSON.parse(row.picks)
     const keep = picks.filter((p) => (p.kind === 'source' ? p.id !== id : p.sourceId !== id))
     if (keep.length === picks.length) continue
+    if (preview) {
+      affected.push(['picks', row.session, row.picks])
+      continue
+    }
     if (keep.length)
       s.run(
         'UPDATE kb_session_picks SET picks=? WHERE libraryId=? AND session=?',
@@ -549,6 +563,7 @@ export function forgetReplacedSource(s: Store, l: string, id: string) {
     s.run('UPDATE kb_grants SET version=version+1 WHERE libraryId=? AND session=?', l, row.session)
     bumpSession(s, row.session)
   }
+  return affected.length ? hash(JSON.stringify(affected)) : ''
 }
 
 // No readers are added during intake. A dynamic whole-library grant or an

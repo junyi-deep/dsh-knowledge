@@ -93,7 +93,7 @@ export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Prop
     })
   }
   async function undo(item: Entry) {
-    await call('source.change', {
+    const reply = await call('source.change', {
       libraryId: await ensure(),
       id: item.result!.id,
       expectedRevision: item.result!.revision,
@@ -101,6 +101,7 @@ export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Prop
       confirmed: true,
       requestId: crypto.randomUUID(),
     })
+    if (reply.removal) throw Error('来源授权已变化，请在知识源详情核对后移除。')
     set({ ...item, state: 'undone' })
     changed?.()
   }

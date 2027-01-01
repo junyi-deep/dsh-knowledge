@@ -11,7 +11,7 @@ import {
   RotateCcw,
 } from 'lucide-react'
 import { Btn, Input, Modal } from '../ui'
-import { useData, type PanelProps, type Shared } from './common'
+import { size, useData, type PanelProps, type Shared } from './common'
 
 type Props = Pick<PanelProps, 'call' | 'pickDirectory'> &
   Pick<Shared, 'notify' | 'refresh' | 'epoch'> & {
@@ -73,12 +73,6 @@ const fields = {
   library: { label: '本库目录', reset: '恢复本库跟随全局目录', Icon: Library },
 }
 
-function size(n: number) {
-  if (!Number.isFinite(n) || n < 0) return '未知'
-  const i = n ? Math.min(4, Math.floor(Math.log(n) / Math.log(1024))) : 0
-  return Number((n / 1024 ** i).toFixed(1)) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]
-}
-
 function Migration({
   call,
   pickDirectory,
@@ -118,6 +112,7 @@ function Migration({
         return
       }
       if (action === 'preview') {
+        previousPath.current = path
         if (!revision) throw new Error('请刷新存储统计后重试。')
         if (!reset && !/^(?:\/|[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(path))
           throw new Error('请填写完整的绝对目录，或使用文件夹按钮选择目录。')
@@ -140,6 +135,22 @@ function Migration({
       fail(action === 'pick' ? message + ' 也可以手动填写目录。' : message)
       if (action === 'move' || action === 'preview') {
         setPlan(undefined)
+        if (action === 'move' && /预览已失效|资料已有变动|存储配置已变化/.test(message)) {
+          try {
+            const status = await call('storage.status', target)
+            setPlan(
+              await call('storage.preview', {
+                scope,
+                ...target,
+                path: reset ? '' : path,
+                revision: status.revision,
+              }),
+            )
+            fail('已更新迁移预览，请重新核对。')
+          } catch (err) {
+            fail(err instanceof Error ? err.message : message)
+          }
+        }
         reload()
       }
     } finally {
@@ -153,7 +164,19 @@ function Migration({
       void run('preview')
     }
   }, [])
+  // A completed directory entry can be previewed without a separate click.
+  // Leave the editable path in place until the user pauses or presses Enter.
+  const previousPath = useRef('')
+  useEffect(() => {
+    if (stage || reset || plan || !path || !revision || previousPath.current === path) return
+    const timer = setTimeout(() => {
+      previousPath.current = path
+      void run('preview')
+    }, 800)
+    return () => clearTimeout(timer)
+  }, [path, stage, reset, plan, revision])
   function back() {
+    previousPath.current = path
     if (busy.current) return
     setPlan(undefined)
     setReset(false)
@@ -362,6 +385,24 @@ function Details({ status, call, reload }: { status: Status; call: Props['call']
   const [result, report] = useState('')
   const [busy, setBusy] = useState(false)
   const [filter, search] = useState('')
+  const summary = new Map(
+    ['资料原件', '正文与索引', '缓存', '回收站', '组件与模型', '其他'].map((label) => [label, 0]),
+  )
+  for (const row of status.details) {
+    const label =
+      row.kind === '托管回收站'
+        ? '回收站'
+        : row.kind === '原件与离线副本'
+          ? '资料原件'
+          : row.kind === '组件与模型'
+            ? '组件与模型'
+            : /正文|索引/.test(row.kind)
+              ? '正文与索引'
+              : /缓存|暂存/.test(row.kind)
+                ? '缓存'
+                : '其他'
+    summary.set(label, summary.get(label)! + row.bytes)
+  }
   const rows = status.details.filter((row) =>
     [row.kind, row.library, row.source, row.path]
       .join(' ')
@@ -382,12 +423,20 @@ function Details({ status, call, reload }: { status: Status; call: Props['call']
   }
   return (
     <section className="k-usage">
+      <dl className="k-storage-summary">
+        {[...summary].map(([label, bytes]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{size(bytes)}</dd>
+          </div>
+        ))}
+      </dl>
       <div className="k-storage-label">
         <Btn tip={open ? '收起空间明细' : '查看空间明细'} aria-expanded={open} onClick={() => show(!open)}>
           <ChevronDown />
           空间明细
         </Btn>
-        <span>可释放 {size(status.releasable)}</span>
+        <span>可安全释放 {size(status.releasable)}</span>
         <Btn tip="清理无引用数据" onClick={clean} disabled={busy} disabledReason="正在处理存储操作">
           {busy ? '正在核对…' : '立即清理'}
         </Btn>
@@ -443,6 +492,7 @@ function Details({ status, call, reload }: { status: Status; call: Props['call']
 
 export function Storage(props: Props) {
   const { call, epoch, libraryId, notify, refresh } = props
+  const [locations, reveal] = useState(false)
   const [selection, select] = useState<Selection>()
   const [warning, warn] = useState('')
   const [attempt, increment] = useState(0)
@@ -540,26 +590,38 @@ export function Storage(props: Props) {
           {props.section !== 'library' && (
             <>
               <Details status={status} call={call} reload={reload} />
-              <section>
-                <h3>全局存储</h3>
-                {directory('root', status.root, status.sharedBytes, !!status.custom.root)}
-                {directory('cache', status.cache, status.cacheBytes, !!status.custom.cache)}
-                <p className="k-hint">
-                  全局数据目录存放共享 SQLite 数据库。新库和缓存默认跟随它迁移。旧版备份留在原位置。
-                </p>
-              </section>
-              {current && (
-                <section>
-                  <h3>当前库 · {current.name}</h3>
-                  {directory('library', current.path, current.bytes, current.custom, current.offline)}
-                  {current.offline ? (
-                    <p role="alert" className="k-danger">
-                      请重新连接原磁盘。此库暂时离线，其他在线库仍可使用。
+              <Btn
+                tip={locations ? '收起存储位置' : '查看存储位置与移动目录'}
+                aria-expanded={locations}
+                onClick={() => reveal(!locations)}
+              >
+                <ChevronDown />
+                存储位置与移动目录
+              </Btn>
+              {locations && (
+                <>
+                  <section>
+                    <h3>全局存储</h3>
+                    {directory('root', status.root, status.sharedBytes, !!status.custom.root)}
+                    {directory('cache', status.cache, status.cacheBytes, !!status.custom.cache)}
+                    <p className="k-hint">
+                      全局数据目录存放共享 SQLite 数据库。新库和缓存默认跟随它迁移。旧版备份留在原位置。
                     </p>
-                  ) : (
-                    <p className="k-hint">库目录存放 Markdown、提取文本、托管原件及本地全文索引。</p>
+                  </section>
+                  {current && (
+                    <section>
+                      <h3>当前库 · {current.name}</h3>
+                      {directory('library', current.path, current.bytes, current.custom, current.offline)}
+                      {current.offline ? (
+                        <p role="alert" className="k-danger">
+                          请重新连接原磁盘。此库暂时离线，其他在线库仍可使用。
+                        </p>
+                      ) : (
+                        <p className="k-hint">库目录存放 Markdown、提取文本、托管原件及本地全文索引。</p>
+                      )}
+                    </section>
                   )}
-                </section>
+                </>
               )}
               <LibraryUsage libraries={status.libraries} />
               <p className="k-hint">
@@ -606,7 +668,10 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
   const insufficient = !!checked && requested >= checked.available
   const [files, offer] = useState<string[]>([])
   const [mode, setMode] = useState('')
-  const [path, setPath] = useState('')
+  const [attempt, reload] = useState(0)
+  const directories = useData(call, 'transfer.directories', {}, attempt)
+  const [draft, setPath] = useState<string>()
+  const path = draft ?? directories.value?.[mode] ?? ''
   const [all, setAll] = useState(!libraryId)
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
@@ -615,7 +680,8 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
   const { value: plan, error: previewError } = useData(
     call,
     mode === 'export' ? 'transfer.estimate' : '',
-    scope,
+    { ...scope, path, query: path },
+    attempt,
   )
   function start(next: string) {
     setMode(next)
@@ -623,7 +689,7 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
     choose('')
     offer([])
     fail('')
-    setPath('')
+    setPath(undefined)
     report('')
     showLibraries([])
     setAll(!libraryId)
@@ -632,18 +698,29 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
     setBusy(true)
     fail('')
     try {
+      if (action === 'forget') {
+        setPath('')
+        offer([])
+        await call('transfer.directories', { reset: mode })
+        reload((n) => n + 1)
+        return
+      }
       if (action === 'pick') {
         const dir = await pickDirectory()
         if (dir) setPath(dir)
         return
       }
-      if (action === 'find') {
-        const dir = await pickDirectory()
+      if (action === 'find' || action === 'browse') {
+        const dir = action === 'find' ? path : await pickDirectory()
         if (!dir) return
         const names: string[] = await call('transfer.list', { path: dir })
+        setPath(dir)
         offer(names)
         if (!names.length) fail('所选目录没有 .dshkb 文件。')
-        if (names.length === 1) setPath(names[0])
+        if (names.length === 1) {
+          setPath(names[0])
+          inspect(await call('transfer.check', { path: names[0] }))
+        }
         return
       }
       if (action === 'check') {
@@ -657,6 +734,7 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
           selected,
           confirmed: true,
         })
+        reload((n) => n + 1)
         showLibraries(reply)
         refresh()
         const sources = reply.flatMap((r) => r.sources)
@@ -676,17 +754,58 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
         return
       }
       const value = await call('transfer.export', { ...scope, path, stamp: plan.stamp })
+      reload((n) => n + 1)
       report('已导出至 ' + value.path)
       setMode('')
     } catch (e) {
+      if (action === 'export') reload((n) => n + 1)
+      if (action === 'import') {
+        inspect(undefined)
+        try {
+          const fresh = await call('transfer.check', { path })
+          if (selected && !fresh.libraries.some((l: { id: string }) => l.id === selected)) choose('')
+          inspect(fresh)
+        } catch {
+          choose('')
+        }
+      }
       fail(e instanceof Error ? e.message : '操作未完成，请重试。')
     } finally {
       setBusy(false)
     }
   }
+  useEffect(() => {
+    if (mode !== 'import' || busy || checked || error || !draft?.endsWith('.dshkb')) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      call('transfer.check', { path: draft }, controller.signal).then(
+        (value) => {
+          if (!controller.signal.aborted) inspect(value)
+        },
+        (err) => {
+          if (!controller.signal.aborted) fail(err.message)
+        },
+      )
+    }, 800)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [mode, draft, busy, checked, error, call])
+  const resetDirectory = directories.value?.[mode] && (
+    <Btn
+      className="icon"
+      tip={'恢复自动选择' + (mode === 'export' ? '导出' : '导入') + '目录'}
+      disabled={busy}
+      disabledReason="正在处理迁移文件"
+      onClick={() => run('forget')}
+    >
+      <RotateCcw />
+    </Btn>
+  )
   return (
     <section>
-      <h3>数据迁移</h3>
+      <h3>导入与导出</h3>
       <div className="k-inline">
         <Btn tip="导入知识库" onClick={() => start('import')}>
           导入知识库
@@ -772,18 +891,26 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
                   placeholder="填写 .dshkb 路径或选择所在文件夹"
                   readOnly={busy}
                 />
+                {resetDirectory}
                 <Btn
                   className="icon"
                   tip="选择迁移文件所在目录"
                   disabled={busy}
                   disabledReason="正在处理存储操作"
-                  onClick={() => run('find')}
+                  onClick={() => run('browse')}
                 >
                   <FolderOpen />
                 </Btn>
               </div>
               {files.length > 1 && (
-                <select aria-label="选择迁移文件" value={path} onChange={(e) => setPath(e.target.value)}>
+                <select
+                  aria-label="选择迁移文件"
+                  value={path}
+                  onChange={(e) => {
+                    setPath(e.target.value)
+                    fail('')
+                  }}
+                >
                   <option value="">选择迁移文件</option>
                   {files.map((file) => (
                     <option key={file} value={file}>
@@ -815,7 +942,7 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
               className="primary"
               disabled={busy || !path || insufficient}
               disabledReason={busy ? '正在检查或导入资料' : !path ? '请选择迁移文件' : '可用空间不足'}
-              onClick={() => run(checked ? 'import' : 'check')}
+              onClick={() => run(checked ? 'import' : path.endsWith('.dshkb') ? 'check' : 'find')}
             >
               {busy ? '正在处理…' : checked ? '确认导入' : '检查迁移文件'}
             </Btn>
@@ -841,6 +968,7 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
               <p>
                 {plan.libraries} 个库 · 预计 {size(plan.bytes)} · 写入时需临时空间 {size(plan.bytes)}
               </p>
+              {plan.available != null && <p>目标可用 {size(plan.available)}</p>}
               {plan.dependencies.length > 0 && (
                 <p className="k-hint">
                   需重连 {plan.dependencies.length} 个来源（{plan.dependencies.slice(0, 6).join('、')}
@@ -853,10 +981,14 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
             <Input
               aria-label="导出目录"
               value={path}
-              onChange={(e) => setPath(e.target.value)}
+              onChange={(e) => {
+                setPath(e.target.value)
+                fail('')
+              }}
               placeholder="选择或填写导出目录"
               readOnly={busy}
             />
+            {resetDirectory}
             <Btn
               className="icon"
               tip="选择导出目录"

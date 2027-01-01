@@ -145,6 +145,7 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
   await button('上游有效性').waitFor()
   assert.equal(await button('其他库（副本）').count(), 0)
   await click('上游有效性（副本）')
+  await click('查看全部资料')
   await click('打开「上游资料」')
   await page
     .locator('.k-reader')

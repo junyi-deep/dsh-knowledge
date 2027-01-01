@@ -400,6 +400,26 @@ export function createSync(env: Environment) {
     ensure(x.action !== 'enable' || old.proof, '请先重新检查并保存该来源')
     if (del) {
       ensure(x.confirmed === true, '请确认移除来源')
+      const impact = env.removalImpact?.(l, x.id)
+      const script = old.config.kind === 'wiki'
+      if (impact?.grants || impact?.vision || script) {
+        const signature = digest(JSON.stringify([l, x.id, old.revision, impact, script]))
+        if (x.reviewed !== signature)
+          return {
+            removal: {
+              signature,
+              name: old.config.name,
+              message: [
+                impact?.grants && '会话或连接的单独授权将撤销，撤销移除也不会恢复这些权限。',
+                script && '脚本停止执行，恢复后需重新授权。',
+                impact?.vision && '自动发送图片的授权将撤销。',
+                '5 分钟内可恢复资料、安全偏好和计划。外部原件保留。',
+              ]
+                .filter(Boolean)
+                .join(''),
+            },
+          }
+      }
       if (env.removeSource) env.removeSource(l, x.id)
       else {
         for (const doc of db.rows(
@@ -775,7 +795,8 @@ export function createSync(env: Environment) {
           return {
             items: env.undoSource
               ? db.rows(
-                  'SELECT id,name,removed FROM kb_removed_sources WHERE libraryId=? AND removed>? ORDER BY removed DESC',
+                  `SELECT r.id,r.name,r.removed,s.kind FROM kb_removed_sources r JOIN sync_sources s USING(id,libraryId)
+                   WHERE r.libraryId=? AND r.removed>? ORDER BY r.removed DESC`,
                   l,
                   Date.now() - undoWindow,
                 )
