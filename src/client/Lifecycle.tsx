@@ -87,7 +87,7 @@ export function Lifecycle({ data: d, call, refresh, notify, close, noExternal }:
         tip="管理资料有效性与收录"
         items={[
           ...(d.selectedRevision && d.status === 'available'
-            ? session.items({ kind: 'doc', id: d.id, revision: d.selectedRevision })
+            ? session.items({ kind: 'doc', id: d.id, revision: d.selectedRevision, noExternal })
             : []),
           ...(d.selectedRevision && d.sourceId === 'manual'
             ? [
