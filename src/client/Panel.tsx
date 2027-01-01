@@ -74,13 +74,15 @@ const states: Row = {
 }
 const status: Row = { ...lifecycleLabels, error: '解析失败', missing: '已缺失' }
 const contents: Row = { all: '全部', docs: '文档', code: '代码' }
-function TagManager({ call, epoch, refresh, choose, notify }: Shared & { choose: (v: Row) => void }) {
+function TagManager({ call, lib, refresh, choose, notify }: Shared & { choose: (v: Row) => void }) {
   const [q, set] = useState(''),
     [edit, show] = useState<Row>(),
     [merge, select] = useState<Row>(),
     [dest, to] = useState<Row>()
   const [analyze, showAnalysis] = useState(false)
-  const { items, pager, loading, page } = usePages(call, 'tag.list', { query: q, limit: 30 }, epoch)
+  // Index progress polls don't invalidate a tag cursor. Only a new catalog
+  // revision or a query change should take the user back to the first page.
+  const { items, pager, loading, page } = usePages(call, 'tag.list', { query: q, limit: 30 }, lib.seq)
   async function submit(t: Row, props: Row) {
     await call(props.target ? 'tag.merge' : 'tag.save', { id: t.id, expectedRevision: t.version, ...props })
     show(undefined)

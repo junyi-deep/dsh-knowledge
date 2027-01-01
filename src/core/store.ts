@@ -362,6 +362,10 @@ export class Store {
       unlinkSync(tmp)
       throw error
     }
+    // The successful rename consumed the private staging path. Keeping
+    // thousands of empty tickets forces repeated full cleanup scans after
+    // a bulk import. Keep the destination ticket until its revision commits.
+    this.run('DELETE FROM kb_retired_files WHERE file=?', stage)
   }
   write(l: string, id: string, revision: string, kind: string, body: string) {
     const sub = join('libraries', l, kind === 'doc' ? 'excerpts' : 'wiki')
