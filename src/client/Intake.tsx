@@ -23,7 +23,8 @@ type UploadProps = {
   files?: File[]
   close: () => void
   done: (l: string, r: Row) => void
-  paste: () => void
+  paste: (libraryId?: string) => void
+  background?: (id: string) => void
   source: (libraryId: string, initialSource: string) => void
 }
 export function Intake({
@@ -33,6 +34,7 @@ export function Intake({
   close,
   done,
   paste,
+  background,
   source,
   pickDirectory,
   changed,
@@ -42,7 +44,9 @@ export function Intake({
   const [duplicates, countReuse] = useState(0)
   const chain = useRef(Promise.resolve())
   const dropped = useRef(false)
-  const pending = useData(call, lib ? 'import.pending' : '', {}, epoch)
+  const [published, publish] = useState<string | undefined>(lib?.id)
+  const dismissed = useRef(false)
+  const pending = useData(call, published ? 'import.pending' : '', { libraryId: published }, epoch)
   const [state, set] = useState<Row>({})
   const [busy, wait] = useState(false)
   const [failed, errors] = useState<string[]>([])
@@ -56,9 +60,7 @@ export function Intake({
   const creating = useRef<Promise<string> | null>(null)
   const ensure = async (): Promise<string> => {
     if (library.current) return library.current
-    creating.current ??= call('library.create', { name: '个人资料', requestId: crypto.randomUUID() }).then(
-      (r) => r.id,
-    )
+    creating.current ??= call('intake.reserve').then((r) => r.id)
     try {
       return (library.current = await creating.current)
     } finally {
@@ -66,6 +68,11 @@ export function Intake({
     }
   }
   const openSource = async (id: string) => source(await ensure(), id)
+  function committed() {
+    publish(library.current)
+    if (dismissed.current && library.current && !lib) background?.(library.current)
+    changed?.()
+  }
   // Each selection appends one job. A second selection never replaces
   // the first, and a transfer never consumes a draft from the source form.
   function enqueue(batch: File[], approved?: { media?: Row; notice: string }) {
@@ -110,7 +117,7 @@ export function Intake({
             if (!c.signal.aborted) errors((old) => [...old, file.name + ' · ' + e.message])
           }
         }
-        if (received) changed?.()
+        if (received) committed()
       })
       .catch((e: any) => {
         if (!c.signal.aborted) errors((old) => [...old, e.message])
@@ -134,14 +141,9 @@ export function Intake({
       title="添加资料"
       className="reading k-intake"
       close={() => {
-        if (library.current && !lib) done(library.current, {})
-        else if (creating.current) {
-          close()
-          void creating.current.then(
-            (l) => done(l, {}),
-            () => {},
-          )
-        } else close()
+        dismissed.current = true
+        if (published && !lib) done(published, {})
+        else close()
       }}
       description={
         '文件保存在「' +
@@ -162,7 +164,7 @@ export function Intake({
                 className="icon ml-auto"
                 tip={'忽略未接收的「' + file.name + '」'}
                 run={async () => {
-                  await call('import.dismiss', file)
+                  await call('import.dismiss', { ...file, libraryId: published })
                   reload((n) => n + 1)
                 }}
               >
@@ -261,11 +263,11 @@ export function Intake({
         call={call}
         pickDirectory={pickDirectory}
         ensure={ensure}
-        changed={changed}
+        changed={committed}
       />
       {!busy && (
         <div className="k-inline">
-          <Btn tip="粘贴文字作为原始资料" onClick={paste}>
+          <Btn tip="粘贴文字作为原始资料" onClick={() => paste(published)}>
             <Clipboard />
             粘贴文字
           </Btn>

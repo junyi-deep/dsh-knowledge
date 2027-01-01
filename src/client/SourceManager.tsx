@@ -585,7 +585,7 @@ type EditorProps = {
   done: (id: string, run?: boolean, existing?: boolean) => void
   pick: Props['pickDirectory']
 }
-function SourceForm({ row, call, close, done, pick }: EditorProps) {
+export function SourceForm({ row, call, close, done, pick }: EditorProps) {
   const [c, set] = useState<Row>(
     row.config ? { content: 'docs', codeGraph: true, codeSemantic: false, ...row.config } : baseConfig,
   )

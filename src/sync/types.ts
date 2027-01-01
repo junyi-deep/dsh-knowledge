@@ -102,6 +102,7 @@ export type Environment = {
   privateDirs?: () => string[]
   openFile?: (file: string, signal: AbortSignal) => Promise<void>
   exposure?: (l: string) => { notice: string; signature: string } | undefined
+  publishLibrary?: (id:string)=>void
   hasLibrary: (id: string) => boolean
   resolveCredential: (ref: string) => Promise<string | undefined>
   retryMedia?: (l: string, source: string) => number

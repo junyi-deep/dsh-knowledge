@@ -346,6 +346,7 @@ export function createSync(env: Environment) {
         env.sourceEdited?.(source, old)
       }
     } else {
+      env.publishLibrary?.(l)
       db.run(
         'INSERT INTO sync_sources(id,libraryId,name,kind,config,proof,enabled,updated) VALUES(?,?,?,?,?,?,?,?)',
         id,

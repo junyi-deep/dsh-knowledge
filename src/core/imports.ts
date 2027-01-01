@@ -79,7 +79,8 @@ export function initIntake(s: Store) {
       s.db.exec(
         'DROP TRIGGER IF EXISTS intake_drop; ALTER TABLE kb_intake_pending RENAME TO kb_intake_legacy;',
       )
-    s.db.exec(`CREATE TABLE IF NOT EXISTS kb_intake_stage(path TEXT PRIMARY KEY,identity TEXT);
+    s.db.exec(`CREATE TEMP TABLE IF NOT EXISTS kb_first(id TEXT PRIMARY KEY,session TEXT,created INTEGER);
+      CREATE TABLE IF NOT EXISTS kb_intake_stage(path TEXT PRIMARY KEY,identity TEXT);
       CREATE TABLE IF NOT EXISTS kb_intake_pending(entryId TEXT PRIMARY KEY,l TEXT,name TEXT,size INTEGER,added INTEGER,session TEXT);
       CREATE INDEX IF NOT EXISTS kb_intake_session ON kb_intake_pending(session,l,added);
       CREATE TRIGGER IF NOT EXISTS intake_drop AFTER UPDATE OF deleted ON kb_libraries WHEN NEW.deleted=1
@@ -91,6 +92,9 @@ export function initIntake(s: Store) {
   })
 }
 export function sweepUploads(s: Store) {
+  s.run(
+    'DELETE FROM kb_intake_pending WHERE NOT EXISTS(SELECT 1 FROM kb_libraries WHERE id=kb_intake_pending.l)',
+  )
   for (const row of s.all('SELECT path FROM kb_intake_stage')) clearStage(s, row.path)
 }
 function temp(s: Store) {
@@ -123,7 +127,7 @@ function duplicate(s: Store, l: string, hash: string, format: string) {
 async function collect(
   catalog: Catalog,
   l: string,
-  t: { name: string; dir: string; entryId?: string },
+  t: { name: string; dir: string; entryId?: string; session?: { sessionId: string } },
   file: string,
   signal: AbortSignal,
   previous?: Row,
@@ -191,12 +195,13 @@ async function collect(
   if (!previous && !update && !prior) {
     // Commit the verified original and a durable parser intent together.
     // On restart refreshParsers sees a marker that cannot match a parser.
-    s.lib(l)
+    if (!catalog.reserved(l, t.session?.sessionId)) s.lib(l)
     // This is the final synchronous boundary before publishing the original.
     // A changed grant or a newly shared library must stop the pending upload.
     receipt?.check()
     storeOriginal()
     previous = s.tx(() => {
+      catalog.publishLibrary(l, t.session?.sessionId)
       s.run('INSERT INTO kb_imports VALUES(?,?,?,?,?)', l, id, hash, format, bytes.length)
       catalog.ingest({
         ...item,

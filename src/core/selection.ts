@@ -58,6 +58,10 @@ export function uploadTarget(c: Catalog, i: Row) {
   guard(sessionOptions(s, session), i)
   const { libraries, target } = targets(s, session)
   const id = i.libraryId || target
+  if (id && c.reserved(id, session)) {
+    if (libraries.length) fail('保存位置已变化，请重新选择私有库')
+    return { id }
+  }
   if (id) {
     const library = libraries.find((r) => r.id === id)
     if (!library) fail('资料库的共享或处理设置已变更，请重新选择私有库')
@@ -70,10 +74,7 @@ export function uploadTarget(c: Catalog, i: Row) {
     return library
   }
   if (libraries.length) fail('请选择保存资料的知识库')
-  let name = '个人资料',
-    n = 2
-  while (s.one('SELECT 1 FROM kb_libraries WHERE name=?', name)) name = '个人资料 ' + n++
-  return c.tax('library.create', { name })
+  return c.reserveLibrary(session)
 }
 
 const idSchema = z.string().min(1).max(512)
