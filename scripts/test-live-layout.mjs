@@ -134,6 +134,26 @@ await runSession(
     await button('返回会话').waitFor()
     const panel = page.locator('.k-app:visible')
     await button('选标签').waitFor()
+    async function checkPanel(width, height = 720) {
+      await page.setViewportSize({ width, height })
+      const narrow = width <= 740
+      // DSH can mount the narrow navigation before its desktop sidebar disappears.
+      // Never add that transient sidebar width to a narrow viewport.
+      if (!narrow) {
+        const sidebar = await until(
+          () => panel.evaluate((el) => el.clientWidth > 0 && innerWidth - el.clientWidth),
+          '等待 DSH 桌面侧栏',
+        )
+        await page.setViewportSize({ width: width + sidebar, height })
+      }
+      await until(() => panel.evaluate((el, w) => el.clientWidth === w, width), '面板宽度错误 ' + width)
+      const nav = button(narrow ? '打开知识库导航' : '收起知识库导航')
+      await fits(nav, '知识库导航')
+      await fits(panel, '知识库面板')
+      await fits(panel.locator('.k-settings'), '会话设置')
+      await fits(button('返回会话'), '返回会话')
+      return nav
+    }
     for (const colorScheme of ['dark', 'light']) {
       await page.emulateMedia({ colorScheme })
       await until(
@@ -141,27 +161,11 @@ await runSession(
         '主题未生效',
       )
       for (const width of widths) {
-        // At desktop widths DSH reserves a sidebar. Measure the actual panel, then compensate.
-        await page.setViewportSize({ width, height: 720 })
-        const nav = button(width <= 740 ? '打开知识库导航' : '收起知识库导航')
-        await nav.waitFor()
-        await until(() => panel.evaluate((el) => el.clientWidth > 0), '等待面板')
-        const sidebar = await panel.evaluate((el) => innerWidth - el.clientWidth)
-        if (sidebar) await page.setViewportSize({ width: width + sidebar, height: 720 })
-        await until(() => panel.evaluate((el, w) => el.clientWidth === w, width), '面板宽度错误 ' + width)
-        await fits(panel, '知识库面板')
-        await fits(panel.locator('.k-settings'), '会话设置')
-        await fits(button('返回会话'), '返回会话')
-        await fits(nav, '知识库导航')
+        await checkPanel(width)
         await shot('settings-' + colorScheme + '-' + width)
       }
     }
-    await page.setViewportSize({ width: 320, height: 680 })
-    // Wait for DSH to release the desktop sidebar before zooming the narrow panel.
-    const toggle = button('打开知识库导航')
-    await toggle.waitFor()
-    await until(() => panel.evaluate((el) => el.clientWidth === 320), '缩放前面板未切换到 320 px')
-    await fits(toggle, '缩放前知识库导航')
+    const toggle = await checkPanel(320, 680)
     // Pinch zoom changes the visual viewport independently of CSS reflow or DPR.
     const session = await page.context().newCDPSession(page)
     await session.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 })
