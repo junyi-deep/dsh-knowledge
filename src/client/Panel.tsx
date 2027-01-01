@@ -228,6 +228,7 @@ function Workspace(
   }, [info.value, refresh, props.active])
   const [backToSource, returnSource] = useState(false)
   const [sourceEntry, startSource] = useState<string | undefined>(props.initial?.initialSource)
+  const [watchModels, watchModelSettings] = useState(false)
   const [settingsTab, selectSettingsTab] = useState(sessionId ? '使用权限' : '基本信息')
   const [destination, setView] = useState(
       sessionId
@@ -294,12 +295,16 @@ function Workspace(
   // Synchronization can update the list in the background. Keep open editors stable.
   const watch =
     props.active &&
-    (listing || view === 'source' || view === 'search') &&
+    (listing || view === 'source' || view === 'search' || watchModels) &&
     !target &&
     !dialog &&
     !drawer &&
     !full
   const sequence = info.value?.seq
+  // Reading a document never invalidates a search or its evidence. Only
+  // pages filtered by last use need to refresh independently of library writes.
+  const watchUsage = view === 'doc' && !!(rule.unused || rule.usedBefore)
+  const [usageEpoch, checkUsage] = useState(0)
   useEffect(() => {
     if (!watch || sequence == null) return
     const controller = new AbortController()
@@ -309,7 +314,9 @@ function Workspace(
       busy = true
       try {
         const latest = await call('library.sequence', {}, controller.signal)
-        if (!controller.signal.aborted && latest.seq !== sequence) refresh()
+        if (controller.signal.aborted) return
+        if (latest.seq !== sequence) refresh()
+        else if (watchUsage) checkUsage((n) => n + 1)
       } catch {
         // A storage move or a host restart can make the library temporarily unavailable.
       } finally {
@@ -323,7 +330,7 @@ function Workspace(
       clearInterval(timer)
       document.removeEventListener('visibilitychange', check)
     }
-  }, [call, refresh, sequence, watch])
+  }, [call, refresh, sequence, watch, watchUsage])
   const {
     items,
     pager,
@@ -331,7 +338,13 @@ function Workspace(
     page,
     value: pageData,
     error: listError,
-  } = usePages(call, 'browse.list', { ...rule, nameOnly: true, limit: 50 }, epoch, view === 'doc')
+  } = usePages(
+    call,
+    'browse.list',
+    { ...rule, nameOnly: true, limit: 50 },
+    epoch + usageEpoch,
+    view === 'doc',
+  )
   const batch = useDocumentBatch(call, refresh, rule, !!(page || pageData?.nextCursor), approve)
   const counts = useData(
     call,
@@ -717,6 +730,7 @@ function Workspace(
             <Settings
               key={settingsTab}
               initialTab={settingsTab}
+              watchModels={watchModelSettings}
               settingsRequest={props.settingsRequest}
               sessionId={sessionId}
               {...shared}

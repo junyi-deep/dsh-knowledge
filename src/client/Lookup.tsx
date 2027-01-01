@@ -1,3 +1,4 @@
+import { modelScope } from './ModelConsent'
 import { SessionMenu } from './UseInSession'
 import { SearchOptions, filters, chips, type SearchRange } from './SearchRange'
 import { ProjectFilter } from './ProjectFilter'
@@ -55,8 +56,9 @@ export function Lookup({
   const searchContext = { range: filters(range), noExternal: local }
   const inspect = (row: Row) => open({ ...row, searchContext })
   const rerank = lib.retrieval?.rerank && !local
-  const rankPaused = rerank && (!lib.currentModel || lib.rerankTarget !== lib.currentModel)
-  const answerPaused = lib.model && (!lib.currentModel || lib.answerTarget !== lib.currentModel)
+  const { answerTarget, rerankTarget } = modelScope(lib, local)
+  const rankPaused = rerank && !rerankTarget
+  const answerPaused = lib.model && !answerTarget
   // Draft edits never become queries until the composer is submitted.
   const [draft, type] = useState('')
   const query = state.query
@@ -76,7 +78,12 @@ export function Lookup({
     try {
       const value = await call(
         'search',
-        { query: text, range: filters(next), noExternal: restricted },
+        {
+          query: text,
+          range: filters(next),
+          noExternal: restricted,
+          rerankTarget: restricted ? '' : rerankTarget,
+        },
         controller.signal,
       )
       if (!controller.signal.aborted) receive({ value })
@@ -186,22 +193,22 @@ export function Lookup({
                 </Btn>
               )}
               {value && !!items.length && local && !!lib.model && <span>禁止外发，无法生成模型回答</span>}
-              {value && !!items.length && !local && !!lib.model && (
+              {value && !!items.length && !!answerTarget && (
                 <div className="k-inline k-search-actions">
                   <Btn
-                    tip={answerPaused ? '基于搜索结果查看原文摘录' : '基于搜索结果生成回答'}
+                    tip="基于搜索结果生成回答"
                     onClick={() => {
                       open()
                       ask({
                         question: query,
-                        extractsOnly: !!answerPaused,
+                        answerTarget,
                         searchContext,
                         passages: items.slice(0, 8).map((r) => passage(r, r.quote)),
                       })
                     }}
                   >
                     <Sparkles />
-                    {answerPaused ? '查看摘录' : '生成回答'}
+                    生成回答
                   </Btn>
                 </div>
               )}

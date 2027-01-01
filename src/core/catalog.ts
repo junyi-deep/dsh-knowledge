@@ -727,9 +727,10 @@ export class Catalog {
       where.push('(p.updated,p.id)<(?,?)')
       args.push(pg.after.ts, pg.after.id)
     }
+    const usage = filter.unused || filter.usedBefore ? ',a.used AS expectedUse' : ''
     if (i.selection) {
       const rows = s.all(
-        `SELECT p.id,p.version,p.status,a.ownership,p.updated
+        `SELECT p.id,p.version,p.status,a.ownership,p.updated${usage}
         FROM kb_items p JOIN kb_lifecycle a USING(libraryId,id)
         WHERE ${where.join(' AND ')} ORDER BY p.updated DESC,p.id DESC LIMIT ?`,
         ...args,
@@ -743,7 +744,7 @@ export class Catalog {
       }
     }
     const rows = s.all(
-      `SELECT p.id,p.title,p.kind,p.status,p.revision,p.version,p.updated,p.review,p.error,p.sourceId,a.size,a.digest,a.expires,a.archived,a.ownership,
+      `SELECT p.id,p.title,p.kind,p.status,p.revision,p.version,p.updated,p.review,p.error,p.sourceId,a.size,a.digest,a.expires,a.archived,a.ownership${usage},
     (SELECT name FROM sync_sources a WHERE a.id=p.sourceId AND a.libraryId=p.libraryId) source,
     EXISTS(SELECT 1 FROM kb_dirty d WHERE d.libraryId=p.libraryId AND d.id=p.id) indexing,
     (SELECT json_extract(meta,'$.level') FROM kb_extract e WHERE e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision) quality,
@@ -937,7 +938,7 @@ export class Catalog {
     localOnly = false,
     blockExternal = false,
     verifyScope?: () => void,
-    panel?: { noExternal: boolean; group: boolean; exact?: boolean },
+    panel?: { noExternal: boolean; rerankTarget: string; group: boolean; exact?: boolean },
   ) {
     const s = this.s
     s.paths.require('library', l)
@@ -1143,7 +1144,10 @@ export class Catalog {
       qualified.push({ ...publicHit, score: hit.score + support / 5 })
     }
     const filtered = ranked.length - qualified.length
-    const useModel = settings.rerank && !localOnly && !panel?.noExternal
+    const target = settings.rerank && !localOnly && !panel?.noExternal ? modelTarget(s, l, 'rerank') : ''
+    // Non-panel tools retain their own grant and scope checks. A panel
+    // request additionally pins the target shown when it was submitted.
+    const useModel = !!target && (!panel || panel.rerankTarget === target)
     // Group only after resolving the user's current scope. Keep separate
     // passages from one document, and keep source code path-sensitive.
     const groups = new Map<string, Map<string, Row>>()
@@ -1189,7 +1193,6 @@ export class Catalog {
       stable()
       const seq = s.lib(l).seq
       try {
-        const target = modelTarget(s, l, 'rerank')
         const rank = this.askModel
         selected = await rerank(
           pool,
@@ -1255,6 +1258,7 @@ export class Catalog {
     localOnly = false,
     input: Row = {},
     noExternal = false,
+    rerankTarget = '',
   ) {
     expireDue(this)
     const range = searchFilter.parse(input)
@@ -1271,7 +1275,7 @@ export class Catalog {
       ?.slice(1)
       .find(Boolean)
       ?.trim()
-    const panel = { noExternal, group: !docId, exact: !!phrase }
+    const panel = { noExternal, rerankTarget, group: !docId, exact: !!phrase }
     const docs = await this.search(
       l,
       phrase || query,

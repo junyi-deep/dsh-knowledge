@@ -1,22 +1,44 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { Btn } from '../ui'
-import { modelName } from '../shared/model'
-import type { Call } from './common'
+import { modelName, type ModelGrant, legacyGrant } from '../shared/model'
+import type { Call, Row } from './common'
 
-// The default can change in another DSH window while this panel is open.
-// This refresh updates labels only. Dispatch checks the live selection again.
-export function useDefaultModel(call: Call, watch: boolean) {
-  const [current, set] = useState('')
+// This selection can only narrow the host's live permissions. A missing
+// selection (including a pending refresh) means local model-free retrieval.
+export function modelScope(lib: Row, local: boolean) {
+  const current = local ? '' : lib.currentModel?.key || ''
+  return {
+    answerTarget: lib.model && current === lib.answerTarget ? current : '',
+    rerankTarget: lib.retrieval?.rerank && current === lib.rerankTarget ? current : '',
+  }
+}
+
+type Selection = { key: string; error?: string }
+export type DefaultModel = { key?: string; error?: string; retry: () => void }
+
+// Disabled, pending and failed reads all block model requests. Keep looking
+// in the background so a recovered host needs no manual intervention.
+export function useDefaultModel(call: Call, watch: boolean): DefaultModel {
+  const [selection, set] = useState<Selection>()
+  const [attempt, retry] = useState(0)
   useEffect(() => {
-    if (!watch) return
+    if (!watch) {
+      set(undefined)
+      return
+    }
     const controller = new AbortController()
     let pending = false
     const refresh = async () => {
       if (pending || document.hidden) return
       pending = true
-      const next = await call('model.default', {}, controller.signal).catch(() => '')
-      if (!controller.signal.aborted) set(next)
-      pending = false
+      try {
+        const key = await call('model.default', {}, controller.signal)
+        if (!controller.signal.aborted) set({ key })
+      } catch (e: any) {
+        if (!controller.signal.aborted) set({ key: '', error: e.message || '请检查与 DSH 的连接。' })
+      } finally {
+        pending = false
+      }
     }
     void refresh()
     const timer = setInterval(refresh, 4000)
@@ -26,13 +48,27 @@ export function useDefaultModel(call: Call, watch: boolean) {
       clearInterval(timer)
       window.removeEventListener('focus', refresh)
     }
-  }, [call, watch])
-  return current
+  }, [call, watch, attempt])
+  const { key, error } = selection || {}
+  return useMemo(() => ({ key, error, retry: () => retry((n) => n + 1) }), [key, error])
 }
 
-export function permissionStatus(grant: string | boolean, current: string) {
+export function ModelLabel({ current }: { current: DefaultModel }) {
+  if (current.error)
+    return (
+      <span role="alert">
+        默认模型读取失败。{current.error}
+        <Btn tip="重新读取 DSH 默认模型" onClick={current.retry}>
+          重试
+        </Btn>
+      </span>
+    )
+  return <span>默认模型 · {current.key === undefined ? '正在读取…' : modelName(current.key)}</span>
+}
+
+export function permissionStatus(grant: ModelGrant, current?: string) {
   if (!grant) return '未授权'
-  if (grant === true) return '旧版未记录授权模型，已暂停'
+  if (grant === legacyGrant) return '旧版未记录授权模型，已暂停'
   if (grant !== current) return '仅授权 ' + modelName(grant) + '，已暂停'
   return modelName(grant)
 }
@@ -44,29 +80,30 @@ export function ModelConsent({
   purpose,
   confirm,
 }: {
-  grant: boolean | string
-  current: string
+  grant: ModelGrant
+  current: DefaultModel
   review: boolean
   purpose: string
   confirm: (key: string) => void
 }) {
-  const changed = !!grant && grant !== current
+  const key = current.key
+  const changed = !!grant && grant !== key
   const label = '确认启用模型' + purpose
   return (
     <>
       <p className="k-hint">
-        默认模型 · {modelName(current)}
-        {changed && <>。{permissionStatus(grant, current)}。</>}
-        {changed && current && grant !== true && '确认后将替换本项授权。'}
+        <ModelLabel current={current} />
+        {changed && <>。{permissionStatus(grant, key)}。</>}
+        {changed && key && grant !== legacyGrant && '确认后将替换本项授权。'}
       </p>
       {(changed || (!grant && review)) &&
-        (current ? (
-          <Btn tip={label} onClick={() => confirm(current)}>
+        (key ? (
+          <Btn tip={label} onClick={() => confirm(key)}>
             {label}
           </Btn>
-        ) : (
+        ) : key === '' && !current.error ? (
           <span role="status">请先在 DSH 选择默认模型。</span>
-        ))}
+        ) : null)}
     </>
   )
 }

@@ -1,3 +1,4 @@
+import { modelScope } from './ModelConsent'
 import { useState, useEffect, useRef, useLayoutEffect } from 'react'
 import { Lifecycle } from './Lifecycle'
 import { CodeSnippet } from './Syntax'
@@ -392,7 +393,8 @@ export function Ask({
   const inherited = !!seed.searchContext?.noExternal || lib.retrieval?.mode === 'local'
   const [privateRequest, only] = useState(!!seed.privateRequest)
   const local = inherited || privateRequest
-  const model = lib.model && !seed.extractsOnly && !!lib.currentModel && lib.answerTarget === lib.currentModel
+  const { answerTarget, rerankTarget } = modelScope(lib, local)
+  const model = !inline || seed.answerTarget === answerTarget ? answerTarget : ''
   const [answer, set] = useState<Row | undefined>(seed.answer),
     [failure, err] = useState(''),
     [busy, wait] = useState(false)
@@ -407,7 +409,7 @@ export function Ask({
     const question = retry?.question || query.trim()
     if (!question || busy) return
     const passages =
-      seed.passages || retry?.evidence?.map((r: EvidenceLocation & { text: string }) => passage(r, r.text))
+      retry?.evidence?.map((r: EvidenceLocation & { text: string }) => passage(r, r.text)) ?? seed.passages
     control.current?.abort()
     const c = new AbortController()
     control.current = c
@@ -425,7 +427,8 @@ export function Ask({
           pins: seed.pins,
           range: seed.searchContext?.range,
           noExternal: local,
-          allowModel: !!model && !local,
+          answerTarget: model,
+          rerankTarget: !passages && !seed.concept ? rerankTarget : '',
           passages,
         },
         c.signal,
@@ -452,7 +455,7 @@ export function Ask({
             ? '模型问答已暂停，仅显示原文。请在「模型与外发」核对默认模型。'
             : '未启用模型回答，仅显示原文。',
         !inline && !seed.concept && lib.retrieval?.rerank
-          ? lib.rerankTarget && lib.currentModel === lib.rerankTarget
+          ? rerankTarget
             ? 'AI 重排会向模型发送问题和候选片段，可能产生费用。'
             : 'AI 重排已暂停。'
           : '',
@@ -562,7 +565,7 @@ export function Ask({
                   : '本地检索'}
           </strong>
           {result.warning && <span className="k-danger">{result.warning}</span>}
-          {result.retry && !local && !!model && (
+          {result.retry && !!model && model === result.answerTarget && (
             <Btn tip="使用原问题重试模型回答" onClick={() => void submit(result)}>
               重试回答
             </Btn>

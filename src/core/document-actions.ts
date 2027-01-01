@@ -2,7 +2,7 @@ import type { Catalog } from './catalog.ts'
 import type { Item } from '../sync/types.ts'
 import { fail, required, uid, type Row } from './store.ts'
 import { grantCall, actorGrants, eligible } from './grants.ts'
-import { manage, reinclude, trash } from './lifecycle.ts'
+import { lifecycle, manage, reinclude, trash } from './lifecycle.ts'
 import { editable, rememberPrevious } from './imports.ts'
 import { intakeExposure } from './selection.ts'
 
@@ -45,9 +45,11 @@ export function documentBatch(catalog: Catalog, i: Row, resume: (sourceId: strin
       label,
     )?.label ??
       label)
-  const results = i.rows.map(({ id, version }: Row) => {
+  const results = i.rows.map(({ id, version, expectedUse }: Row) => {
     const ref = { libraryId: l, id, expectedRevision: version }
     return s.attempt({ id }, () => {
+      if (expectedUse !== undefined && lifecycle(s, l, id).used !== expectedUse)
+        fail('使用时间已变化，请重新选择资料')
       if (tag) {
         const existing = s
           .all(

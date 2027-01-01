@@ -31,12 +31,7 @@ await runSession(
     await click('配置当前会话的知识库')
     assert.match(await button('查看本轮引用').innerText(), /回答引用（1）/)
     await click('查看本轮引用')
-    await click('核对引用「' + all[0].name + '」')
-    await page.getByRole('dialog').last().locator('mark').filter({ hasText: 'CiteSeriesA' }).waitFor()
-    await click('展开上下文')
-    await button('收起上下文').waitFor()
-
-    // Check before any management action can change the history of the opened item.
+    // Keep an existing filtered page open while another window reads a citation.
     const panel = await page.context().newPage()
     await panel.goto(page.url())
     const control = (name) => panel.getByRole('button', { name, exact: true })
@@ -51,7 +46,19 @@ await runSession(
     await panel.getByRole('checkbox', { name: '从未使用', exact: true }).check()
     await control('移除条件 从未使用').waitFor()
     for (const name of names.slice(1)) await row(name).waitFor()
+    await row(all[0].name).waitFor()
+    await panel.getByRole('checkbox', { name: '选择资料 ' + all[0].name, exact: true }).check()
+    await click('核对引用「' + all[0].name + '」')
+    await page.getByRole('dialog').last().locator('mark').filter({ hasText: 'CiteSeriesA' }).waitFor()
+    await click('展开上下文')
+    await button('收起上下文').waitFor()
+
+    await row(all[0].name).waitFor({ state: 'hidden', timeout: 10000 })
     assert.equal(await row(all[0].name).count(), 0, '已核对引用仍显示为从未使用')
+    await control('按归属移除所选资料').click()
+    await panel.getByText(/使用时间已变化/).waitFor()
+    await control('移除条件 从未使用').click()
+    await row(all[0].name).waitFor()
     await panel.close()
 
     await click('管理资料有效性与收录')

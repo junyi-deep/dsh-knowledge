@@ -1,6 +1,7 @@
 import { fail, type Row, type Store } from './store.ts'
 
 type Purpose = 'answer' | 'rerank'
+export type ModelCheck = 'ready' | 'changed' | 'denied'
 export type ModelRequest = {
   libraryId: string
   purpose: Purpose

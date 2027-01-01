@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
-import { modelName } from '../shared/model'
+import { modelName, modelGrant, grantTarget, legacyGrant } from '../shared/model'
 import { Btn } from '../ui'
 import type { Call, Row, Shared } from './common'
 
 type Snapshot = { version: number; fields: Row }
 export type Form = {
+  grant: 'model' | 'rerank'
   read: (call: Call) => Promise<Snapshot>
   save: (call: Call, next: Snapshot) => Promise<Snapshot>
   validate: (row: Row) => string
@@ -53,6 +54,9 @@ class Editor {
         delete this.changes[key]
         this.failures.delete(key)
         this.conflicts.delete(key)
+      } else if (key === this.form.grant && v === false) {
+        // Revocation narrows access even if a peer replaced the binding.
+        this.conflicts.delete(key)
       } else if (!sent && !Object.is(this.base.fields[key], next.fields[key])) this.conflicts.add(key)
     }
     this.base = next
@@ -67,7 +71,13 @@ class Editor {
       }
     }
     this.update()
-    if (immediate) void (patch.model === false ? this.commit({ model: false }) : this.flush())
+    if (immediate) {
+      const { grant } = this.form
+      if (patch[grant] === false) {
+        this.conflicts.delete(grant)
+        void this.commit({ [grant]: false })
+      } else void this.flush()
+    }
   }
   flush = () => {
     if (!this.composing && Object.keys(this.changes).length) return this.commit({ ...this.changes })
@@ -77,6 +87,14 @@ class Editor {
     if (this.busy) {
       this.queued = { ...this.queued, ...submitted }
       return
+    }
+    // Never couple a revocation to another draft, including a queued blur
+    // or a retry following an ambiguous connection failure.
+    const { grant } = this.form
+    if (submitted[grant] === false && this.changes[grant] === false) {
+      const { [grant]: _, ...rest } = submitted
+      if (Object.keys(rest).length) this.queued = rest
+      submitted = { [grant]: false }
     }
     let sending = submitted
     this.busy = true
@@ -120,9 +138,8 @@ class Editor {
       if (this.queued) {
         const next = this.queued
         this.queued = undefined
-        if (next.model === false && this.changes.model === false && sending.model !== false)
-          void this.commit({ model: false })
-        else if (!this.failures.size) void this.commit(next)
+        const revoke = next[grant] === false && this.changes[grant] === false && sending[grant] !== false
+        if (revoke || !this.failures.size) void this.commit(next)
       }
     }
   }
@@ -156,14 +173,16 @@ class Editor {
   }
   feedback() {
     const invalid = this.form.validate(this.value)
-    const authorization = this.changes.model
+    const { grant, names } = this.form
+    const authorization = this.changes[grant]
     return (
       <>
-        {authorization !== undefined && authorization !== this.base.fields.model && (
+        {authorization !== undefined && (
           <div className="k-inline" role="alert">
-            {authorization ? '模型问答启用尚未确认。' : '模型问答撤销尚未确认，原授权可能仍有效。'}
+            {names[grant]}
+            {authorization ? '启用尚未确认。' : '撤销尚未确认，原授权可能仍有效。'}
             {!authorization && !this.busy && (
-              <Btn tip="单独重试撤销模型问答" onClick={() => void this.commit({ model: false })}>
+              <Btn tip={'单独重试撤销' + names[grant]} onClick={() => void this.commit({ [grant]: false })}>
                 重试撤销
               </Btn>
             )}
@@ -173,10 +192,10 @@ class Editor {
           const label = this.form.names[key]
           const saved = this.base.fields[key]
           const display =
-            key === 'model' || key === 'rerank'
+            key === grant
               ? !saved
                 ? '未授权'
-                : saved === true
+                : saved === legacyGrant
                   ? '待核对模型'
                   : modelName(saved)
               : String(saved ?? '不限')
@@ -235,18 +254,19 @@ export function useAutosave(shared: Shared, form: Form, initial: Snapshot) {
 }
 
 // Use one editable value so an autosave conflict cannot merge the switch
-// from one window with a model identity from another. True means legacy.
+// from one window with a model identity from another.
 export function librarySnapshot({ version, name, budget, rules, model, answerTarget }: Row) {
-  return { version, fields: { name, budget, rules: rules || '', model: !!model && (answerTarget || true) } }
+  return { version, fields: { name, budget, rules: rules || '', model: modelGrant(model, answerTarget) } }
 }
 export const basic: Form = {
+  grant: 'model',
   read: async (call) => librarySnapshot(await call('library.info')),
   save: async (call, { fields, version }) =>
     librarySnapshot(
       await call('library.save', {
         ...fields,
         model: !!fields.model,
-        target: typeof fields.model === 'string' ? fields.model : '',
+        target: grantTarget(fields.model),
         expectedRevision: version,
       }),
     ),

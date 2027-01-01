@@ -1,5 +1,5 @@
 import { modelKey } from '../shared/model.ts'
-import type { ModelRequest } from '../core/model-access.ts'
+import type { ModelCheck, ModelRequest } from '../core/model-access.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-gateway'
@@ -291,20 +291,22 @@ async function sessions(ctx: Context, input: Request['input'], signal: AbortSign
 }
 
 function model(ctx: Context, lifetime: AbortSignal) {
-  return async ({ prompt, target }: ModelRequest, verify: () => Promise<boolean>, signal: AbortSignal) => {
+  return async ({ prompt, target }: ModelRequest, verify: () => Promise<ModelCheck>, signal: AbortSignal) => {
     const selection = ctx.get('agentDefaultModel')?.currentSelection()
     const llm = ctx.get('llm')
     if (!selection || !llm || !target || modelKey(selection) !== target) throw Error('MODEL_ACCESS')
     const control = AbortSignal.any([lifetime, AbortSignal.timeout(120_000), signal])
     const text: string[] = []
+    // Only our own pre-stream checks can report that nothing was sent.
+    const changed = Error('MODEL_CHANGED')
+    const denied = Error('MODEL_ACCESS')
     try {
       const request = await llm.prepareCall(selection, control)
-      if (
-        modelKey(request.config) !== target ||
-        !(await verify()) ||
-        modelKey(ctx.get('agentDefaultModel')?.currentSelection()) !== target
-      )
-        throw Error('MODEL_ACCESS')
+      if (modelKey(request.config) !== target) throw denied
+      const status = await verify()
+      if (modelKey(ctx.get('agentDefaultModel')?.currentSelection()) !== target) throw denied
+      if (status === 'changed') throw changed
+      if (status !== 'ready') throw denied
       control.throwIfAborted()
       for await (const event of request.stream({
         ...request.config,
@@ -316,7 +318,7 @@ function model(ctx: Context, lifetime: AbortSignal) {
       }
     } catch (e) {
       control.throwIfAborted()
-      if (e instanceof Error && e.message === 'MODEL_ACCESS') throw e
+      if (e === denied || e === changed) throw e
       throw new Error('DSH 模型生成失败，请核对默认模型和凭据后重试')
     }
     if (!text.join('').trim()) throw new Error('DSH 模型没有返回正文')
