@@ -7,14 +7,22 @@ import { bundleName } from '../shared/remote'
 // installed version until the next reload. Never return the bundle source,
 // manager diagnostics or registry configuration to the clipboard.
 function release(input?: string) {
-  return input && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(input) ? input : null
+  return typeof input === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(input) ? input : null
+}
+// DSH 0.3 publishes the host release in its web boot graph.
+function webRelease(ctx: Context) {
+  try {
+    return release(ctx.get('clientModules')?.graph().release?.version)
+  } catch {
+    return null
+  }
 }
 export async function versions(ctx: Context) {
   const manager = ctx.get('pluginManager')
   const installed = await manager?.listBundles?.({ names: [bundleName] }).catch(() => [])
   return {
     version: release(version),
-    host: release(ctx.profileContext.runtimeVersion),
+    host: release(ctx.profileContext.runtimeVersion) ?? webRelease(ctx),
     installed: release(installed?.find((row) => row.name === bundleName)?.version),
   }
 }
