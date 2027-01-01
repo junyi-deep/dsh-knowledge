@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { runSession } from './dsh-ui-test.mjs'
 
-await runSession(async function reinclude({ page, click, field, button, fixture }) {
+async function reinclude({ page, click, field, button, fixture }) {
   const log = join(fixture.cwd, 'receipt')
   const script = join(fixture.cwd, 'feed.mjs')
   writeFileSync(
@@ -51,10 +51,30 @@ emit({type:'end',complete:true,count:2})`,
     .first()
     .waitFor()
   assert.equal(readFileSync(log, 'utf8'), 'run\n')
+}
+
+async function reincludeAfterRestart({ click, button, page, fixture }) {
+  const log = join(fixture.cwd, 'receipt')
+  await click('知识库')
+  await button('查看知识源').waitFor({ timeout: 120000 })
+  await click('查看知识源')
+  await click('查看知识源详情 脚本来源')
+  await click('查看已收录资料')
+  await click('管理排除项')
+  for (const name of ['资料甲', '资料乙']) {
+    await button('重新收录「' + name + '」').waitFor()
+  }
+  await page
+    .getByText(/请单独执行脚本核对原件/)
+    .nth(1)
+    .waitFor()
+  assert.equal(readFileSync(log, 'utf8'), 'run\n')
   await click('返回知识源详情')
   await click('返回全部知识源')
   await click('立即同步 脚本来源')
   await click('查看全部资料')
   for (const name of ['资料甲', '资料乙']) await button('打开「' + name + '」').waitFor({ timeout: 45000 })
   assert.equal(readFileSync(log, 'utf8'), 'run\nrun\n')
-})
+}
+
+await runSession([reinclude, reincludeAfterRestart])
