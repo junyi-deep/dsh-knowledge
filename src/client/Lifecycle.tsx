@@ -22,12 +22,17 @@ export function endDate(value: string) {
   const d = new Date(value + 'T00:00:00')
   return d.setDate(d.getDate() + 1)
 }
-type Actions = Pick<Shared, 'call' | 'refresh' | 'notify'> & { data: Row; close: () => void }
-export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
+type Actions = Pick<Shared, 'call' | 'refresh' | 'notify'> & {
+  data: Row
+  close: () => void
+  noExternal?: boolean
+}
+export function Lifecycle({ data: d, call, refresh, notify, close, noExternal }: Actions) {
   const [modal, show] = useState('')
   const session = useSessionAction(call)
   const a = d.lifecycle
-  const update = { id: d.id, expectedRevision: d.version }
+  const update = { id: d.id, expectedRevision: d.version, noExternal }
+  const [problem, report] = useState('')
   const [file, pick] = useState<File>(),
     [body, type] = useState(d.text || '')
   const policy = useData(call, modal === 'file' && file && hasMedia(file) ? 'media.policy' : '', {
@@ -38,10 +43,11 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
     action: () =>
       void call(op, update).then(
         () => {
+          report('')
           refresh()
           notify(message)
         },
-        (e) => notify(e.message),
+        (e) => report(e.message),
       ),
   })
   const [date, set] = useState(a.expires ? localDate(a.expires - 1) : '')
@@ -54,7 +60,8 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
   })
   const cancel = () => show('')
   async function manage(options: Row) {
-    await call('item.manage', { id: d.id, expectedRevision: d.version, ...options })
+    await call('item.manage', { ...update, ...options })
+    report('')
     cancel()
     if (options.remove) {
       close()
@@ -66,11 +73,16 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
   }
   const action = (label: string, options: Row) => ({
     label,
-    action: () => void manage(options).catch((e) => notify(e.message)),
+    action: () => void manage(options).catch((e) => report(e.message)),
   })
   return (
     <div className="k-inline">
       {session.dialog}
+      {problem && (
+        <span role="alert" className="k-danger">
+          {problem}
+        </span>
+      )}
       <Menu
         tip="管理资料有效性与收录"
         items={[

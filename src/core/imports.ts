@@ -3,7 +3,7 @@ import type { createSync } from '../sync/index.ts'
 import { trash } from './lifecycle.ts'
 import { trashRetention } from '../shared/retention.ts'
 import { grantCall } from './grants.ts'
-import { intakeExposure, uploadTarget } from './selection.ts'
+import { requireLocalWrite, intakeExposure, uploadTarget } from './selection.ts'
 import { fileLimitBytes } from '../shared/file-limits.ts'
 import {
   appendFileSync,
@@ -140,7 +140,14 @@ function duplicate(s: Store, l: string, hash: string, format: string) {
 async function collect(
   catalog: Catalog,
   l: string,
-  t: { name: string; dir: string; entryId?: string; session?: { sessionId: string }; review?: Row },
+  t: {
+    name: string
+    dir: string
+    noExternal?: boolean
+    entryId?: string
+    session?: { sessionId: string }
+    review?: Row
+  },
   file: string,
   signal: AbortSignal,
   previous?: Row,
@@ -267,6 +274,7 @@ async function collect(
   }
   signal.throwIfAborted()
   s.lib(l)
+  if (t.noExternal) requireLocalWrite(s, l, format === 'pdf' || isImage(format) ? 'manual' : undefined)
   if (update) check(s.row(l, id).version === update.version, '资料已更新，请重新核对')
   if (previous) check(s.row(l, id).version === previous.version, '资料已更改，请刷新后重试')
   storeOriginal()
@@ -373,6 +381,7 @@ export async function retryOne(c: Catalog, sync: ReturnType<typeof createSync>, 
       signal,
     )
     verify()
+    if (i.noExternal) requireLocalWrite(s, l, format === 'pdf' || isImage(format) ? sourceId : undefined)
     const revision = uid()
     const metadata = JSON.parse(head?.metadata || '[]')
     const next = {
@@ -430,7 +439,7 @@ export async function importCall(
       return await collect(
         catalog,
         l,
-        { name: row.title, dir },
+        { name: row.title, dir, noExternal: i.noExternal },
         path,
         signal,
         { ...row, ...meta, restoring: !!restore, expired: restore?.expired },
@@ -627,7 +636,17 @@ export async function importCall(
           },
         }
       : undefined
-    const result = await collect(catalog, l, t, path, signal, undefined, ocr, row, receipt)
+    const result = await collect(
+      catalog,
+      l,
+      { ...t, noExternal: i.update?.noExternal },
+      path,
+      signal,
+      undefined,
+      ocr,
+      row,
+      receipt,
+    )
     if (receipt && selectionVersion == null && result.status !== 'deleted') {
       // Identical bytes can reuse an already owned document, without
       // re-authorizing a later replacement of the same logical item.

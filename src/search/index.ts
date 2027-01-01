@@ -402,7 +402,7 @@ export function createSearch(env: SearchEnvironment) {
       const index = indexName(cfg.active, kind)
       const size = args.allowed ? 200 : (args.settings?.candidates ?? Math.min(200, Math.max(20, limit * 3)))
       args.beforeQuery?.()
-      const hits = await client.find(index, text, size, mode, args.settings)
+      const hits = await client.find(index, text, size, mode, args.settings, args.allowed)
       const score = evidenceSupport(text, cfg.backend === 'proxy' ? 'proxy' : 'builtin')
       const results = new Map<string, { hit: Result; rank: number; key: string; revision: string }>()
       for (const [position, hit] of hits.entries()) {
@@ -465,7 +465,14 @@ export function createSearch(env: SearchEnvironment) {
         if (terms.length >= 2 && !terms.some((t) => first.includes(t))) {
           args.beforeQuery?.()
           try {
-            const check = await client.find(index, text, Math.min(10, size), 'semantic')
+            const check = await client.find(
+              index,
+              text,
+              Math.min(10, size),
+              'semantic',
+              undefined,
+              args.allowed,
+            )
             for (const ref of check) {
               if (ref?._index !== index || !Number.isFinite(ref._score)) continue
               const r = results.get(ref._source?.key)

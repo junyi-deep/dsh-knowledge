@@ -483,6 +483,7 @@ function Document({ data: d, target, call, ask, refresh, notify, frame, open }: 
     report(undefined)
     if (useOCR) {
       const r = await call('media.start', {
+        noExternal: restricted,
         mode: 'ocr',
         sourceId: d.sourceId,
         docId: d.id,
@@ -496,6 +497,7 @@ function Document({ data: d, target, call, ask, refresh, notify, frame, open }: 
     }
     try {
       const r = await call('import.retry', {
+        noExternal: restricted,
         id: d.id,
         revision: d.revision,
         expectedRevision: d.version,

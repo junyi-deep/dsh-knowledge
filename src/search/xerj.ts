@@ -193,9 +193,20 @@ export function xerj(url: string, key: string, signal: AbortSignal, timeout = 30
       )
         throw new InvalidIndex('重建校验失败，抽样版本不一致')
     },
-    async find(index: string, text: string, size: number, mode: Mode, settings?: Retrieval) {
-      const keyword = { match: { body: text } }
-      const semantic = { semantic: { field: 'body', query: text, k: size } }
+    async find(
+      index: string,
+      text: string,
+      size: number,
+      mode: Mode,
+      settings?: Retrieval,
+      allowed?: ReadonlySet<string>,
+    ) {
+      // A bool wrapper around semantic would bypass XERJ's vector dispatcher.
+      // Filter both legs before top-k and still validate hits at the host.
+      const filter = allowed ? { terms: { key: [...allowed] } } : undefined
+      const match = { match: { body: text } }
+      const keyword = filter ? { bool: { must: [match], filter: [filter] } } : match
+      const semantic = { semantic: { field: 'body', query: text, k: size, filter } }
       const hybrid = {
         hybrid: {
           queries: [

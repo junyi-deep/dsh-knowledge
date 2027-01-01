@@ -1,5 +1,5 @@
 import { checkTagAccess } from './tag-access.ts'
-import { intakeExposure, forgetReplacedSource, uploadTarget } from './selection.ts'
+import { requireLocalWrite, intakeExposure, forgetReplacedSource, uploadTarget } from './selection.ts'
 import type { Item } from '../sync/types.ts'
 import {
   exclusions,
@@ -864,6 +864,11 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     ]
     if (!staging.includes(op) || !s.one('SELECT 1 FROM kb_first WHERE id=?', required(l))) s.lib(required(l))
   }
+  if (
+    i.noExternal &&
+    ['doc.copy', 'doc.update', 'doc.rollback', 'item.manage', 'import.retry', 'media.start'].includes(op)
+  )
+    requireLocalWrite(s, l, op === 'media.start' ? i.sourceId : op === 'doc.rollback' ? 'manual' : undefined)
   if (i.expectedRevision != null && (op === 'import.retry' || (op.startsWith('media.') && i.docId)))
     check(i.expectedRevision === s.row(l, i.docId || i.id).version, '资料已变化，请重新选择')
   if (op.startsWith('media.')) return processing.call(op, i, signal)

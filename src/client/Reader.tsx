@@ -268,7 +268,7 @@ function Content(
           <Info />
           资料信息
         </Btn>
-        {!old && <Lifecycle {...props} />}
+        {!old && <Lifecycle {...props} noExternal={!!props.target.searchContext?.noExternal} />}
         {!!links?.length && (
           <Btn tip="查看关联资料" aria-expanded={related} onClick={() => expand(!related)}>
             <Network />
