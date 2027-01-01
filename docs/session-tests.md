@@ -53,6 +53,18 @@ pnpm test:live
 - `reinclude` 批量重收两份脚本资料并重启。通过合成脚本的执行记录核对，首次接入后，只有点名同步该脚本才会再执行一次。
 - `identity-access` 在会话中单独选择两份资料。删除其中一份，等同步确认移除后再同名重建。核对资料库可见新版，原会话的环回模型只能检索到另一份。重新选择同名资料后，模型才收到新版正文。
 
+## Agent Bridge 主会话（选装）
+
+在 macOS 上按上文准备独立的 npm 版 DSH、组件目录和已构建的知识库包，另备可信的 Agent Bridge 0.5.0 本地包。只用专门的测试目录设置 `DSH_TEST_NPM` 和 `DSH_KNOWLEDGE_COMPONENTS`。该用例不加入 `pnpm test:live` 或默认 CI。
+
+```sh
+node scripts/test-session-bridge.mjs /path/to/dsh-knowledge.tgz /path/to/dsh-agent-bridge-0.5.0.tgz
+```
+
+安装公共依赖后，运行器用 macOS `sandbox-exec` 启动临时 Web 宿主。宿主只能访问本机环回网络及临时目录中的套接字，无法读取日常客户端配置或钥匙串。沙箱不可用时停止。脚本从「设置 → Agent 内核」添加合成 ACP，重启该临时宿主，在模型菜单选中 Orbit。合成 ACP 只使用 Bridge 为当前会话提供的 MCP 和本机环回模型。它不恢复历史，遇到新线程确认时选择不带历史继续。
+
+从同一主会话上传两份含相同关键词的资料，核对模型本轮收到两份摘录。移出其中一份后应只收到保留项，清空选择后应看不到知识搜索和读取工具。此项不覆盖真实第三方内核、历史恢复或在途工具撤权。
+
 ## 会话范围与子会话
 
 `pnpm test:live session-paged session-child` 从会话输入框发起检索，用本机环回模型接收的当轮工具结果核对读取范围。
