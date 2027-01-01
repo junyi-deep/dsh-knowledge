@@ -8,7 +8,7 @@ export const CurrentConversation = createContext<{ session: SessionScope; title?
   undefined,
 )
 
-type Choice = { kind: 'doc' | 'project'; id: string; revision: string | number }
+type Choice = { kind: 'doc' | 'project'; id: string; revision: string | number; noExternal?: boolean }
 
 function Confirm({
   call,
@@ -47,6 +47,7 @@ function Confirm({
           <strong>
             {item.libraryName} · {item.name}
           </strong>
+          {choice.noExternal && <p>本次禁止外发不适用于会话。确认只授权读取，不会立即发送资料。</p>}
           <p>
             允许「{title || '当前会话'}」读取{project ? '此项目中现有及以后新增的文档和获准源码' : '此资料'}
             。检索片段可能发给会话模型。

@@ -80,6 +80,7 @@ export function SearchOptions({ initial, apply, call, epoch, lib, close }: Props
           epoch={epoch}
           sourceId={r.sourceId}
           projectId={r.projectId}
+          noExternal={restricted || r.noExternal || initial.noExternal}
           choose={(projectId) => set({ ...r, projectId })}
         />
       </div>

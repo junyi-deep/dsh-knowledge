@@ -6,12 +6,14 @@ export function ProjectFilter({
   epoch,
   sourceId,
   projectId,
+  noExternal,
   choose,
 }: {
   call: Call
   epoch: number
   sourceId?: string
   projectId?: string
+  noExternal?: boolean
   choose: (id: string | undefined) => void
 }) {
   const { value } = useData(call, 'project.list', { sourceId }, epoch)
@@ -40,7 +42,7 @@ export function ProjectFilter({
       {project && (
         <SessionMenu
           call={call}
-          choice={{ kind: 'project', id: project.id, revision: project.revision }}
+          choice={{ kind: 'project', id: project.id, revision: project.revision, noExternal }}
           tip={'项目「' + project.name + '」的更多操作'}
         />
       )}

@@ -304,7 +304,7 @@ export function Lookup({
                     </Btn>
                     <SessionMenu
                       call={call}
-                      choice={{ kind: 'doc', id: p.id, revision: p.revision }}
+                      choice={{ kind: 'doc', id: p.id, revision: p.revision, noExternal: local }}
                       tip={'搜索结果「' + (p.code?.path || p.name) + '」的更多操作'}
                     />
                   </div>
@@ -393,6 +393,7 @@ export function Lookup({
             epoch={epoch}
             sourceId={range.sourceId}
             projectId={projectId}
+            noExternal={local}
             choose={(id) => apply({ ...range, projectId: id })}
           />
           {chips(range).map(
