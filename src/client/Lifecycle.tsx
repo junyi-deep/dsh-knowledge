@@ -1,3 +1,4 @@
+import { useSessionAction } from './UseInSession'
 import { fileTypes, importFile, autoImageNotice, checkImagePolicy, hasMedia } from './upload'
 import { useState, useRef, useEffect } from 'react'
 import { trashRetention } from '../shared/retention'
@@ -24,6 +25,7 @@ export function endDate(value: string) {
 type Actions = Pick<Shared, 'call' | 'refresh' | 'notify'> & { data: Row; close: () => void }
 export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
   const [modal, show] = useState('')
+  const session = useSessionAction(call)
   const a = d.lifecycle
   const update = { id: d.id, expectedRevision: d.version }
   const [file, pick] = useState<File>(),
@@ -68,9 +70,13 @@ export function Lifecycle({ data: d, call, refresh, notify, close }: Actions) {
   })
   return (
     <div className="k-inline">
+      {session.dialog}
       <Menu
         tip="管理资料有效性与收录"
         items={[
+          ...(d.selectedRevision && d.status === 'available'
+            ? session.items({ kind: 'doc', id: d.id, revision: d.selectedRevision })
+            : []),
           ...(d.selectedRevision && d.sourceId === 'manual'
             ? [
                 {
@@ -673,101 +679,5 @@ export function Trash({
         </Modal>
       )}
     </Modal>
-  )
-}
-
-export function RecentCitations({
-  call,
-  snapshot,
-  sessionId,
-}: {
-  call: Shared['call']
-  snapshot: Row
-  sessionId: string
-}) {
-  const [list, show] = useState(false),
-    [hit, select] = useState<Row>(),
-    [message, notify] = useState('')
-  const [expanded, expand] = useState(false)
-  const hits: Row[] = snapshot.hits?.length ? snapshot.hits : snapshot.localHits || []
-  const context = { libraryId: hit?.libraryId, sessionId, ticket: hit?.ticket, docId: hit?.id }
-  const { value, error } = useData(call, hit ? 'grant.citation' : '', { ...context, expanded })
-  const scoped: Shared['call'] = async (op, input, signal) => {
-    const result = await call(
-      op === 'item.manage' ? 'citation.manage' : 'citation.choices',
-      { ...input, ...context },
-      signal,
-    )
-    if (op === 'item.manage') notify(input?.archived ? '已归档，已退出默认问答' : '资料已更新')
-    return result
-  }
-  if (!hits.length) return null
-  return (
-    <>
-      <Btn tip="查看本轮引用" onClick={() => show(true)}>
-        本轮引用（{hits.length}）
-      </Btn>
-      {list && (
-        <Modal title="本轮引用" close={() => show(false)}>
-          <p className="k-hint">
-            {snapshot.hits?.length ? '工具命中 · 请对照回答核实实际引用' : '本机候选 · 尚无工具命中'}
-          </p>
-          <div className="scroll k-choices">
-            {hits.map((r) => (
-              <Btn
-                key={r.ticket}
-                className="nav"
-                tip={'核对引用「' + r.title + '」'}
-                onClick={() => {
-                  select(r)
-                  expand(false)
-                  notify('')
-                }}
-              >
-                <span className="k-truncate">
-                  {r.title} · {r.locator}
-                  {snapshot.cited?.includes(r.label) ? ' · 回答引用 ' + r.label : ''}
-                </span>
-              </Btn>
-            ))}
-          </div>
-          {hit && (
-            <Modal title={hit.title} close={() => select(undefined)}>
-              {message || error ? (
-                <p role="status">{message || error}</p>
-              ) : value ? (
-                <>
-                  <p className="k-hint">
-                    {[
-                      value.source,
-                      value.relativePath,
-                      value.locator,
-                      /视觉解析|模型转写/.test(value.locator)
-                        ? '模型解读'
-                        : /文字识别/.test(value.locator)
-                          ? 'OCR 文字'
-                          : '原文',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </p>
-                  <p className="scroll" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                    {value.before}
-                    <mark>{value.quote}</mark>
-                    {value.after}
-                  </p>
-                  <Btn tip={expanded ? '收起上下文' : '展开上下文'} onClick={() => expand(!expanded)}>
-                    {expanded ? '收起上下文' : '展开上下文'}
-                  </Btn>
-                  <Lifecycle data={value} call={scoped} close={() => {}} notify={notify} refresh={() => {}} />
-                </>
-              ) : (
-                '正在复核引用…'
-              )}
-            </Modal>
-          )}
-        </Modal>
-      )}
-    </>
   )
 }

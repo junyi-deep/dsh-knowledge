@@ -346,6 +346,10 @@ function Workspace(
   }
   const dismissReader = (all = false) => {
     push(all ? [] : stack.slice(0, -1))
+    if (!all && target?.returnAsk) {
+      modal('ask', target.returnAsk)
+      return
+    }
     if (all || stack.length === 1) {
       if (rule.unused || rule.usedBefore) refresh()
       requestAnimationFrame(() => origin.current?.focus({ preventScroll: true }))
@@ -997,13 +1001,22 @@ function Workspace(
               )}
               {target && !full && (
                 <Reader
+                  key={stack.length}
                   {...shared}
                   call={readerCall}
                   target={target}
                   open={open}
                   back={() => dismissReader()}
                   close={() => dismissReader(true)}
-                  ask={(r) => modal('ask', { ...r, searchContext: target.searchContext })}
+                  ask={({ id, title, revision, selectedRevision }) =>
+                    modal('ask', {
+                      id,
+                      title,
+                      revision,
+                      selectedRevision,
+                      searchContext: target.searchContext,
+                    })
+                  }
                 />
               )}
             </>

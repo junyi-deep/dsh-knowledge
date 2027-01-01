@@ -56,7 +56,7 @@ export function updateProjects(s: Store, source: Source, rows: RecordData[]) {
 
 export function projects(s: Store, l: string, sourceId = '') {
   return s.all(
-    `SELECT pr.projectId id,pr.root,pr.sourceId,
+    `SELECT pr.projectId id,pr.root,pr.sourceId,a.revision,
     CASE WHEN pr.root='.' THEN a.name ELSE a.name||' · '||pr.root END name,count(*) count
     FROM kb_projects pr JOIN kb_items p USING(libraryId,id,sourceId)
     JOIN sync_sources a ON a.libraryId=p.libraryId AND a.id=p.sourceId

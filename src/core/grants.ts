@@ -946,6 +946,10 @@ export function grantCall(s: Store, op: string, i: Row): Row {
         stale.add('引用原文已移除')
         continue
       }
+      if (now.status === 'missing') {
+        stale.add('引用原件离线，请重新连接知识源')
+        continue
+      }
       if (now.revision !== r.revision) {
         stale.add('版本已更新，无法核对原文')
         continue
@@ -953,7 +957,11 @@ export function grantCall(s: Store, op: string, i: Row): Row {
       try {
         const hit = resolveTicket(s, actor, grant, r.ticket)
         if (!hit) {
-          stale.add('本轮引用已不可用或授权已失效')
+          stale.add(
+            eligible(s, grant, r.id, r.revision)
+              ? '原句位置已失效，请重新检索'
+              : '本轮引用已不可用或授权已失效',
+          )
           continue
         }
         hits.push({
@@ -986,7 +994,8 @@ export function grantCall(s: Store, op: string, i: Row): Row {
       ...targets(s, session),
       recent: s
         .all(
-          "SELECT libraryId,max(used) t FROM kb_picker_recent WHERE kind<>'target' GROUP BY libraryId ORDER BY t DESC LIMIT 50",
+          `SELECT r.libraryId,max(r.used) t FROM kb_picker_recent r JOIN kb_libraries l ON l.id=r.libraryId
+           WHERE r.kind<>'target' AND l.deleted=0 GROUP BY r.libraryId ORDER BY t DESC LIMIT 50`,
         )
         .map((r) => r.libraryId),
       unfinished: s.all(
@@ -1013,6 +1022,7 @@ export function grantCall(s: Store, op: string, i: Row): Row {
       if (g && old && old.actor === key(actor) && old.libraryId === l && old.version === g.version) {
         const now = s.one('SELECT revision,status FROM kb_items WHERE libraryId=? AND id=?', l, old.id)
         if (!now || ['deleted', 'excluded'].includes(now.status)) fail('原文已移除')
+        if (now.status === 'missing') fail('引用原件离线，请重新连接知识源')
         if (now.revision !== old.revision) fail('版本已更新，无法核对原文')
       }
       fail('引用已变化或授权已失效，请重新检索')
@@ -1023,9 +1033,11 @@ export function grantCall(s: Store, op: string, i: Row): Row {
     if (typeof text !== 'string' || start == null || start < 0 || !text.startsWith(hit.quote, start))
       fail('原句位置已失效，请重新检索')
     const size = i.expanded === true ? 4000 : 400
+    const format = s.one('SELECT format FROM kb_imports WHERE libraryId=? AND id=?', l, hit.id)?.format
     return {
       id: hit.id,
       version: s.row(l, hit.id).version,
+      format: format || (hit.sourceId === 'manual' && !v.path ? 'md' : hit.title),
       status: 'available',
       lifecycle: lifecycle(s, l, hit.id),
       ...publicOrigin(s, l, hit.id, hit.revision, hit.sourceId),

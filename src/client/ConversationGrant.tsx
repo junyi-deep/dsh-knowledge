@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowLeft, Ellipsis, X } from 'lucide-react'
+import { ArrowLeft, Ellipsis, Settings, X } from 'lucide-react'
 import { Btn } from '../ui'
 import { Filter, Paged, usePages, type Row } from './common'
-import { RecentCitations } from './Lifecycle'
+import { RecentCitations } from './Citations'
 import { SessionTree } from './SessionTree'
 import { SessionUpload, useTransfer } from './SessionUpload'
 import { change, entries, same, SessionScope, useScope, type Entry } from './session'
@@ -48,12 +48,12 @@ export function Details({
               <small>
                 {[
                   item.kind !== 'library' && item.libraryName,
-                  item.status !== 'available' && '不可用',
+                  item.status && item.status !== 'available' && '不可用',
                   !item.added
                     ? '仅优先标记'
                     : item.covered
                       ? '仍有其他授权'
-                      : item.independent
+                      : item.kind !== 'library'
                         ? '独立选择'
                         : '',
                 ]
@@ -132,7 +132,7 @@ function summary(items: Entry[]) {
 }
 const key = (item: Entry) => JSON.stringify([item.libraryId, item.kind, item.id])
 function Find({ session, kind, items }: { session: SessionScope; kind: string; items: Entry[] }) {
-  const [query, search] = useState('')
+  const [query, search] = useState(session.view.searches.get(kind) || '')
   const {
     items: rows,
     pager,
@@ -144,7 +144,10 @@ function Find({ session, kind, items }: { session: SessionScope; kind: string; i
       <Filter
         hint={kind === 'library' ? '搜索知识库、来源或路径' : kind === 'doc' ? '搜索资料' : '搜索项目'}
         query={query}
-        set={search}
+        set={(value) => {
+          session.view.searches.set(kind, value)
+          search(value)
+        }}
       />
       <div className="k-session-list scroll" aria-busy={loading}>
         {(rows as Entry[]).map((row: Entry) => {
@@ -173,12 +176,13 @@ type Props = {
   session: SessionScope
   anchor: RefObject<HTMLButtonElement | null>
   close: (focus?: boolean) => void
+  settings?: (id?: string) => void
 }
-export function ConversationGrant({ session, anchor, close }: Props) {
+export function ConversationGrant({ session, anchor, close, settings }: Props) {
   const { call, sessionId } = session
   const { snapshot, error, pending, undo } = useScope(session)
   const { tick } = useTransfer(call, sessionId)
-  const [view, set] = useState('library')
+  const [view, set] = useState(session.view.page)
   const popup = useRef<HTMLDivElement>(null)
   const items = entries(snapshot)
   useEffect(() => {
@@ -304,6 +308,18 @@ export function ConversationGrant({ session, anchor, close }: Props) {
               </div>
             )}
             {snapshot.stale?.length > 0 && <small>{snapshot.stale.join('。')}</small>}
+            {view === 'details' && !!snapshot.localHits?.length && (
+              <details>
+                <summary data-tip="查看本机预检结果，候选不计为回答引用">
+                  本机候选诊断（{snapshot.localHits.length}）
+                </summary>
+                {snapshot.localHits.map((hit: Row) => (
+                  <p key={hit.ticket}>
+                    {hit.title} · {hit.locator}
+                  </p>
+                ))}
+              </details>
+            )}
             <RecentCitations call={call} snapshot={snapshot} sessionId={sessionId} />
             <footer>
               <SessionUpload call={call} sessionId={sessionId} snapshot={snapshot} disabled={pending} />
@@ -317,6 +333,22 @@ export function ConversationGrant({ session, anchor, close }: Props) {
               <Btn tip="更多选择" className="icon" onClick={() => set('more')}>
                 <Ellipsis />
               </Btn>
+              {settings && (
+                <Btn
+                  tip="打开知识库设置"
+                  className="icon"
+                  disabled={pending}
+                  disabledReason="正在更新会话选择"
+                  onClick={() => {
+                    session.view.page = view
+                    const chosen = items.filter((p) => p.added)
+                    const current = chosen.find((p) => p.libraryId === session.view.current)
+                    settings(current?.libraryId || chosen[0]?.libraryId || snapshot.recent[0])
+                  }}
+                >
+                  <Settings />
+                </Btn>
+              )}
             </footer>
           </>
         ) : (

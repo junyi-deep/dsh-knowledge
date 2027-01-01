@@ -72,6 +72,7 @@ await runSession(
       await click('关闭标签筛选')
       await button('移除标签条件 人工复核').waitFor()
       await click('打开「测试.md」')
+      await click('查看资料信息')
       await click('整理标签和摘要')
       assert.equal(await field('摘要').inputValue(), '保留这段手动摘要')
       await click('取消并放弃标签改动')

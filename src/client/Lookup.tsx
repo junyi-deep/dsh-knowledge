@@ -1,10 +1,10 @@
+import { SessionMenu } from './UseInSession'
 import { SearchOptions, filters, chips, type SearchRange } from './SearchRange'
 import { ProjectFilter } from './ProjectFilter'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowUp,
   BookOpen,
-  ChevronRight,
   Copy,
   ChevronDown,
   ChevronUp,
@@ -266,43 +266,49 @@ export function Lookup({
                 active.code?.start === p.code?.start
               return (
                 <div className="k-result-wrap" key={key}>
-                  <Btn
-                    className="k-result"
-                    aria-pressed={selected}
-                    tip={'查看原文「' + (p.code?.path || p.name) + '」 · ' + p.locator}
-                    onClick={() => {
-                      inspect({ ...p, query: matched })
-                    }}
-                  >
-                    {p.code ? <FileCode2 /> : <Files />}
-                    <span className="k-summary">
-                      <span className="k-hit-heading">
-                        <b className="k-truncate">
-                          <Highlight text={title} query={matched} />
-                        </b>
-                        {p.code && <span>{p.code.language}</span>}
-                      </span>
-                      {p.code ? (
-                        <CodeSnippet
-                          text={p.excerpt}
-                          language={p.code.language}
-                          query={matched}
-                          start={p.code.start}
-                          expanded={full}
-                        />
-                      ) : (
-                        <span className="k-hit-body">
-                          <Highlight text={p.excerpt} query={matched} preview />
+                  <div className="flex min-w-0 items-center gap-1">
+                    <Btn
+                      className="k-result min-w-0 flex-1"
+                      aria-pressed={selected}
+                      tip={'查看原文「' + (p.code?.path || p.name) + '」 · ' + p.locator}
+                      onClick={() => {
+                        inspect({ ...p, query: matched })
+                      }}
+                    >
+                      {p.code ? <FileCode2 /> : <Files />}
+                      <span className="k-summary">
+                        <span className="k-hit-heading">
+                          <b className="k-truncate">
+                            <Highlight text={title} query={matched} />
+                          </b>
+                          {p.code && <span>{p.code.language}</span>}
                         </span>
-                      )}
-                      <span className="k-hit-source">
-                        <span className="k-truncate">{source}</span>
-                        {p.code?.via && <span className="k-truncate">{p.code.via}</span>}
-                        <span className="k-truncate">{p.locator}</span>
+                        {p.code ? (
+                          <CodeSnippet
+                            text={p.excerpt}
+                            language={p.code.language}
+                            query={matched}
+                            start={p.code.start}
+                            expanded={full}
+                          />
+                        ) : (
+                          <span className="k-hit-body">
+                            <Highlight text={p.excerpt} query={matched} preview />
+                          </span>
+                        )}
+                        <span className="k-hit-source">
+                          <span className="k-truncate">{source}</span>
+                          {p.code?.via && <span className="k-truncate">{p.code.via}</span>}
+                          <span className="k-truncate">{p.locator}</span>
+                        </span>
                       </span>
-                    </span>
-                    <ChevronRight />
-                  </Btn>
+                    </Btn>
+                    <SessionMenu
+                      call={call}
+                      choice={{ kind: 'doc', id: p.id, revision: p.revision }}
+                      tip={'搜索结果「' + (p.code?.path || p.name) + '」的更多操作'}
+                    />
+                  </div>
                   {!!p.more?.length && (
                     <div className="k-hit-tools">
                       <Menu

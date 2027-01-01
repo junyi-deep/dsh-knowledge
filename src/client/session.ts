@@ -45,14 +45,31 @@ type Status = {
   undo?: { token: string; clear: boolean; version: number }
 }
 
+export function treePosition() {
+  return {
+    expanded: [] as string[],
+    collapsed: [] as string[],
+    query: '',
+    scroll: 0,
+    filteredScroll: 0,
+    current: '',
+  }
+}
+
 // Scope edits outlive the popup. Consecutive edits share only the revision
 // returned by the prior write, never one from a background refresh.
 export class SessionScope {
   state: Status = { pending: false }
-  view = { expanded: [] as string[], query: '', scroll: 0, current: '' }
+  view = {
+    ...treePosition(),
+    page: 'library',
+    searches: new Map<string, string>(),
+    caret: undefined as number[] | undefined,
+  }
   private listeners = new Set<() => void>()
   private queue: Row[] = []
   private sequence = 0
+  private held?: { reason: string }
   constructor(
     readonly call: Call,
     readonly sessionId: string,
@@ -88,6 +105,13 @@ export class SessionScope {
     if (add) picked.push({ ...item, focus, added: action !== 'focus' || item.added })
     return { ...snapshot, grants: [...grants, { ...group, picked }] }
   }
+  // Do not flash old labels, selections or citations on re-entry. An
+  // in-flight edit owns its snapshot until its revision has been checked.
+  reopen() {
+    if (this.state.pending) return
+    ++this.sequence
+    this.publish({ ...this.state, snapshot: undefined })
+  }
   async refresh(acknowledge = false) {
     if (this.state.pending) return
     const stamp = ++this.sequence
@@ -119,17 +143,20 @@ export class SessionScope {
     let expectedRevision = this.state.snapshot.version
     const block = { reason: '正在确认会话读取范围…' }
     const current = () => blocks?.storeFor(sessionId).getSnapshot()
-    if (!current()) blocks?.set(sessionId, block)
+    // A retry supersedes our own short error block. Never clear or replace
+    // a block owned by another DSH feature.
+    const existing = current()
+    if (!existing || existing === this.held) {
+      this.held = block
+      blocks?.set(sessionId, block)
+    }
     this.publish({ snapshot, pending: true })
     let error: string | undefined, undo: Status['undo']
     try {
+      const deadline = AbortSignal.timeout(6500)
       while (this.queue.length) {
         const data = this.queue.shift()
-        const result = await this.call(
-          'grant.pick',
-          { ...data, sessionId, expectedRevision },
-          AbortSignal.timeout(6500),
-        )
+        const result = await this.call('grant.pick', { ...data, sessionId, expectedRevision }, deadline)
         expectedRevision = result.version
         undo = result.undo
           ? { token: result.undo, clear: !!data?.clear, version: expectedRevision }
@@ -141,6 +168,7 @@ export class SessionScope {
     } finally {
       const release = () => {
         if (current() === block) blocks?.set(sessionId, undefined)
+        if (this.held === block) this.held = undefined
       }
       if (error) setTimeout(release, 1500)
       else release()

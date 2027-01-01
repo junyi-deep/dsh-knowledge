@@ -21,7 +21,15 @@ import { CodeGraphTool } from '../search/codegraph-tool.ts'
 import { Processing } from './processing.ts'
 import { conceptEvidence, relatedDocuments, pendingConcepts } from './concepts.ts'
 import { KnowledgeMap } from './knowledge-map.ts'
-import { publicLocator, actorGrants, eligible, grantCall, initGrants, sessionPreflight } from './grants.ts'
+import {
+  publicOrigin,
+  publicLocator,
+  actorGrants,
+  eligible,
+  grantCall,
+  initGrants,
+  sessionPreflight,
+} from './grants.ts'
 import {
   retryOne,
   refreshParsers,
@@ -824,6 +832,72 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
       for (const sourceId of sources) sync.reinclude(l, sourceId)
       return i.items ? { items: results } : results[0]
     })
+  if (op === 'item.position') {
+    check(
+      [i.part, i.top].every((n) => Number.isSafeInteger(n) && n >= 0 && n <= 100_000_000),
+      '阅读位置无效',
+    )
+    // A delayed scroll event must not recreate an expired version, update
+    // library sequence numbers or overwrite the position of its replacement.
+    s.run(
+      `INSERT OR REPLACE INTO kb_reading
+      SELECT libraryId,id,revision,?,? FROM kb_versions WHERE libraryId=? AND id=? AND revision=?`,
+      i.part,
+      i.top,
+      l,
+      required(i.id, 512),
+      required(i.revision, 512),
+    )
+    return {}
+  }
+  if (op === 'item.layout') {
+    check(['auto', 'wide'].includes(i.layout), '阅读布局无效')
+    s.run('INSERT OR REPLACE INTO kb_layout VALUES(?,?)', l, i.layout)
+    return {}
+  }
+  if (op === 'item.link') {
+    // Resolve logical keys in the same live source. A Markdown URL is
+    // never a filesystem path, a system-open request, or a network request.
+    const invalid = '未找到可访问的资料。'
+    const resolve = () => {
+      const from = s.row(l, required(i.id, 512))
+      check(from.revision === i.revision && !from.review && from.status === 'available', invalid)
+      const origin: Row = publicOrigin(s, l, from.id, from.revision, from.sourceId)
+      check(
+        'relativePath' in origin && origin.relativePath && ['local', 'git'].includes(origin.sourceKind),
+        invalid,
+      )
+      const key = origin.relativePath.split('/').slice(0, -1)
+      const path = required(i.path, 4096)
+      check(!/[:\\?#\p{Cc}]|^\//u.test(path), invalid)
+      for (const part of path.split('/')) {
+        if (part === '.') continue
+        check(!!part, invalid)
+        if (part === '..') check(!!key.pop(), invalid)
+        else key.push(part)
+      }
+      const to = s.one(
+        `SELECT p.id,p.revision,p.path FROM kb_items p JOIN sync_docs d USING(id,sourceId,revision)
+        WHERE p.libraryId=? AND p.sourceId=? AND d.key=? AND p.status='available' AND p.review=0 AND d.status='available'`,
+        l,
+        from.sourceId,
+        key.join('/'),
+      )
+      check(to && catalog.searchScope(l, i.range || {}, [from.id, to.id])?.docIds.includes(to.id), invalid)
+      return to
+    }
+    const to = resolve()
+    if (i.image !== true) return { id: to.id, revision: to.revision }
+    check(isImage(formatOf(to.path)), invalid)
+    const result = await processing.call(
+      'media.preview',
+      { libraryId: l, docId: to.id, revision: to.revision, page: 1 },
+      signal,
+    )
+    const verified = resolve()
+    check(verified.id === to.id && verified.revision === to.revision, invalid)
+    return result
+  }
   if (op === 'item.related') {
     s.paths.require('library', l)
     const row = s.row(l, i.id)

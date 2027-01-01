@@ -808,6 +808,13 @@ export class Catalog {
           ?.meta || '{}',
         {},
       ),
+      reading: s.one(
+        'SELECT part,top FROM kb_reading WHERE libraryId=? AND id=? AND revision=?',
+        l,
+        id,
+        v.revision,
+      ),
+      layout: s.one('SELECT layout FROM kb_layout WHERE libraryId=?', l)?.layout || 'auto',
       selectedRevision: v.revision,
       title: v.revision === p.revision ? p.title : v.title,
       location: v.revision === p.revision ? p.location : v.location,

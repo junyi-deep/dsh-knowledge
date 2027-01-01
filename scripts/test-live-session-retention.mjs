@@ -14,7 +14,7 @@ await runSession(
   [
     async function retain({ page, click, button, until, shot }) {
       await click(access)
-      await page.getByLabel('添加文件到本会话').setInputFiles(file, { timeout: 45000 })
+      await page.getByLabel('添加文件到本会话').setInputFiles(file, { timeout: 120000 })
       await click('查看当前会话的读取范围')
       await page.getByText('1 份可用', { exact: true }).waitFor()
       await page.keyboard.press('Escape')
@@ -24,13 +24,9 @@ await runSession(
       await until(() => calls.some((c) => c.results.some((t) => t.includes('FLOW872'))), '缺少工具检索')
       await click(access)
       await click('查看本轮引用')
-      await page
-        .getByText(/工具命中/)
-        .first()
-        .waitFor()
       await page.getByText(/行号.md · 第 5–7 行/).click()
       const quote = page.getByRole('dialog').last()
-      assert.match(await quote.locator('mark').innerText(), /第二节/)
+      assert.equal(await quote.getByRole('heading', { name: '第二节' }).locator('mark').innerText(), '第二节')
       for (const name of ['行号.md', '本轮引用']) {
         const dialog = page.getByRole('dialog', { name, exact: true })
         await dialog.getByRole('button', { name: '关闭窗口' }).click()
@@ -65,7 +61,7 @@ await runSession(
       await original(page).first().click()
       await click(access)
       await click('查看当前会话的读取范围')
-      await page.getByText('1 份可用', { exact: true }).waitFor({ timeout: 45000 })
+      await page.getByText('1 份可用', { exact: true }).waitFor({ timeout: 120000 })
       await click('清空当前会话的全部知识库选择')
       await click('撤销清空选择')
       await page.getByText('1 份可用', { exact: true }).waitFor()

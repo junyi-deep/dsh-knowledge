@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { CurrentConversation } from './UseInSession'
+import { useContext, useEffect, useMemo, useState } from 'react'
 import { Btn } from '../ui'
 import { Details } from './ConversationGrant'
 import { SessionTree } from './SessionTree'
@@ -38,7 +39,11 @@ function Tags({ session, libraryId }: { session: SessionScope; libraryId: string
 // Settings are a library-scoped view of the same session. Never replace a
 // coexisting exact selection when changing a tag or a source.
 export function SessionAccess({ call, lib, sessionId, epoch }: Shared & { sessionId: string }) {
-  const session = useMemo(() => new SessionScope(call, sessionId), [call, sessionId])
+  const current = useContext(CurrentConversation)?.session
+  const session = useMemo(
+    () => (current?.sessionId === sessionId ? current : new SessionScope(call, sessionId)),
+    [call, sessionId, current],
+  )
   const { snapshot, error, pending } = useScope(session)
   const [tags, toggle] = useState(false)
   useEffect(() => {
