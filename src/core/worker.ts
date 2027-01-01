@@ -172,7 +172,9 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
     libraryDir: (id) => paths.require('library', id),
     resolveCredential,
     exposure: (l) => intakeExposure(s, l),
-    hasLibrary: (id) => !!s.one('SELECT 1 FROM kb_libraries WHERE id=? AND deleted=0', id),
+    publishLibrary: (l) => catalog.publishLibrary(l),
+    hasLibrary: (id) =>
+      catalog.reserved(id) || !!s.one('SELECT 1 FROM kb_libraries WHERE id=? AND deleted=0', id),
     ingest: (item) => catalog.ingest(item),
     retryMedia: (l, source) => processing.retrySource(l, source),
     exclusions: (l, id) => exclusions(s, l, id),
@@ -649,6 +651,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     lock.close()
     return { closed: true }
   }
+  if (op === 'intake.reserve') return catalog.reserveLibrary()
   if (op === 'grant.target') return s.tx(() => uploadTarget(catalog, i))
   if (op === 'grant.pick' || op === 'grant.mode' || op === 'grant.batch')
     return s.tx(() => grantCall(s, op, i))
@@ -679,7 +682,23 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   const l = i.libraryId
   if (op.startsWith('trash.')) return trash(catalog, op, i)
   if (op === 'library.sequence') return { seq: s.lib(required(l)).seq }
-  if (!['library.create', 'library.list', 'grant.check', 'doc.first'].includes(op)) s.lib(required(l))
+  if (!['library.create', 'library.list', 'grant.check', 'doc.first'].includes(op)) {
+    const staging = [
+      'source.preview',
+      'source.test',
+      'source.preferences',
+      'source.intake',
+      'source.save',
+      'codegraph.status',
+      'import.pending',
+      'import.batch',
+      'import.begin',
+      'import.chunk',
+      'import.finish',
+      'import.cancel',
+    ]
+    if (!staging.includes(op) || !s.one('SELECT 1 FROM kb_first WHERE id=?', required(l))) s.lib(required(l))
+  }
   if (op.startsWith('media.')) return processing.call(op, i, signal)
   if (op === 'import.retry' && i.revision !== undefined)
     check(i.revision === s.row(l, i.id).revision, '资料已更新，请刷新后重试')

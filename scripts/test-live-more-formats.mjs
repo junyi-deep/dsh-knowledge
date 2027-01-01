@@ -107,7 +107,6 @@ await runSession(async function moreFormats({ page, click, button, field, fixtur
       buffer: Buffer.from(data),
     })),
   )
-  await click('确认加入本库')
   await button('查看已添加的资料').waitFor({ timeout: 60000 })
   assert.equal(
     await page.getByRole('dialog').getByRole('alert').count(),
@@ -226,7 +225,6 @@ await runSession(async function moreFormats({ page, click, button, field, fixtur
     },
     { name: '外部声明.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<!DOCTYPE svg>' + svg) },
   ])
-  await click('确认加入本库')
   const problem = page.getByRole('dialog').getByRole('alert')
   await problem.getByText(/超限.zip.*展开超限/).waitFor({ timeout: 60000 })
   await problem.getByText(/外部声明.svg.*DOCTYPE/).waitFor()

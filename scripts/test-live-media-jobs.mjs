@@ -42,8 +42,7 @@ await runSession(
         { name: '内容损坏.pdf', mimeType: 'application/pdf', buffer: Buffer.from('broken') },
         { name: '可读.txt', mimeType: 'text/plain', buffer: Buffer.from('NOVA 3972') },
       ])
-    await click('确认加入本库')
-    await page.getByText(/已添加 3 份/).waitFor({ timeout: 30000 })
+    await page.getByText(/新增 3 份 · 已有 1 份/).waitFor({ timeout: 30000 })
     await click('查看已添加的资料')
     await click('知识库设置')
     await click('查看检索与处理')

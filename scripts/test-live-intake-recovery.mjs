@@ -15,7 +15,6 @@ await runSession([
     await click('创建')
     await click('添加资料')
     await page.getByLabel('选择本地文档').setInputFiles([receipt, large, other, remaining])
-    await click('确认加入本库')
     await page
       .getByRole('status')
       .filter({ hasText: /已接收 1 份.*续交.pdf/ })
@@ -40,7 +39,7 @@ await runSession([
     await missing.getByText('末项.md', { exact: true }).waitFor()
     assert.equal(await missing.getByText('收讫.txt', { exact: true }).count(), 1)
     await page.getByLabel('选择本地文档').setInputFiles(remaining)
-    await click('确认加入本库')
+    await click('查看已添加的资料')
     await page
       .locator('.k-reader')
       .getByText(/ALTA 7331/)

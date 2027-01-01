@@ -199,6 +199,7 @@ async function verify() {
   await choice.click()
   await choice.waitFor({ state: 'hidden' })
   assert.match(await model.innerText(), /diagram/i)
+  await page.getByRole('checkbox', { name: /在本机自动识别/ }).uncheck()
   await shot('consent')
   await click('应用此来源的识别与图片设置')
   await page.getByText('请先选择模型并确认图片授权').first().waitFor()
@@ -218,8 +219,7 @@ async function verify() {
   await page
     .locator('input[aria-label="选择本地文档"]')
     .setInputFiles({ name: file, mimeType: 'image/png', buffer })
-  await page.getByRole('checkbox', { name: /使用本机识别图片文字/ }).uncheck()
-  await click('确认加入本库')
+  assert.equal((await status()).config.ocr, false)
   const toggle = '检查此资料的提取质量与图片处理任务'
   await button('查看已添加的资料').or(button(toggle)).first().waitFor()
   if (await button('查看已添加的资料').isVisible()) await click('查看已添加的资料')

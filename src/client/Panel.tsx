@@ -32,7 +32,7 @@ import {
 import { Btn, Menu, Modal } from '../ui'
 import { Intake, RetryImports } from './Intake'
 import Relations, { RelationModes, type MapMode } from './Relations'
-import SourceManager from './SourceManager'
+import SourceManager, { SourceForm } from './SourceManager'
 import { Settings } from './Settings'
 import { Storage } from './Storage'
 import { Lookup } from './Lookup'
@@ -217,7 +217,13 @@ function Workspace(
   const [sourceEntry, startSource] = useState<string | undefined>(props.initial?.initialSource)
   const [settingsTab, selectSettingsTab] = useState(sessionId ? '使用权限' : '基本信息')
   const [destination, setView] = useState(
-      sessionId ? 'settings' : props.initial?.initialSource ? 'source' : props.initial?.id ? 'doc' : '',
+      sessionId
+        ? 'settings'
+        : props.initial?.initialSource
+          ? 'source'
+          : props.initial?.kind === 'doc'
+            ? 'doc'
+            : '',
     ),
     [rule, filter] = useState<Row>({ kind: 'doc' })
   const view =
@@ -1095,6 +1101,11 @@ function LibraryPanel(props: PanelProps) {
   const [initial, init] = useState<Row>()
   const [loadError, fail] = useState('')
   const [dropped, drop] = useState<File[]>([])
+  const [firstLibrary, setFirstLibrary] = useState<string>()
+  const firstCall = useCallback<Call>(
+    (op, input, signal) => call(op, { ...input, libraryId: firstLibrary }, signal),
+    [call, firstLibrary],
+  )
   const [id, select] = useState<string>(),
     [dialog, modal] = useState(''),
     [alert, notify] = useState(''),
@@ -1209,7 +1220,20 @@ function LibraryPanel(props: PanelProps) {
           返回会话
         </Btn>
       )}
-      {id ? null : dialog === 'storage' ? (
+      {id ? null : dialog === 'source' ? (
+        <div className="sync-root">
+          <SourceForm
+            row={{}}
+            call={firstCall}
+            pick={props.pickDirectory}
+            close={close}
+            done={(initialSource) => {
+              change(firstLibrary!)
+              init({ initialSource })
+            }}
+          />
+        </div>
+      ) : dialog === 'storage' ? (
         <main className="k-main k-storage-home">
           <div className="k-bar">
             <Btn className="icon" tip="返回知识库首页" onClick={close}>
@@ -1272,12 +1296,12 @@ function LibraryPanel(props: PanelProps) {
       )}
       {dialog === 'edit' && (
         <Editor
-          first
+          first={!firstLibrary}
           seed={{}}
-          call={call}
+          call={firstCall}
           close={close}
           done={(id, kind, libraryId) => {
-            change(libraryId)
+            change(firstLibrary || libraryId)
             init({ id, kind })
           }}
         />
@@ -1285,10 +1309,19 @@ function LibraryPanel(props: PanelProps) {
       {dialog === 'upload' && (
         <Intake
           call={call}
-          paste={() => modal('edit')}
+          paste={(id) => {
+            setFirstLibrary(id)
+            modal('edit')
+          }}
+          background={(l) => select((current) => (current === '' ? l : current))}
           pickDirectory={props.pickDirectory}
           files={dropped}
           source={(l, initialSource) => {
+            if (initialSource === 'new') {
+              setFirstLibrary(l)
+              modal('source')
+              return
+            }
             change(l)
             init({ initialSource })
           }}

@@ -21,6 +21,13 @@ await runSession(async function risk({ fixture, page, click, button, field, unti
   await click('查看当前会话的读取范围')
   await page.getByText('1 份可用', { exact: true }).waitFor()
   await page.keyboard.press('Escape')
+  // A stale intake panel must detect sharing granted in another window.
+  const peer = await page.context().newPage()
+  await peer.goto(page.url())
+  const other = (name) => peer.getByRole('button', { name, exact: true }).first()
+  await other('知识库').click()
+  await other('添加资料').click()
+  await peer.getByLabel('本地路径或 Git 地址').fill('/未提交')
   await click('配置当前会话的知识库')
   const picker = page.getByRole('dialog').last()
   await picker.getByRole('checkbox', { name: /个人资料/ }).check()
@@ -39,6 +46,19 @@ await runSession(async function risk({ fixture, page, click, button, field, unti
     .first()
     .waitFor()
   assert(!(await button('撤销添加 新增').isVisible()))
+  await peer.getByLabel('选择本地文档').setInputFiles({
+    name: '共享前打开.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from('本批不可自动分享'),
+  })
+  await other('确认本批文件的共享或外发范围').waitFor()
+  assert.equal(await other('查看已添加的资料').count(), 0)
+  await other('放弃本批文件').click()
+  await other('关闭窗口').click()
+  await other('查看全部资料').click()
+  await other('打开「首页.md」').waitFor()
+  assert.equal(await other('打开「共享前打开.md」').count(), 0)
+  await peer.close()
   // A changed decision cannot turn a documents-only preview into source approval.
   writeFileSync(join(dir, 'later.ts'), 'export const later = true')
   const oversized = join(dir, '超限.md')

@@ -40,7 +40,7 @@ await runSession([
     await field('本地路径或 Git 地址').fill(parent)
     await click('添加来源')
     await page.getByText(/团队.*覆盖 1 份/).waitFor()
-    await click('仅添加未覆盖范围')
+    assert.equal(await button('仅添加未覆盖范围').count(), 0)
     await button('撤销添加 资料区').waitFor()
     await click('关闭窗口')
     await button('打开「补充.md」').waitFor({ timeout: 30000 })

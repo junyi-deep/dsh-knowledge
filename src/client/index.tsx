@@ -199,16 +199,19 @@ export async function apply(ctx: Context) {
         Mark,
       ),
     )
-    scope.slots.inject('conversation.input.left', () =>
-      scope.slots.register(
-        {
-          name: 'conversation.input.left',
-          id: bundleName,
-          order: 12,
-          inject: () => ({ call, blocks: scope.conversation?.blocks }),
-        },
-        Access,
-      ),
-    )
+    scope.inject(['conversation'], (thread) => {
+      const blocks = thread.conversation.blocks
+      thread.slots.inject('conversation.input.left', () =>
+        thread.slots.register(
+          {
+            name: 'conversation.input.left',
+            id: bundleName,
+            order: 12,
+            inject: () => ({ call, blocks }),
+          },
+          Access,
+        ),
+      )
+    })
   })
 }

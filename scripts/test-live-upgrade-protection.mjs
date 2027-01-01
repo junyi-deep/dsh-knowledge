@@ -22,6 +22,7 @@ await runSession(
       await page
         .getByLabel('选择本地文档')
         .setInputFiles({ name: '唯一文件.txt', mimeType: 'text/plain', buffer: Buffer.from(text) })
+      // This step uses the released v0.8.2 plugin, before automatic intake.
       await click('确认加入本库')
       await page
         .locator('.k-reader')

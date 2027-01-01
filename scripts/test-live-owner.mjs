@@ -176,7 +176,7 @@ async function importDocument(name, buffer) {
   await page
     .locator('input[aria-label="选择本地文档"]')
     .setInputFiles({ name, mimeType: 'application/pdf', buffer })
-  await click('确认加入本库')
+  await click('查看已添加的资料')
   await button('针对本文提问').waitFor()
 }
 async function library(name) {

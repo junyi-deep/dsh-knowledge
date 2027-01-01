@@ -990,7 +990,7 @@ export function grantCall(s: Store, op: string, i: Row): Row {
         )
         .map((r) => r.libraryId),
       unfinished: s.all(
-        'SELECT l AS libraryId,entryId,name,size FROM kb_intake_pending WHERE session=? ORDER BY added,rowid LIMIT 500',
+        'SELECT l AS libraryId,entryId,name,size FROM kb_intake_pending WHERE session=? AND EXISTS(SELECT 1 FROM kb_libraries WHERE id=l AND deleted=0) ORDER BY added,rowid LIMIT 500',
         session,
       ),
       ...availability(s, grants),

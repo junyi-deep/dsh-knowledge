@@ -29,7 +29,7 @@ import {
   X,
 } from 'lucide-react'
 import { Btn, Input, Menu } from '../ui'
-import { Preferences, NewPreferences, type Choices } from './Preferences'
+import { Preferences, NewPreferences, type NewChoices } from './Preferences'
 import { Processing } from './Processing'
 import { Filter, useData, usePages, useStableRows, readPage } from './common'
 import { CodeProgress } from './CodeGraph'
@@ -585,11 +585,11 @@ type EditorProps = {
   done: (id: string, run?: boolean, existing?: boolean) => void
   pick: Props['pickDirectory']
 }
-function SourceForm({ row, call, close, done, pick }: EditorProps) {
+export function SourceForm({ row, call, close, done, pick }: EditorProps) {
   const [c, set] = useState<Row>(
     row.config ? { content: 'docs', codeGraph: true, codeSemantic: false, ...row.config } : baseConfig,
   )
-  const [prefs, setPrefs] = useState<Choices>({})
+  const [prefs, setPrefs] = useState<NewChoices>({})
   const [args, type] = useState((row.config?.args || []).join('\n'))
   const [authorized, authorize] = useState(false)
   const [allowScript, permit] = useState(false)

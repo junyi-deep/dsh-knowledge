@@ -220,7 +220,7 @@ export function createSync(env: Environment) {
         JSON.stringify([l, config, source.proof, overlaps, !!content.code, exposure, scale]),
       )
       const branch = config.kind === 'git' ? config.branch : undefined
-      if ((x.review || content.code || overlaps.length || exposure || large) && x.review !== review)
+      if ((x.review || content.code || exposure || large) && x.review !== review)
         return { review, branch, content, overlaps, notice: exposure?.notice, scale }
       const oversized = skipReasons(snapshot)['超过 ' + config.maxMB + ' MiB'] || 0
       // No transferable approval, stale ticket or partially saved source.
@@ -230,6 +230,7 @@ export function createSync(env: Environment) {
         try {
           return {
             oversized,
+            overlaps,
             ...save(l, {
               token,
               start: true,
@@ -346,6 +347,7 @@ export function createSync(env: Environment) {
         env.sourceEdited?.(source, old)
       }
     } else {
+      env.publishLibrary?.(l)
       db.run(
         'INSERT INTO sync_sources(id,libraryId,name,kind,config,proof,enabled,updated) VALUES(?,?,?,?,?,?,?,?)',
         id,
@@ -358,7 +360,7 @@ export function createSync(env: Environment) {
         now,
       )
     }
-    if (x.preferences) onSourceSave(db, source, x.preferences)
+    if (!source.revision || x.preferences) onSourceSave(db, source, x.preferences ?? {})
     tickets.delete(x.token)
     db.bump(l)
     runner.wake()

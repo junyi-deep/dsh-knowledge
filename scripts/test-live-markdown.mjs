@@ -37,7 +37,7 @@ await runSession(async function markdown({ fixture, page, button, click, field, 
   await click('添加资料')
   const input = page.locator('input[aria-label="选择本地文档"]')
   await input.setInputFiles({ name: 'manual.md', mimeType: 'text/markdown', buffer: Buffer.from(source) })
-  await click('确认加入本库')
+  await click('查看已添加的资料')
   await button('针对本文提问').waitFor()
   const reader = page.locator('.k-reading:visible').first()
   assert(await reader.getByRole('heading', { name: '雾港手册', level: 1 }).isVisible(), 'Markdown heading')

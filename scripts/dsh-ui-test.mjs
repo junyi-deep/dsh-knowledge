@@ -126,7 +126,7 @@ export async function runUI(checks, { publicOnly = false, prepare } = {}) {
         const signIn = page.getByRole('dialog').getByRole('button', { name: 'Sign in', exact: true }).first()
         await page.addLocatorHandler(signIn, async () => page.keyboard.press('Escape'))
         if (publicOnly) {
-          await page.locator('[data-composer-input=true]').first().waitFor()
+          await page.locator('[data-composer-input=true][contenteditable=true]').first().waitFor()
           // Fault injection for interrupted migrations. Only this test's
           // disposable child is signalled, never a discovered process.
           const crash = async () => {
