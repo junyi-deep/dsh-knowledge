@@ -120,12 +120,7 @@ const visionScopes: Record<string, string> = {
 
 export function ModelCosts({ call, library }: { call: Call; library?: string }) {
   const [epoch, reload] = useState(0)
-  const { value, error } = useData(
-    call,
-    library ? 'media.status' : 'media.total',
-    { sourceId: 'manual' },
-    epoch,
-  )
+  const { value, error } = useData(call, 'media.total', {}, epoch)
   const update = () => reload((n) => n + 1)
   if (error)
     return (
@@ -136,11 +131,57 @@ export function ModelCosts({ call, library }: { call: Call; library?: string }) 
         </Btn>
       </div>
     )
+  const local = value?.retrieval?.mode === 'local'
+  const remaining = value && Math.max(0, value.limits.total - value.limits.totalUsed)
   return value ? (
     <>
       <p className="k-hint">
         模型由 DSH 管理。所有知识库共享总额度。{library && <>可单独限制「{library}」。</>}
         设置额度不会授权外发。
+      </p>
+      {library && (
+        <div className="k-proc-form">
+          <strong>「{library}」的外发范围</strong>
+          <span>
+            库内回答 ·{' '}
+            {!value.answer ? '未授权' : local ? '仅本机检索，已暂停' : 'DSH 默认模型接收问题、要求和命中内容'}
+          </span>
+          <span>
+            模型重排 ·{' '}
+            {!value.retrieval.rerank
+              ? '未授权'
+              : local
+                ? '仅本机检索，已暂停'
+                : 'DSH 默认模型接收问题和候选片段'}
+          </span>
+          <span>语义索引 · {value.index}</span>
+          {!value.sources.length && <span>视觉解析 · 未开启</span>}
+          {value.sources.map((v: Row) => (
+            <span key={v.source}>
+              {v.name} · {!v.enabled ? '来源已停用' : v.autoVision ? '自动解析' : '手动解析'} ·{' '}
+              {visionScopes[v.vision]} · {v.provider} / {v.model}
+              {v.daily !== null && ' · 每日最多 ' + v.daily + ' 次'}
+            </span>
+          ))}
+          <span className="k-hint">回答、重排和外部索引可能另行收费。图片额度只统计视觉模型调用。</span>
+        </div>
+      )}
+      <p>
+        全部知识库剩余 {remaining} 次
+        {library && (
+          <>
+            {' '}
+            · 「{library}」剩余{' '}
+            {Math.max(
+              0,
+              Math.min(remaining, (value.limits.library ?? value.limits.total) - value.limits.libraryUsed),
+            )}{' '}
+            次
+          </>
+        )}
+      </p>
+      <p className="k-hint">
+        等待额度 {value.waiting} 份{library && '（本库 ' + value.own + ' 份）'} · 每日 00:00 UTC 恢复
       </p>
       <Limits
         key={value.limits.version}
@@ -628,7 +669,7 @@ export function Processing({ call, sourceId, docId, refresh, onOpen, costs }: Pr
               ' · ' +
               data.config.model +
               ' · ' +
-              (data.config.daily === null ? '不限次数' : data.usage + '/' + data.config.daily + ' 次')}
+              (data.config.daily === null ? '共享额度' : data.usage + '/' + data.config.daily + ' 次')}
         </summary>
         <p className="k-hint">
           今日已用 · 全部知识库 {data.limits.totalUsed}/{data.limits.total} 次 · 本库{' '}

@@ -1,87 +1,16 @@
 // 唯一验收入口为隔离 DSH 主会话、可达的真实知识库面板。使用 DSH 标准模型插件
 // 注入有收据的合成视觉服务，首个请求发出后丢失答复。只观察收据、额度和面板。
 import { runSession } from './dsh-ui-test.mjs'
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
-import { join } from 'node:path'
-import { createCanvas } from '@napi-rs/canvas'
 import assert from 'node:assert/strict'
+import { receipts, installProvider, image } from './vision-fixture.mjs'
 
-let ledger
-const receipts = () => readFileSync(ledger, 'utf8').trim().split('\n')
-function synthetic(ctx) {
-  const provider = 'synthetic-vision'
-  const model = { provider, id: 'diagram', name: 'Diagram', inputModalities: ['text', 'image'] }
-  ctx.llm.registerAdapter([provider], {
-    providerInfo: (id) => ({ id, name: 'Synthetic' }),
-    providerRetryPolicy: () => undefined,
-    listModels: async () => [model],
-    resolveModel: async () => model,
-    async prepareCall() {
-      return { model, stream: (options) => this.stream(options) }
-    },
-    async *stream({ messages, signal }) {
-      const picture = messages[0].content.find((p) => p.type === 'image')
-      if (!picture) throw Error('Missing image')
-      const { data } = await ctx.attachments.readImage(picture.attachment, signal)
-      const fs = await import('node:fs')
-      const key = (await import('node:crypto')).createHash('sha256').update(data).digest('hex')
-      const first = !fs.existsSync(ledger)
-      fs.appendFileSync(ledger, key + '\n')
-      if (first) throw Error('Lost response after billing')
-      const text = JSON.stringify({ text: 'CRATER 579', description: '测试图' })
-      yield { type: 'block-start', index: 0, blockType: 'text' }
-      yield { type: 'text-delta', index: 0, text }
-      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    },
-  })
-}
-function installProvider(fixture, index) {
-  if (index) return
-  const name = 'dsh-synthetic-vision'
-  const dir = join(fixture.root, name)
-  ledger = join(fixture.cwd, 'synthetic-image-billing.txt')
-  mkdirSync(dir)
-  writeFileSync(
-    join(dir, 'package.json'),
-    JSON.stringify({
-      name,
-      version: '0.0.1',
-      type: 'module',
-      exports: './index.mjs',
-      dsh: { bundle: { patch: './cordis.patch.yml' } },
-    }),
-  )
-  writeFileSync(
-    join(dir, 'index.mjs'),
-    'const ledger=' +
-      JSON.stringify(ledger) +
-      ';export const name=' +
-      JSON.stringify(name) +
-      ';export const inject=["llm","attachments"];export const apply=' +
-      synthetic.toString(),
-  )
-  writeFileSync(
-    join(dir, 'cordis.patch.yml'),
-    '- insert:\n    - id: ' + name + '\n      name: ' + name + '\n',
-  )
-  const archive = execFileSync('npm', ['pack', '--silent', '--ignore-scripts'], {
-    cwd: dir,
-    shell: process.platform === 'win32',
-    encoding: 'utf8',
-  }).trim()
-  fixture.run(['plugin', '--profile', 'web', 'add', join(dir, archive)], { timeout: 240000 })
-}
-function image(name, color) {
-  const canvas = createCanvas(640, 320),
-    ctx = canvas.getContext('2d')
-  ctx.fillStyle = color
-  ctx.fillRect(0, 0, 640, 320)
-  return { name, mimeType: 'image/png', buffer: canvas.toBuffer('image/png') }
-}
 async function limit(page, click, cap) {
   await click('查看模型与费用')
+  if (cap === 2) {
+    await page.getByText(/账单核对.*剩余 0 次/).waitFor()
+    await page.getByText(/等待额度.*1 份.*恢复/).waitFor()
+    await page.getByText(/手动资料.*自动解析.*diagram/).waitFor()
+  }
   await page.getByLabel('全部知识库每日图片调用上限').fill('3')
   await page.getByLabel('本库每日图片调用上限').fill(String(cap))
   await click('保存每日图片额度')
@@ -107,6 +36,7 @@ await runSession(
       await page.getByText('正在读取模型…').waitFor({ state: 'hidden' })
       await click('选择 DSH 视觉模型')
       await page.getByRole('menuitem', { name: /Diagram.*diagram/ }).click()
+      assert(await page.getByRole('checkbox', { name: '来源沿用本库和总额度' }).isChecked())
       await page.getByRole('checkbox', { name: /自动解析新增和更新/ }).check()
       await page.getByRole('checkbox', { name: /授权当前来源/ }).check()
       await click('应用此来源的识别与图片设置')

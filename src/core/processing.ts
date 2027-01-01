@@ -1,6 +1,8 @@
 import { candidate, promoteCandidate } from './candidates.ts'
 import { createHash } from 'node:crypto'
 import { preferences, saveChoice } from '../sync/preferences.ts'
+import { localRef } from '../search/managed.ts'
+import { retrievalSettings } from './relevance.ts'
 import { priority } from '../core/demand.ts'
 import { limits, setLimits, reserve, uncertain } from './media-budget.ts'
 import { join } from 'node:path'
@@ -22,7 +24,7 @@ const configSchema = z.object({
   vision: z.enum(['off', 'missing', 'figures']).default('off'),
   provider: z.string().trim().max(200).default(''),
   model: z.string().trim().max(256).default(''),
-  daily: z.int().min(1).max(10000).nullable().default(20),
+  daily: z.int().min(1).max(10000).nullable().default(null),
 })
 type Config = z.infer<typeof configSchema>
 type Quality = MediaQuality & {
@@ -920,7 +922,44 @@ export class Processing {
       })
   }
   async call(op: string, i: Row, signal: AbortSignal) {
-    if (op === 'media.total') return { limits: limits(this.s, '') }
+    if (op === 'media.total') {
+      const s = this.s
+      const l = i.libraryId ? required(i.libraryId) : ''
+      const library = l ? s.lib(l) : undefined
+      const endpoint =
+        l && s.one('SELECT credentialRef FROM kb_xerj WHERE libraryId=? AND enabled=1 AND includeRaw=1', l)
+      const sources = s
+        .all(
+          `SELECT m.l, m.source, a.name, a.enabled FROM kb_media_policy m
+         LEFT JOIN sync_sources a ON a.libraryId=m.l AND a.id=m.source AND a.deleted=0
+         WHERE m.l=? AND (m.source='manual' OR a.id IS NOT NULL)
+           AND json_extract(m.config,'$.vision')<>'off'
+         ORDER BY a.name, m.source`,
+          l,
+        )
+        .map(({ source, name, enabled }) => {
+          const { config } = this.policy(l, source)
+          return { source, name: name || '手动资料', enabled: source === 'manual' || !!enabled, ...config }
+        })
+      const waiting = s.one(
+        `SELECT count(*) n, sum(l=?) own FROM kb_media_jobs
+         WHERE state='waiting' AND reason='quota'`,
+        l,
+      )
+      return {
+        limits: limits(s, l),
+        waiting: waiting?.n || 0,
+        own: waiting?.own || 0,
+        sources,
+        answer: !!library?.model,
+        retrieval: l ? retrievalSettings(s, l).settings : undefined,
+        index: !endpoint
+          ? '未开启'
+          : endpoint.credentialRef === localRef
+            ? '仅本机'
+            : '外部服务可接收本库文档正文',
+      }
+    }
     if (op === 'media.setTotal') {
       setLimits(this.s, '', { version: i.version, total: i.total, library: null })
       this.wake()
