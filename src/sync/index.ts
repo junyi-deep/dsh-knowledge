@@ -648,7 +648,18 @@ export function createSync(env: Environment) {
       .array(idField)
       .max(1000)
       .parse(x.except || [])
-    const targets = db.list(view, { ...x.filters, libraryId: l }, { ids, except }).items
+    if (x.selection === true) {
+      ensure(db.sequence(l) === x.revision, '列表已更新，请刷新后再选择')
+      const targets = db.list(view, { ...x.filters, libraryId: l }, { except: [] }).items
+      ensure(targets.length > 0, '请先选择可操作的行')
+      return { token: issue(l, view + '-selection', { targets }), count: targets.length }
+    }
+    const excluded = new Set(except)
+    // Selection and action tickets are distinct. Cancelling the confirmation
+    // can never widen the original set or refresh its version stamps.
+    const targets: Row[] = x.token
+      ? lookup(l, x.token, view + '-selection').targets.filter((r: Row) => !excluded.has(r.id))
+      : db.list(view, { ...x.filters, libraryId: l }, { ids, except }).items
     ensure(targets.length > 0, '请先选择可操作的行')
     ensure(
       view === 'schedule' ? ['pause', 'resume'].includes(x.action) : x.action === 'retry',

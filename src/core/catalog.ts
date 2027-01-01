@@ -1,3 +1,4 @@
+import { uncertain } from './media-budget.ts'
 import { discardNow } from '../shared/retention.ts'
 import { discardCandidate } from './reclaim.ts'
 import { stageCandidate } from './candidates.ts'
@@ -810,7 +811,8 @@ export class Catalog {
   private mediaInfo(l: string, p: Row) {
     if (!this.media || p.status !== 'error') return {}
     const job = this.s.one(
-      "SELECT state AS mediaState,message AS mediaMessage,token AS mediaToken FROM kb_media_jobs WHERE l=? AND doc=? AND rev=? AND state<>'done'",
+      "SELECT state AS mediaState,message AS mediaMessage,token AS mediaToken,EXISTS(SELECT 1 FROM kb_media_steps t WHERE t.token=j.token AND t.error=?) AS mediaUncertain FROM kb_media_jobs j WHERE l=? AND doc=? AND rev=? AND state<>'done'",
+      uncertain,
       l,
       p.id,
       p.revision,

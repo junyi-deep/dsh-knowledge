@@ -26,29 +26,34 @@ type DocumentTags = {
 type Picked = Pick<DocumentTags, 'id' | 'revision' | 'version' | 'tags'>
 export function useTagAccess(remote: Call) {
   const [pending, review] = useState<{ readers: Row[]; decide: (yes: boolean) => void }>()
+  const approve = useCallback(
+    async (readers: Row[], signal?: AbortSignal) => {
+      if (readers.some((r) => r.kind === 'session')) {
+        const names = new Map<string, string>()
+        let cursor
+        do {
+          const page = await remote('session.list', { limit: 100, cursor }, signal)
+          for (const r of page.items) names.set(r.id, r.name)
+          cursor = page.nextCursor
+        } while (cursor && readers.some((r) => r.kind === 'session' && !names.has(r.id)))
+        for (const r of readers) if (r.kind === 'session') r.name = names.get(r.id) || r.id
+      }
+      const yes = await new Promise<boolean>((decide) => review({ readers, decide }))
+      review(undefined)
+      if (!yes) throw Error('未修改标签，已保留原读取范围。')
+    },
+    [remote],
+  )
   const call = useCallback<Call>(
     async (op, input, signal) => {
       let result = await remote(op, input, signal)
-      while (result?.confirmation && result?.readers) {
-        const readers: Row[] = result.readers
-        if (readers.some((r) => r.kind === 'session')) {
-          const names = new Map<string, string>()
-          let cursor
-          do {
-            const page = await remote('session.list', { limit: 100, cursor }, signal)
-            for (const r of page.items) names.set(r.id, r.name)
-            cursor = page.nextCursor
-          } while (cursor && readers.some((r) => r.kind === 'session' && !names.has(r.id)))
-          for (const r of readers) if (r.kind === 'session') r.name = names.get(r.id) || r.id
-        }
-        const yes = await new Promise<boolean>((decide) => review({ readers, decide }))
-        review(undefined)
-        if (!yes) throw Error('未修改标签，已保留原读取范围。')
+      while (!input?.preview && result?.confirmation && result?.readers) {
+        await approve(result.readers, signal)
         result = await remote(op, { ...input, confirmation: result.confirmation }, signal)
       }
       return result
     },
-    [remote],
+    [remote, approve],
   )
   const dialog = pending && (
     <Modal
@@ -73,7 +78,7 @@ export function useTagAccess(remote: Call) {
       </footer>
     </Modal>
   )
-  return { call, dialog }
+  return { call, dialog, approve }
 }
 
 const split = (text: string) =>

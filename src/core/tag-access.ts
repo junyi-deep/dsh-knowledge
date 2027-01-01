@@ -15,7 +15,8 @@ export function checkTagAccess<T>(s: Store, op: string, i: Row, apply: () => T) 
     l,
     l,
   )
-  if (!actors.length) return apply()
+  const preview = op === 'item.batch' && i.preview === true
+  if (!actors.length) return preview ? { readers: [] } : apply()
   const ids =
     op === 'tag.merge'
       ? s.all('SELECT DISTINCT item FROM kb_marks WHERE libraryId=? AND tag=?', l, i.id).map((r) => r.item)
@@ -44,8 +45,8 @@ export function checkTagAccess<T>(s: Store, op: string, i: Row, apply: () => T) 
     const rows = visible().filter((r) => !before.has(r.id))
     return rows.length ? [{ id, kind, name, rows }] : []
   })
-  const confirmation = hash(JSON.stringify([l, op, additions]))
-  if (additions.length && i.confirmation !== confirmation) {
+  const confirmation = hash(JSON.stringify([l, op, i.tag, i.rows, additions]))
+  if (preview || (additions.length && i.confirmation !== confirmation)) {
     s.db.exec('ROLLBACK TO tag_access; RELEASE tag_access')
     return {
       confirmation,

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Btn, Modal } from '../ui'
-import { type Shared, type Row, useData } from './common'
+import { type Shared, type Row, useData, Save, Paged } from './common'
 import { Lifecycle } from './Lifecycle'
 import { CopyText } from './CopyText'
 import { Excerpt } from './Excerpt'
@@ -18,6 +18,7 @@ export function RecentCitations({
   const [list, show] = useState(false),
     [hit, select] = useState<Row>(),
     [message, notify] = useState('')
+  const [removed, remember] = useState<Row>()
   const [expanded, expand] = useState(false)
   const [raw, source] = useState(false)
   const [visit, next] = useState(0)
@@ -38,8 +39,18 @@ export function RecentCitations({
       { ...input, ...context },
       signal,
     )
+    if (op === 'item.manage' && input?.remove)
+      remember({ ...result, libraryId: context.libraryId, ticket: context.ticket })
     if (op === 'item.manage') notify(input?.archived ? '已归档，已退出默认问答' : '资料已更新')
     return result
+  }
+  async function undo() {
+    if (!removed) return
+    const { id, version, libraryId, ownership } = removed
+    const [result] = await call('item.batch', { libraryId, rows: [{ id, version }], undo: true })
+    if (result.error) throw Error(result.error)
+    remember(undefined)
+    notify(ownership === 'managed' ? '已恢复资料，未变更会话授权。' : '已提交重新收录，核对原件后生效。')
   }
   if (!hits.length && !list) return null
   function entry(r: Row) {
@@ -88,7 +99,9 @@ export function RecentCitations({
             {cited.length ? (
               <>
                 <p className="k-hint">回答引用（{cited.length}）</p>
-                {cited.map(entry)}
+                <Paged items={cited} size={20}>
+                  {entry}
+                </Paged>
               </>
             ) : (
               <p className="k-hint">回答未标注可核对的引用</p>
@@ -96,7 +109,9 @@ export function RecentCitations({
             {!!other.length && (
               <details open={!cited.length}>
                 <summary data-tip="查看回答未引用的工具命中">其他工具命中（{other.length}）</summary>
-                {other.map(entry)}
+                <Paged items={other} size={20}>
+                  {entry}
+                </Paged>
               </details>
             )}
           </div>
@@ -107,9 +122,14 @@ export function RecentCitations({
               className="reading"
             >
               {message || error || !active ? (
-                <p role="status">
-                  {message || error || snapshot.stale?.join('。') || '本轮引用已失效，请重新检索。'}
-                </p>
+                <div role="status">
+                  <p>{message || error || snapshot.stale?.join('。') || '本轮引用已失效，请重新检索。'}</p>
+                  {removed && removed.ticket === hit.ticket && (
+                    <Save tip="撤销移除资料" run={undo}>
+                      撤销移除
+                    </Save>
+                  )}
+                </div>
               ) : value ? (
                 <>
                   <p className="k-hint">{origin}</p>

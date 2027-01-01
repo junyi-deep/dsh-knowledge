@@ -255,6 +255,19 @@ export class Store {
       throw e
     }
   }
+  // Each row may fail independently inside a batch transaction. The caller
+  // supplies the public identity so retries never depend on error messages.
+  attempt<T>(identity: Row, apply: () => T) {
+    this.db.exec('SAVEPOINT batch_row')
+    try {
+      return apply()
+    } catch (e: any) {
+      this.db.exec('ROLLBACK TO batch_row')
+      return { ...identity, error: e.message }
+    } finally {
+      this.db.exec('RELEASE batch_row')
+    }
+  }
   lib(l: string) {
     return (
       this.one('SELECT * FROM kb_libraries WHERE id=? AND deleted=0', l) ||

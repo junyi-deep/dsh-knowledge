@@ -1529,13 +1529,11 @@ function Manager({
   }
   async function selectAll() {
     try {
-      if (tab === 'source') {
-        setSubmitting(true)
-        const epoch = selectionEpoch.current
-        const frozen = await call('source.freeze', { filters, revision: result.revision })
-        if (epoch !== selectionEpoch.current) return
-        snapshot.current = frozen
-      }
+      setSubmitting(true)
+      const epoch = selectionEpoch.current
+      const frozen = await call(tab + '.freeze', { filters, revision: result.revision, selection: true })
+      if (epoch !== selectionEpoch.current) return
+      snapshot.current = frozen
       select([])
       all(true)
     } catch (e) {
@@ -1846,7 +1844,7 @@ function Manager({
       const ticket = await call(tab + '.freeze', {
         filters,
         action: kind,
-        ...(global ? { except: selected } : { ids: selected }),
+        ...(global ? { token: snapshot.current!.token, except: selected } : { ids: selected }),
       })
       const verb = kind === 'pause' ? '暂停' : kind === 'resume' ? '恢复' : '重试'
       confirm({

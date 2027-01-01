@@ -71,7 +71,7 @@ export async function importFile(
     review?: { signature?: string; mediaVersion?: number }
     ocr?: boolean
     conversation?: { sessionId: string; expectedRevision: number; reset: boolean }
-    update?: { id: string; expectedRevision: number }
+    update?: { id: string; expectedRevision: number; noExternal?: boolean }
     signal?: AbortSignal
     onProgress?: (percent: number) => void
   },

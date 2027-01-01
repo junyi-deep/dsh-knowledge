@@ -6,7 +6,16 @@ import { AnalyzeTags, TagEditor } from './Tags'
 import { Markup } from './Markup'
 import { Info, Network, ArrowUp, ChevronLeft, History, Plus, Square, Tags, RefreshCw, X } from 'lucide-react'
 import { Btn, Input, Textarea, Modal, Menu } from '../ui'
-import { type Row, type Shared, Save, useCheckedEvidence, useData, date } from './common'
+import {
+  type Row,
+  type Shared,
+  Save,
+  useCheckedEvidence,
+  type EvidenceLocation,
+  passage,
+  useData,
+  date,
+} from './common'
 
 type EditorProps = Pick<Shared, 'call'> & {
   seed: Row
@@ -259,7 +268,7 @@ function Content(
           <Info />
           资料信息
         </Btn>
-        {!old && <Lifecycle {...props} />}
+        {!old && <Lifecycle {...props} noExternal={!!props.target.searchContext?.noExternal} />}
         {!!links?.length && (
           <Btn tip="查看关联资料" aria-expanded={related} onClick={() => expand(!related)}>
             <Network />
@@ -397,14 +406,7 @@ export function Ask({
     const question = retry?.question || query.trim()
     if (!question || busy) return
     const passages =
-      seed.passages ||
-      retry?.evidence?.map(({ id, revision, segment, offset, text }: Row) => ({
-        id,
-        revision,
-        segment,
-        offset,
-        length: text.length,
-      }))
+      seed.passages || retry?.evidence?.map((r: EvidenceLocation & { text: string }) => passage(r, r.text))
     control.current?.abort()
     const c = new AbortController()
     control.current = c

@@ -599,3 +599,18 @@ export function intakeExposure(s: Store, l: string) {
     signature: hash(JSON.stringify([l, readers, external])),
   }
 }
+
+// Derived actions can queue an upload even when the reader itself used
+// only local search. Recheck before publication, including after parsing.
+export function requireLocalWrite(s: Store, l: string, mediaSource?: string) {
+  if (intakeExposure(s, l)?.external) fail('本次禁止外发，此操作会更新外部索引。请在全部资料中单独操作。')
+  if (
+    mediaSource &&
+    s.one(
+      "SELECT 1 FROM kb_media_policy WHERE l=? AND source=? AND json_extract(config,'$.autoVision') AND json_extract(config,'$.vision')<>'off'",
+      l,
+      mediaSource,
+    )
+  )
+    fail('本次禁止外发，此操作可能触发图片模型任务。请在全部资料中单独操作。')
+}
