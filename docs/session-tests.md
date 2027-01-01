@@ -39,3 +39,23 @@ pnpm test:live
 | 项目与索引       | projects、project-access、rebuild-recovery、index-space 检查权限、建图、重建和清理。运行器设置 `DSH_TEST_ENGINE=1`，要求本机 XERJ 真正写入并回收索引                                                                                            |
 | 生命周期与迁移   | lifecycle、versions、space、migration、transfer-sources、relocation 检查原件、回收站、空间与迁移结果                                                                                                                                            |
 | 已发布版本升级   | 从 v0.8.2 的提交 `bd34213` 提取已发布构建，用 DSH 插件管理器升级。preference-upgrade 和 upgrade-protection 设置 `DSH_MIGRATION_UPGRADE`，project-upgrade 设置 `DSH_PROJECT_UPGRADE`，均指向本次候选包。使用原版清单，请确保候选版本号高于 0.8.2 |
+
+## 候选包、固定提交和重启
+
+在 macOS 或 Linux 上从同一提交构建并提交应随 Git 安装的产物后，按上文准备宿主和组件。运行下列命令会分别打包工作树和提交归档。脚本核对文件清单、可执行位和两次打包的 SHA-256，输出位于 `.cache/candidate/`。
+
+```sh
+node scripts/package-candidate.mjs
+pkg="dsh-knowledge-$(node -p 'require("./package.json").version').tgz"
+(cd .cache/candidate && shasum -a 256 -c "$pkg.sha256")
+node scripts/test-sessions.mjs --package ".cache/candidate/$pkg" release
+node scripts/test-sessions.mjs --package ".cache/candidate/$pkg"
+```
+
+`release` 会在安装及重启后从主会话进入「知识库设置 → 高级 → 关于」，核对运行插件和内核版本，记录宿主报告的安装版本及组件版本。此项已在全量中，单独执行可提前检查。需要核对来自另一环境的归档时，运行前把 `DSH_TEST_SHA256` 设为可信构建给出的摘要。摘要不符时在安装前停止。
+
+当候选提交已在公开仓库可读时，可用 `node scripts/test-sessions.mjs --commit "$(git rev-parse HEAD)" release` 单独验证固定 Git 安装。若已切换到索引提交，请将参数换成索引中对应版本的完整 40 位发布提交。运行器会先检查本地插件文件与该提交一致，再让独立 DSH 从固定 Git URL 安装。仅支持本地 tgz 的包装脚本不能用于这一步，请使用上文的隔离 npm DSH 环境。
+
+[Verify plugin](../.github/workflows/verify.yml) 将同一个候选包和校验文件传给四组 macOS 会话及 Windows 专项会话。集成分支 `feat/dsh-product-ux` 和版本标签推送时还验证固定 Git 安装，并调用[六平台离线安装矩阵](../.github/workflows/components.yml)。组件只在各自的验证环境下载、核对并实装，不上传到发行页。手动单独启动组件矩阵时会在各平台本地构建测试包，请按实际摘要分别记录。
+
+记录每次运行的提交、索引版本及目标提交、包摘要、平台和架构、宿主内核、运行插件及组件清单。使用桌面内核时另记 Tauri 外壳版本或注明未启动外壳。首轮失败与后续复测分列，未运行、跳过和中止不计入通过。构建检查、插件安装、组件准备和产品验收分别记录。
