@@ -269,20 +269,14 @@ export function trash(c: Catalog, op: string, i: Row) {
     if (!Array.isArray(i.rows) || !i.rows.length || i.rows.length > 100) fail('请选择回收站资料')
     return s.tx(() =>
       i.rows.map(({ libraryId, id, version }: Row) => {
-        s.db.exec('SAVEPOINT trash_item')
-        try {
-          return trash(c, i.purge ? 'trash.purge' : 'trash.restore', {
+        return s.attempt({ libraryId, id }, () =>
+          trash(c, i.purge ? 'trash.purge' : 'trash.restore', {
             libraryId,
             id,
             expectedRevision: version,
             confirmed: i.confirmed,
-          })
-        } catch (e: any) {
-          s.db.exec('ROLLBACK TO trash_item')
-          return { libraryId, id, error: e.message }
-        } finally {
-          s.db.exec('RELEASE trash_item')
-        }
+          }),
+        )
       }),
     )
   }
