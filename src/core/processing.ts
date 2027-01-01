@@ -1,6 +1,7 @@
 import { candidate, promoteCandidate } from './candidates.ts'
 import { createHash } from 'node:crypto'
 import { preferences, saveChoice } from '../sync/preferences.ts'
+import { coversVision } from '../shared/vision-consent.ts'
 import { localRef } from '../search/managed.ts'
 import { retrievalSettings } from './relevance.ts'
 import { priority } from '../core/demand.ts'
@@ -217,7 +218,7 @@ export class Processing {
     const { id, libraryId } = source
     this.s.run(
       `UPDATE kb_media_policy SET config=json_set(config,'$.autoVision',json('false')),version=version+1
-      WHERE l=? AND source=? AND json_extract(config,'$.autoVision')=1`,
+      WHERE l=? AND source=? AND json_extract(config,'$.vision')<>'off'`,
       libraryId,
       id,
     )
@@ -245,11 +246,17 @@ export class Processing {
       const last = this.s.one('SELECT provider,model FROM kb_media_model WHERE id=1')
       if (last) Object.assign(config, last)
     }
+    let visionHeld = false
     if (source !== 'manual') {
       const src = this.s.one('SELECT kind FROM sync_sources WHERE libraryId=? AND id=?', l, source)
-      if (src) config.ocr = preferences(this.s, l, src.kind, source).effective.ocr
+      if (src) {
+        const ocr = preferences(this.s, l, src.kind, source).effective.ocr
+        visionHeld = config.autoVision && config.ocr && !ocr
+        if (visionHeld) config.autoVision = false
+        config.ocr = ocr
+      }
     }
-    return { version: row?.version || 0, config }
+    return { version: row?.version || 0, config, visionHeld }
   }
   private quality(l: string, id: string, rev: string): Quality | undefined {
     const next = candidate(this.s, l, id)
@@ -594,7 +601,14 @@ export class Processing {
       const img = await renderMedia(bytes, format, task.page, signal)
       this.validate(j, signal)
       const day = new Date().toISOString().slice(0, 10)
-      quota = reserve(s, j, task.page, this.policy(l, j.source).config.daily)
+      const live = this.policy(l, j.source)
+      const request = { ...cfg, autoVision: j.mode === 'auto' }
+      check(
+        coversVision(live.config, request) &&
+          s.one('SELECT 1 FROM kb_media_jobs WHERE token=? AND version=?', j.token, live.version),
+        '图片授权已变化，请核对处理范围',
+      )
+      quota = reserve(s, j, task.page, live.config.daily)
       if (quota) break
       let received = false
       try {
@@ -1066,11 +1080,7 @@ export class Processing {
       check(checked.success, '请检查图片处理设置和每日额度')
       const cfg = checked.data
       if (JSON.stringify(cfg) === JSON.stringify(current.config)) return { ok: true }
-      const sameConsent =
-        cfg.provider === current.config.provider &&
-        cfg.model === current.config.model &&
-        cfg.vision === current.config.vision &&
-        (!cfg.autoVision || current.config.autoVision)
+      const sameConsent = coversVision(current.config, cfg)
       if (cfg.vision !== 'off')
         check(
           cfg.provider && cfg.model && (sameConsent || i.allowImages === true),
@@ -1123,7 +1133,8 @@ export class Processing {
           source,
         )) {
           const prior = configSchema.parse(JSON.parse(job.config))
-          const allowVision = sameConsent && cfg.vision !== 'off' && (job.mode === 'vision' || cfg.autoVision)
+          const allowVision =
+            cfg.vision !== 'off' && coversVision(cfg, { ...prior, autoVision: job.mode === 'auto' })
           const next = {
             ...prior,
             ocr: prior.ocr && cfg.ocr,

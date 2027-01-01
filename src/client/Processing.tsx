@@ -13,6 +13,7 @@ import {
   ChevronRight,
   RefreshCw,
 } from 'lucide-react'
+import { coversVision } from '../shared/vision-consent'
 import { Btn, Input, Menu } from '../ui'
 import { type Row, type Call, useData, useStableRows, Filter, Save } from './common'
 
@@ -291,12 +292,7 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
   const local = useData(call, 'source.ocrStatus', {})
   const lastLimit = useRef<number>(data.config.daily ?? 20)
   const onlyLimit = JSON.stringify({ ...data.config, daily: draft.daily }) === JSON.stringify(draft)
-  const additional =
-    draft.vision !== 'off' &&
-    (draft.vision !== data.config.vision ||
-      draft.provider !== data.config.provider ||
-      draft.model !== data.config.model ||
-      (draft.autoVision && !data.config.autoVision))
+  const additional = !coversVision(data.config, draft)
   const dirty = JSON.stringify(draft) !== JSON.stringify(data.config)
   const save = async (config: Row, allowImages = false) => {
     report('')
@@ -306,8 +302,9 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
   // Standalone local edits and reductions in scope are immediately safe.
   // Disabling OCR with auto-vision on can send more pages to the model.
   async function apply(patch: Row) {
+    if (patch.ocr === false) patch = { ...patch, autoVision: false }
     amend(patch)
-    if (dirty || (data.config.autoVision && patch.ocr === false)) return
+    if (dirty) return
     wait(true)
     try {
       await save({ ...data.config, ...patch })
@@ -326,8 +323,11 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
       <span className="k-hint">{local.value?.message || local.error}</span>
       {saving && <span role="status">正在保存…</span>}
       {error && <span role="alert">{error}</span>}
-      {dirty && data.config.ocr && !draft.ocr && draft.autoVision && (
-        <span className="k-danger">关闭本机识别后，更多页面可能发送给视觉模型并产生费用。</span>
+      {draft.vision !== 'off' && draft.autoVision && draft.ocr && (
+        <span className="k-hint">关闭本机识别会同时停止自动解析，避免发送更多页面。</span>
+      )}
+      {data.visionHeld && (
+        <span className="k-hint">当前偏好关闭了本机识别。请重新授权后再自动发送图片。</span>
       )}
       <div className="k-proc-row">
         <span>图片理解</span>
