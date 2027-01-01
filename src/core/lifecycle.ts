@@ -204,6 +204,7 @@ export function removeDocument(c: Catalog, p: Row, removed = Date.now()) {
 
 export function removeLibrary(c: Catalog, lib: Row) {
   const s = c.s
+  s.run('DELETE FROM kb_model_access WHERE libraryId=?', lib.id)
   s.run('DELETE FROM kb_removed_sources WHERE libraryId=?', lib.id)
   s.run(
     `UPDATE kb_media_policy SET config=json_set(config,'$.autoVision',json('false')),version=version+1 WHERE l=? AND json_extract(config,'$.autoVision')`,

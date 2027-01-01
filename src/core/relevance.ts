@@ -1,3 +1,4 @@
+import { saveTarget } from './model-access.ts'
 import { preset, retrievalSchema, type Retrieval } from '../shared/retrieval.ts'
 import { fail, guard, type Row, type Store } from './store.ts'
 import { codeTerms, codeTokens } from './code-terms.ts'
@@ -13,6 +14,7 @@ export function saveRetrieval(s: Store, l: string, i: Row) {
   guard(before, i)
   const parsed = retrievalSchema.safeParse(i.settings)
   if (!parsed.success) fail('请检查检索设置的范围和候选数量')
+  const target = saveTarget(s, l, 'rerank', before.settings.rerank, parsed.data.rerank, i)
   const version = before.version + 1
   s.run(
     'INSERT INTO kb_retrieval(libraryId,version,settings) VALUES(?,?,?) ON CONFLICT(libraryId) DO UPDATE SET version=excluded.version,settings=excluded.settings',
@@ -21,7 +23,7 @@ export function saveRetrieval(s: Store, l: string, i: Row) {
     JSON.stringify(parsed.data),
   )
   s.touch(l, 'retrieval.save', l)
-  return { version, settings: parsed.data }
+  return { version, settings: parsed.data, target }
 }
 
 const normalize = (value: string) => value.normalize('NFKC').toLowerCase().trim()

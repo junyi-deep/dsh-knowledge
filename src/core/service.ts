@@ -1,3 +1,4 @@
+import type { ModelRequest } from './model-access.ts'
 import { mkdirSync, realpathSync } from 'node:fs'
 import {
   platform,
@@ -18,7 +19,7 @@ type Environment = {
   dir: string
   profile: string
   resolveCredential: (name: string) => Promise<string | undefined>
-  askModel?: (prompt: string, signal?: AbortSignal) => Promise<string>
+  askModel?: (input: ModelRequest, verify: () => Promise<boolean>, signal: AbortSignal) => Promise<string>
 }
 // Keep storage recovery, migrations, IPC and background work behind the same
 // boundary. Preparing a profile never opens the knowledge database.
@@ -222,10 +223,7 @@ async function openKnowledge(env: Environment, ready: () => boolean) {
     workerData: { dir: env.dir, profile: env.profile },
     execArgv: [],
   })
-  const pending = new Map<
-    string,
-    { ok: (value: any) => void; fail: (err: Error) => void; signal?: AbortSignal }
-  >()
+  const pending = new Map<string, { ok: (value: any) => void; fail: (err: Error) => void }>()
   const modelCalls = new Map<string, AbortController>()
   const lifetime = new AbortController()
   let stopped = false
@@ -247,13 +245,22 @@ async function openKnowledge(env: Environment, ready: () => boolean) {
       modelCalls.get(id)?.abort()
       return
     }
-    if (kind === 'vision' || kind === 'rerank') {
+    if (kind === 'vision' || kind === 'model') {
       const ctrl = new AbortController()
       modelCalls.set(id, ctrl)
       try {
         const signal = AbortSignal.any([ctrl.signal, lifetime.signal])
         const text =
-          kind === 'vision' ? await env.askVision?.(value, signal) : await env.askModel?.(value, signal)
+          kind === 'vision'
+            ? await env.askVision?.(value, signal)
+            : await env.askModel?.(
+                value,
+                () => {
+                  const { libraryId, purpose, seq, target } = value
+                  return call('system.modelCheck', { libraryId, purpose, seq, target }, undefined, signal)
+                },
+                signal,
+              )
         if (!text) throw Error()
         if (!stopped) worker.postMessage({ kind: 'answer', id, value: text })
       } catch (e) {
@@ -267,30 +274,25 @@ async function openKnowledge(env: Environment, ready: () => boolean) {
               ? 'VISION_UNAVAILABLE'
               : kind === 'vision'
                 ? '图片解析失败，请检查所选模型的图片输入能力、凭据和网络'
-                : '模型重排失败',
+                : e instanceof Error && e.message === 'MODEL_ACCESS'
+                  ? 'MODEL_ACCESS'
+                  : '模型调用失败',
           })
       } finally {
         modelCalls.delete(id)
       }
       return
     }
-    if (kind === 'credential' || kind === 'model') {
+    if (kind === 'credential') {
       try {
-        const signal = pending.get(message.parent)?.signal
-        const response =
-          kind === 'credential'
-            ? await env.resolveCredential(value)
-            : await env.askModel?.(
-                value,
-                signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal,
-              )
+        const response = await env.resolveCredential(value)
         if (!stopped) worker.postMessage({ kind: 'answer', id, value: response })
       } catch {
         if (!stopped)
           worker.postMessage({
             kind: 'answer',
             id,
-            error: kind === 'model' ? '模型调用失败，请检查 DSH 当前模型与凭据' : '凭据不可用',
+            error: '凭据不可用',
           })
       }
       return
@@ -320,7 +322,6 @@ async function openKnowledge(env: Environment, ready: () => boolean) {
           done()
           fail(e)
         },
-        signal,
       })
       signal?.addEventListener('abort', abort, { once: true })
       worker.postMessage({ kind: 'call', op, input, actor, id })

@@ -1,3 +1,4 @@
+import { modelTarget } from './model-access.ts'
 import { checkTagAccess } from './tag-access.ts'
 import { requireLocalWrite, intakeExposure, forgetReplacedSource, uploadTarget } from './selection.ts'
 import { citationAction, documentBatch, copyText, firstText, saveText } from './document-actions.ts'
@@ -62,11 +63,11 @@ try {
 const storage = new Storage(loadPaths(dir))
 const pending = new Map<string, { ok: (v: any) => void; fail: (err: Error) => void }>()
 const requests = new Map<string, AbortController>()
-function request(kind: string, value: string, parent?: string): Promise<string | undefined> {
+function request(kind: string, value: string): Promise<string | undefined> {
   const id = uid()
   return new Promise((ok, fail) => {
     pending.set(id, { ok, fail })
-    port.postMessage({ kind, value, parent, id })
+    port.postMessage({ kind, value, id })
   })
 }
 const resolveCredential = (ref: string) => request('credential', ref)
@@ -246,7 +247,7 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
   initIntake(s)
   expireDue(catalog)
   initGrants(s)
-  function modelRequest(kind: 'vision' | 'rerank', value: unknown, signal: AbortSignal): Promise<string> {
+  function modelRequest(kind: 'vision' | 'model', value: unknown, signal: AbortSignal): Promise<string> {
     const id = uid()
     return new Promise((ok, fail) => {
       const abort = () => {
@@ -270,7 +271,7 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
       port.postMessage({ kind, value, id })
     })
   }
-  catalog.ranker = (prompt, signal) => modelRequest('rerank', prompt, signal)
+  catalog.askModel = (value, signal) => modelRequest('model', value, signal)
   const processing = new Processing(catalog, sync, (value, signal) => modelRequest('vision', value, signal))
   const clients = connections(catalog, dir)
   const refresh = new AbortController()
@@ -426,7 +427,7 @@ function savedPassages(l: string, refs: Row[]) {
     return { id, revision, segment, offset, quote, locator, code }
   })
 }
-async function ask(i: Row, parent: string, signal: AbortSignal) {
+async function ask(i: Row, signal: AbortSignal) {
   const l = i.libraryId,
     lib = s.lib(l)
   const question = required(i.question, 500)
@@ -557,9 +558,20 @@ async function ask(i: Row, parent: string, signal: AbortSignal) {
   ].join('\n')
   let answer
   try {
-    answer = await request('model', prompt, parent)
-  } catch {
+    answer = await catalog.askModel?.(
+      { libraryId: l, purpose: 'answer', target: modelTarget(s, l, 'answer'), seq: s.lib(l).seq, prompt },
+      signal,
+    )
+  } catch (e) {
     signal.throwIfAborted()
+    checkRevision()
+    if (e instanceof Error && e.message === 'MODEL_ACCESS')
+      return {
+        ...fallback,
+        warning: [hits.warning, '模型问答已暂停，保留原文摘录。请在「模型与外发」核对默认模型。']
+          .filter(Boolean)
+          .join(' '),
+      }
   }
   checkRevision()
   if (!answer?.trim())
@@ -604,6 +616,17 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   if (op === 'knowledge_preflight' && actor && 'sessionId' in actor)
     return sessionPreflight(catalog, actor, i, signal)
   if (actor) return catalog.agent(op, i, actor, signal)
+  if (op === 'system.modelCheck') {
+    const lib = s.lib(i.libraryId)
+    const { settings } = retrievalSettings(s, i.libraryId)
+    return (
+      lib.seq === i.seq &&
+      settings.mode !== 'local' &&
+      (i.purpose === 'answer' ? !!lib.model : settings.rerank) &&
+      !!i.target &&
+      i.target === modelTarget(s, i.libraryId, i.purpose)
+    )
+  }
   if (op === 'system.ready') return { ready: true }
   if (op === 'system.close') {
     closed = true
@@ -931,7 +954,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   }
   if (op.startsWith('concept.')) return catalog.map!.call(op, i)
   if (op === 'snapshot') return catalog.export(l)
-  if (op === 'model.ask') return ask(i, id, signal)
+  if (op === 'model.ask') return ask(i, signal)
   if (op === 'library.delete') {
     const r = s.tx(() => catalog.tax(op, i))
     sync.removeLibrary(l)

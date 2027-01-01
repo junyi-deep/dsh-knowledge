@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS kb_libraries(
  model INTEGER DEFAULT 0,rules TEXT DEFAULT '',budget INTEGER DEFAULT 6000);
 CREATE TABLE IF NOT EXISTS kb_transfer_dirs(kind TEXT PRIMARY KEY,path TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kb_panel(slot INTEGER PRIMARY KEY CHECK(slot=1),libraryId TEXT REFERENCES kb_libraries(id));
+CREATE TABLE IF NOT EXISTS kb_model_access(
+ libraryId TEXT REFERENCES kb_libraries(id) ON DELETE CASCADE,purpose TEXT,target TEXT NOT NULL,PRIMARY KEY(libraryId,purpose));
 CREATE TABLE IF NOT EXISTS kb_retrieval(libraryId TEXT PRIMARY KEY REFERENCES kb_libraries(id),version INTEGER NOT NULL,settings TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kb_items(
  id TEXT NOT NULL,libraryId TEXT NOT NULL REFERENCES kb_libraries(id),kind TEXT CHECK(kind='doc'),title TEXT NOT NULL,
