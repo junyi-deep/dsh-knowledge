@@ -10,6 +10,7 @@ export type PanelProps = {
   active: boolean
   sessionId?: string
   sessionLibraryId?: string
+  settingsRequest?: number
   returnToChat?: () => void
 }
 export type Shared = {

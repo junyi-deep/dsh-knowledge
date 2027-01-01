@@ -103,13 +103,13 @@ export function SessionTree({
             const library = r.kind === 'library'
             const open = query ? !collapsed.includes(l) : expanded.includes(l)
             const parent = all(l)
-            const exact = items.find((p) => p.added && same(p, r))
+            const group = session.state.snapshot?.grants.find((g: Entry) => g.libraryId === l)
+            const converted = !library && group?.converted && !group.converted.has(r.id)
+            const exact = converted || items.find((p) => p.added && same(p, r))
             const inherited = !library && !!parent
             const partial = library
-              ? !parent && items.some((p) => p.libraryId === l && p.added)
-              : !parent &&
-                !exact &&
-                !!session.state.snapshot?.grants.find((g: Entry) => g.libraryId === l)?.overlap?.[r.id]
+              ? !parent && (!!group?.converted || items.some((p) => p.libraryId === l && p.added))
+              : !parent && !exact && !!group?.overlap?.[r.id]
             const label = library ? r.name : r.name + ' · ' + r.libraryName
             const detail = [
               inherited ? (exact ? '整库及独立选择' : '随整库') : partial ? '部分可读' : '',

@@ -34,7 +34,8 @@ function caller(remote: KnowledgeRemote) {
 // DSH keeps the selected conversation while a global panel is active. Use
 // that selection, never the last mounted composer, as the authorization target.
 function navigation(ctx: Context) {
-  let destination: { sessionId: string; sessionLibraryId?: string } | undefined
+  let sequence = 0
+  let destination: { settingsRequest: number; sessionId: string; sessionLibraryId?: string } | undefined
   let returning: string | undefined
   const sessions = new Map<string, SessionScope>()
   ctx.effect(() =>
@@ -51,7 +52,7 @@ function navigation(ctx: Context) {
       return sessions.get(id)!
     },
     open(sessionId: string, sessionLibraryId?: string) {
-      destination = { sessionId, sessionLibraryId }
+      destination = { sessionId, sessionLibraryId, settingsRequest: ++sequence }
       ctx.layout.selectPanel(panelId)
     },
     target(id?: string) {

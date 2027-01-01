@@ -2,7 +2,7 @@ import { useDocumentBatch } from './DocumentBatch'
 import { ProjectFilter } from './ProjectFilter'
 import { Trash, LifecycleFilters, lifecycleLabels, clearFilters, filterLabels } from './Lifecycle'
 import { waitingForImage, mediaLabels, mediaNotice } from './upload'
-import { Activity, useState, useCallback, useEffect, useRef, type ReactNode } from 'react'
+import { Activity, useState, useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import {
   ArrowLeft,
   BookOpen,
@@ -386,6 +386,13 @@ function Workspace(
     focus(false)
     if (r) filter({ ...r, kind: 'doc' })
   }
+  const consumed = useRef<number>(undefined)
+  useLayoutEffect(() => {
+    if (!props.settingsRequest || props.settingsRequest === consumed.current) return
+    consumed.current = props.settingsRequest
+    reset('settings')
+    selectSettingsTab('使用权限')
+  }, [props.settingsRequest])
   const fromSource = (v: string, r?: Row) => {
     reset(v, r)
     returnSource(true)
@@ -695,6 +702,7 @@ function Workspace(
             <Settings
               key={settingsTab}
               initialTab={settingsTab}
+              settingsRequest={props.settingsRequest}
               sessionId={sessionId}
               {...shared}
               openLibrary={change}
@@ -1186,7 +1194,7 @@ function LibraryPanel(props: PanelProps) {
       init(undefined)
       modal('')
     }
-  }, [active, sessionLibraryId])
+  }, [active, sessionLibraryId, props.settingsRequest])
   useEffect(() => {
     if (!active || id !== undefined || sessionLibraryId) return
     const controller = new AbortController()
@@ -1267,6 +1275,9 @@ function LibraryPanel(props: PanelProps) {
             trash={() => modal('trash')}
             {...props}
             initial={libraryId === id ? initial : undefined}
+            settingsRequest={
+              active && libraryId === (sessionLibraryId || id) ? props.settingsRequest : undefined
+            }
             id={libraryId}
             change={change}
             switcher={() => modal('switch')}

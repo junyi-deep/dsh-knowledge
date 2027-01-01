@@ -839,6 +839,7 @@ export function Settings(
       storageCall: Call
       openLibrary?: (id: string) => void
       initialTab?: string
+      settingsRequest?: number
       sessionId?: string
     },
 ) {
@@ -849,6 +850,9 @@ export function Settings(
     [del, show] = useState(false)
   const [options, expand] = useState(false)
   const [authorize, review] = useState(false)
+  useEffect(() => {
+    if (props.settingsRequest && props.initialTab === '使用权限') set('使用权限')
+  }, [props.settingsRequest])
   return (
     <div className="k-settings scroll">
       <SettingsNav tab={tab} set={set} library={lib.name} />
