@@ -74,6 +74,10 @@ node scripts/test-session-bridge.mjs /path/to/dsh-knowledge.tgz /path/to/dsh-age
 
 `pnpm test:live citation-window` 在一个窗口筛选「从未使用」并勾选资料，再从另一个窗口核对该资料的回答引用。核对原列表自动更新，按旧选择移除时会提示使用时间已变化。清除筛选后原件仍可打开。
 
+`pnpm test:live session-sparse` 从主会话上传仅首页含文字的五页 PDF。检查读取范围标明部分可用，检索和读取都带有首页证据、1/5 覆盖率和缺页页码，并等到主会话显示环回模型的回答。设置 `DSH_TEST_SCREENSHOTS` 可保留 `session-sparse/sparse-answer.png`。
+
+主页面出现未捕获异常时，即使回答已显示，用例仍失败。日志记录异常发生阶段、相对导航开始的毫秒数、错误类别和浏览器提供的脚本类别与行列号。浏览器没有提供位置时标记为 `unknown`。同一脚本包可能包含多个插件，仅凭包名不能判断出错的模块。异常诊断省略原始消息、网址和堆栈。
+
 ## 禁止外发与会话选择
 
 `pnpm test:live search-flow search-related search-restrictions` 使用隔离主会话和环回服务核对以下路径。
