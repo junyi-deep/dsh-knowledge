@@ -229,7 +229,11 @@ function Workspace(
     [rule, filter] = useState<Row>({ kind: 'doc' })
   const view =
     destination ||
-    (lib?.available ? 'search' : lib?.hasSources && !lib?.docs && !lib?.pendingFiles ? 'source' : 'doc')
+    (lib?.available
+      ? 'search'
+      : lib?.hasSources && !lib?.docs && !lib?.pendingFiles && !lib?.pendingSources
+        ? 'source'
+        : 'doc')
   useEffect(() => {
     if (lib && !destination) setView(view)
   }, [lib, view, destination])
@@ -720,6 +724,14 @@ function Workspace(
                       }}
                     />
                   )}
+                  {view === 'doc' && !!lib.pendingSources && (
+                    <div className="k-docbar" role="status">
+                      <span>{lib.pendingSources} 个来源未添加</span>
+                      <Btn tip="查看未添加的来源" onClick={() => modal('upload')}>
+                        检查并重试
+                      </Btn>
+                    </div>
+                  )}
                   {view === 'doc' && !!lib.pendingFiles && (
                     <div className="k-docbar" role="status">
                       <span>{lib.pendingFiles} 份文件尚未接收</span>
@@ -968,6 +980,7 @@ function Workspace(
                       ) : (
                         empty &&
                         !lib.pendingFiles &&
+                        !lib.pendingSources &&
                         (lib.hasSources && !lib.docs ? (
                           <div className="k-empty">
                             <h2>知识源尚无可用资料</h2>

@@ -103,6 +103,7 @@ export type Environment = {
   openFile?: (file: string, signal: AbortSignal) => Promise<void>
   exposure?: (l: string) => { notice: string; signature: string } | undefined
   publishLibrary?: (id: string) => void
+  intakeResult?: (id: string, entryId: string, input: string, error?: string) => void
   hasLibrary: (id: string) => boolean
   resolveCredential: (ref: string) => Promise<string | undefined>
   retryMedia?: (l: string, source: string) => number
