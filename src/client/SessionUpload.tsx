@@ -2,7 +2,7 @@ import { useRef, useState, useSyncExternalStore } from 'react'
 import { Plus } from 'lucide-react'
 import { Btn } from '../ui'
 import { fileTypes, importFile, recordBatch } from './upload'
-import { Save, type Call, type Row } from './common'
+import { Save, type Call, type Row, Paged } from './common'
 
 type Transfer = {
   removed?: Row[]
@@ -161,54 +161,59 @@ export function SessionUpload({
           </>
         )}
       </div>
-      {!control &&
-        removed?.map((p) => (
-          <div className="k-inline" key={p.libraryId + p.id}>
-            <span>回收站 · {p.title}</span>
-            <Save
-              tip={'恢复并仅将「' + p.title + '」关联当前会话'}
-              run={async () => {
-                await call('import.restore', {
-                  id: p.id,
-                  libraryId: p.libraryId,
-                  expectedRevision: p.version,
-                  sessionId,
-                  expectedSelection: snapshot.version,
-                })
-                const jobs = queues.get(call),
-                  current = jobs?.get(sessionId)
-                if (current)
-                  jobs?.set(sessionId, {
-                    ...current,
-                    removed: current.removed?.filter((r) => r !== p),
-                    tick: current.tick + 1,
+      {!control && (
+        <Paged items={removed || []} size={16} className="k-page-slice">
+          {(p) => (
+            <div className="k-inline" key={p.libraryId + p.id}>
+              <span>回收站 · {p.title}</span>
+              <Save
+                tip={'恢复并仅将「' + p.title + '」关联当前会话'}
+                run={async () => {
+                  await call('import.restore', {
+                    id: p.id,
+                    libraryId: p.libraryId,
+                    expectedRevision: p.version,
+                    sessionId,
+                    expectedSelection: snapshot.version,
                   })
-                for (const update of listeners) update()
-              }}
-            >
-              恢复并关联
-            </Save>
-          </div>
-        ))}
+                  const jobs = queues.get(call),
+                    current = jobs?.get(sessionId)
+                  if (current)
+                    jobs?.set(sessionId, {
+                      ...current,
+                      removed: current.removed?.filter((r) => r !== p),
+                      tick: current.tick + 1,
+                    })
+                  for (const update of listeners) update()
+                }}
+              >
+                恢复并关联
+              </Save>
+            </div>
+          )}
+        </Paged>
+      )}
       {!control && !!snapshot.unfinished?.length && (
         <section aria-label="会话尚未接收的文件" className="scroll k-upload-issues">
           <b>请重新选择未接收的文件</b>
-          {snapshot.unfinished.map((file: Row) => (
-            <div key={file.entryId}>
-              {file.name} · {file.size} 字节 ·{' '}
-              {file.unpublished && !snapshot.libraries.length
-                ? '新建个人资料库'
-                : snapshot.libraries.find((lib: Row) => lib.id === file.libraryId)?.name ||
-                  '原保存位置已不可用'}
-            </div>
-          ))}
+          <Paged items={snapshot.unfinished} size={16} className="k-page-slice">
+            {(file: Row) => (
+              <div key={file.entryId}>
+                {file.name} · {file.size} 字节 ·{' '}
+                {file.unpublished && !snapshot.libraries.length
+                  ? '新建个人资料库'
+                  : snapshot.libraries.find((lib: Row) => lib.id === file.libraryId)?.name ||
+                    '原保存位置已不可用'}
+              </div>
+            )}
+          </Paged>
         </section>
       )}
       {!!issues?.length && (
         <div role="alert" className="scroll k-upload-issues">
-          {issues.map((e, n) => (
-            <div key={n}>{e}</div>
-          ))}
+          <Paged items={issues} size={16} className="k-page-slice">
+            {(e, n) => <div key={n}>{e}</div>}
+          </Paged>
         </div>
       )}
     </>

@@ -182,9 +182,17 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
     resolveCredential,
     exposure: (l) => intakeExposure(s, l),
     publishLibrary: (l) => catalog.publishLibrary(l),
-    intakeResult(id, entryId, input, error) {
+    intakeResult(id, entryId, input, error, stage) {
       const l = catalog.reserved(id) ? '' : id
-      if (error) s.run('INSERT OR REPLACE INTO kb_intake_sources VALUES(?,?,?,?)', l, input, entryId, error)
+      if (error || stage)
+        s.run(
+          'INSERT OR REPLACE INTO kb_intake_sources VALUES(?,?,?,?,?)',
+          l,
+          input,
+          entryId,
+          error || '',
+          stage || 'failed',
+        )
       else s.run('DELETE FROM kb_intake_sources WHERE l=? AND input=?', l, input)
     },
     hasLibrary: (id) =>
@@ -796,11 +804,16 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
       return {}
     }
     const rows = s.all(
-      'SELECT entryId,input,error FROM kb_intake_sources WHERE l=? ORDER BY rowid LIMIT 500',
+      'SELECT entryId,input,error,stage FROM kb_intake_sources WHERE l=? ORDER BY rowid',
       l || '',
     )
     return {
-      items: rows.map(({ entryId, input, error }) => ({ key: entryId, input: JSON.parse(input), error })),
+      items: rows.map(({ entryId, input, error, stage }) => ({
+        key: entryId,
+        input: JSON.parse(input),
+        error,
+        stage,
+      })),
     }
   }
   if (op === 'diagnostics.status') {
@@ -838,6 +851,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
       'source.test',
       'source.preferences',
       'source.intake',
+      'source.stage',
       'source.save',
       'codegraph.status',
       'import.pending',

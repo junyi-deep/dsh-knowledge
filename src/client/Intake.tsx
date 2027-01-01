@@ -4,7 +4,7 @@ import { fileLimitMiB } from '../shared/file-limits'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Clipboard, Database, Upload, X } from 'lucide-react'
 import { Btn, Modal } from '../ui'
-import { type Call, type Row, Save, useData } from './common'
+import { type Call, type Row, Save, useData, Paged } from './common'
 import {
   formatLabels,
   fileTypes,
@@ -37,6 +37,7 @@ export function Intake({
   pickDirectory,
   changed,
 }: UploadProps) {
+  const [sourceDraft, hasDraft] = useState(false)
   const [editing, paste] = useState(false)
   const [epoch, reload] = useState(0)
   const [review, confirm] = useState<{ files: File[]; media?: Row; signature?: string; notice: string }[]>([])
@@ -171,24 +172,29 @@ export function Intake({
       {!busy && !!pending.value?.items?.length && (
         <section aria-label="尚未接收的文件" className="scroll k-filequeue">
           <b>只需重新选择未接收的文件</b>
-          {pending.value.items.map((file: Row) => (
-            <div className="k-inline" key={JSON.stringify(file)}>
-              <span className="k-truncate">{file.name}</span>
-              <small>
-                {Math.ceil(file.size / 1024)} KB {file.conversation ? ' · 请回发起会话补交' : ''}
-              </small>
-              <Save
-                className="icon ml-auto"
-                tip={'忽略未接收的「' + file.name + '」'}
-                run={async () => {
-                  await call('import.dismiss', { ...file, libraryId: published || pending.value?.libraryId })
-                  reload((n) => n + 1)
-                }}
-              >
-                <X />
-              </Save>
-            </div>
-          ))}
+          <Paged items={pending.value.items} size={16} className="k-page-slice">
+            {(file: Row) => (
+              <div className="k-inline" key={JSON.stringify(file)}>
+                <span className="k-truncate">{file.name}</span>
+                <small>
+                  {Math.ceil(file.size / 1024)} KB {file.conversation ? ' · 请回发起会话补交' : ''}
+                </small>
+                <Save
+                  className="icon ml-auto"
+                  tip={'忽略未接收的「' + file.name + '」'}
+                  run={async () => {
+                    await call('import.dismiss', {
+                      ...file,
+                      libraryId: published || pending.value?.libraryId,
+                    })
+                    reload((n) => n + 1)
+                  }}
+                >
+                  <X />
+                </Save>
+              </div>
+            )}
+          </Paged>
         </section>
       )}
       <input
@@ -260,28 +266,30 @@ export function Intake({
       )}
       {!busy && !!removed.length && (
         <section className="scroll k-filequeue">
-          {removed.map((p) => (
-            <div key={p.id} className="k-inline">
-              <span>同一原件已在回收站 · {p.title}</span>
-              <Save
-                tip={'从回收站恢复「' + p.title + '」'}
-                run={async () => {
-                  const r = await call('import.restore', {
-                    libraryId: library.current,
-                    id: p.id,
-                    expectedRevision: p.version,
-                    signature: p.signature,
-                  })
-                  offer((old) => old.filter((v) => v.id !== p.id))
-                  results((old) => [...old, r])
-                  countReuse((n) => n + 1)
-                  committed()
-                }}
-              >
-                恢复
-              </Save>
-            </div>
-          ))}
+          <Paged items={removed} size={16} className="k-page-slice">
+            {(p) => (
+              <div key={p.id} className="k-inline">
+                <span>同一原件已在回收站 · {p.title}</span>
+                <Save
+                  tip={'从回收站恢复「' + p.title + '」'}
+                  run={async () => {
+                    const r = await call('import.restore', {
+                      libraryId: library.current,
+                      id: p.id,
+                      expectedRevision: p.version,
+                      signature: p.signature,
+                    })
+                    offer((old) => old.filter((v) => v.id !== p.id))
+                    results((old) => [...old, r])
+                    countReuse((n) => n + 1)
+                    committed()
+                  }}
+                >
+                  恢复
+                </Save>
+              </div>
+            )}
+          </Paged>
         </section>
       )}
       {!busy && !!rows.length && (
@@ -302,6 +310,7 @@ export function Intake({
         </>
       )}
       <SourceBatch
+        hasDraft={hasDraft}
         libraryId={published}
         pendingChanged={changed}
         open={openSource}
@@ -324,9 +333,9 @@ export function Intake({
       )}
       {!!failed.length && (
         <div className="k-danger scroll k-filequeue" role="alert">
-          {failed.map((v, i) => (
-            <p key={i}>{v}</p>
-          ))}
+          <Paged items={failed} size={16} className="k-page-slice">
+            {(v, i) => <p key={i}>{v}</p>}
+          </Paged>
         </div>
       )}
       {editing && (
@@ -335,7 +344,9 @@ export function Intake({
           seed={{}}
           first={!published}
           lib={lib || (published ? { id: published, intakeExposure: pending.value?.exposure } : undefined)}
-          close={() => paste(false)}
+          close={() =>
+            sourceDraft || review.length || rows.length || removed.length ? paste(false) : close()
+          }
           done={(id, kind, l) => done(published || l, { id, kind })}
         />
       )}

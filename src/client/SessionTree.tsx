@@ -48,7 +48,7 @@ export function SessionTree({
   const refresh = (q: string) => {
     // Keyboard input can arrive before the browser delivers the scroll
     // event. Capture the unfiltered position before shrinking the list.
-    if (!query && q && list.current && value) view.scroll=list.current.scrollTop
+    if (!query && q && list.current && value) view.scroll = list.current.scrollTop
     view.query = q
     search(q)
     view.filteredScroll = 0

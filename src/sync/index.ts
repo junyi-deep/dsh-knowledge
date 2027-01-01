@@ -48,6 +48,17 @@ const writes = new Set([
   'run.batch',
 ])
 
+function intakeEntry(raw: Row) {
+  const config = intakeConfig(raw)
+  if (config.kind === 'git') checkGit(config, true)
+  // No credentials, approval tokens, or inferred branch from a scan.
+  const { location, kind, branch, subdir, include, exclude } = config
+  return {
+    config,
+    input: JSON.stringify({ location, commits: kind === 'git', branch, subdir, include, exclude }),
+  }
+}
+
 export function createSync(env: Environment) {
   const db = new SyncStore(env.db)
   const runner = new Runner(env, db)
@@ -220,8 +231,16 @@ export function createSync(env: Environment) {
         JSON.stringify([l, config, source.proof, overlaps, !!content.code, exposure, scale]),
       )
       const branch = config.kind === 'git' ? config.branch : undefined
-      if ((x.review || content.code || exposure || large) && x.review !== review)
-        return { review, branch, content, overlaps, notice: exposure?.notice, scale }
+      if ((content.code || exposure) && x.review !== review)
+        return {
+          review,
+          branch,
+          content,
+          overlaps,
+          notice: exposure?.notice,
+          shared: exposure?.shared,
+          scale,
+        }
       const oversized = skipReasons(snapshot)['超过 ' + config.maxMB + ' MiB'] || 0
       // No transferable approval, stale ticket or partially saved source.
       // The final coverage check and enqueue share this synchronous transaction.
@@ -814,23 +833,27 @@ export function createSync(env: Environment) {
           return db.list(view, x)
         case 'source.revision':
           return { revision: db.sequence(l) }
+        case 'source.stage': {
+          // Validate all inputs before the first potentially slow source
+          // check. Invalid locations stay in the form, never in storage.
+          ensure(Array.isArray(x.entries), '请选择来源')
+          return db.tx(() =>
+            x.entries.map((row: Row) => {
+              try {
+                const { input } = intakeEntry(row.input)
+                env.intakeResult?.(l, idField.parse(row.key), input, '', x.paused ? 'paused' : 'pending')
+                return {}
+              } catch (e) {
+                return { error: describeFailure(e) }
+              }
+            }),
+          )
+        }
         case 'source.intake': {
           ensure(x.intake && !x.id, '请检查来源')
-          const config = intakeConfig(x.intake)
-          if (config.kind === 'git') checkGit(config, true)
+          const { config, input } = intakeEntry(x.intake)
           if (!x.entryId) return await preview(l, x, abort, config)
-          // Persist only validated locations and tracking options, never a
-          // review token, grant, credential or inferred branch from a scan.
           const entryId = idField.parse(x.entryId)
-          const { location, kind, branch, subdir, include, exclude } = config
-          const input = JSON.stringify({
-            location,
-            commits: kind === 'git',
-            branch,
-            subdir,
-            include,
-            exclude,
-          })
           let result
           try {
             result = await preview(l, x, abort, config)
@@ -839,7 +862,8 @@ export function createSync(env: Environment) {
               env.intakeResult?.(l, entryId, input, describeFailure(err))
             throw err
           }
-          env.intakeResult?.(l, entryId, input)
+          if ('review' in result && result.review) env.intakeResult?.(l, entryId, input, '', 'review')
+          else env.intakeResult?.(l, entryId, input)
           return result
         }
         case 'source.preview':

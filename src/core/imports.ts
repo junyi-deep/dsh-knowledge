@@ -91,6 +91,8 @@ export function initIntake(s: Store) {
       CREATE INDEX IF NOT EXISTS kb_intake_session ON kb_intake_pending(session,l,added);
       CREATE TRIGGER IF NOT EXISTS intake_drop AFTER UPDATE OF deleted ON kb_libraries WHEN NEW.deleted=1
         BEGIN DELETE FROM kb_intake_pending WHERE l=NEW.id; END;`)
+    if (!s.one("SELECT 1 FROM pragma_table_info('kb_intake_sources') WHERE name='stage'"))
+      s.db.exec("ALTER TABLE kb_intake_sources ADD COLUMN stage TEXT NOT NULL DEFAULT 'failed'")
     if (legacy)
       s.db
         .exec(`INSERT INTO kb_intake_pending SELECT lower(hex(randomblob(16))),l,name,size,added,'' FROM kb_intake_legacy;

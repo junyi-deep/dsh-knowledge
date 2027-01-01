@@ -196,7 +196,7 @@ export function Paged<T>({
 }: {
   items: T[]
   size: number
-  children: (row: T) => ReactNode
+  children: (row: T, index: number) => ReactNode
   className?: string
 }) {
   const [index, change] = useState(0)
@@ -206,7 +206,7 @@ export function Paged<T>({
   return (
     <>
       <div className={className + ' scroll'} key={page}>
-        {items.slice(page * size, (page + 1) * size).map(children)}
+        {items.slice(page * size, (page + 1) * size).map((row, index) => children(row, index + page * size))}
       </div>
       <Pager page={page} change={change} next={page + 1 < pages} pages={pages} />
     </>
