@@ -30,7 +30,7 @@ type Props = Pick<Shared, 'call' | 'epoch'> & {
   sources: () => void
   settings: () => void
   open: (target: Row) => void
-  ask: (name: string) => void
+  ask: (name: string, context: Row) => void
 }
 type Node = {
   id: string
@@ -166,7 +166,13 @@ function Inspector({
     <aside className="kr-info scroll" aria-label="代码关系详情">
       <div className="kr-caption">
         {kinds[node.kind] || node.kind}
-        <Btn tip={'询问知识库 ' + node.name} className="icon" onClick={() => ask(node.name)}>
+        <Btn
+          tip={'询问知识库 ' + node.name}
+          className="icon"
+          onClick={() =>
+            ask(node.name, { id: node.docId, title: node.path || node.name, revision: node.revision })
+          }
+        >
           <MessageCircle />
         </Btn>
       </div>
@@ -396,7 +402,9 @@ export default function CodeRelations(props: Props) {
               choose={choose}
               around={around}
               open={props.open}
-              ask={props.ask}
+              ask={(name, context) =>
+                props.ask(name, { ...context, searchContext: { range: { sourceId, projectId } } })
+              }
             />
           )}
         </div>

@@ -1,3 +1,4 @@
+import { SearchOptions, filters, chips, type SearchRange } from './SearchRange'
 import { ProjectFilter } from './ProjectFilter'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -46,16 +47,25 @@ export function Lookup({
   setup,
   focusKey,
 }: Props) {
-  const { local, projectId } = state
+  const range: SearchRange = state.range || {}
+  const { projectId } = range
+  const local = !!range.noExternal || lib.retrieval?.mode === 'local'
+  const [options, configure] = useState(false)
+  const [shown, show] = useState(10)
+  const searchContext = { range: filters(range), noExternal: local }
+  const inspect = (row: Row) => open({ ...row, searchContext })
   const rerank = lib.retrieval?.rerank && lib.retrieval?.mode !== 'local'
   // Draft edits never become queries until the composer is submitted.
-  const [draft, type] = useState<string>(state.query)
+  const [draft, type] = useState('')
   const query = state.query
   const [reply, receive] = useState<{ value?: Row; error?: string }>({})
   const request = useRef<AbortController | null>(null)
   // Only a user action may submit a question. Restoring a hidden workspace
   // runs effects again, including checks of the saved hits, never the query.
-  async function submit(text: string) {
+  async function submit(text: string, next = range) {
+    const restricted = !!next.noExternal || lib.retrieval?.mode === 'local'
+    show(10)
+    keep({ query: text, range: { ...next, noExternal: restricted } })
     request.current?.abort()
     const controller = new AbortController()
     request.current = controller
@@ -64,7 +74,7 @@ export function Lookup({
     try {
       const value = await call(
         'search',
-        { query: text, projectId, raw: true, localOnly: !!local },
+        { query: text, range: filters(next), noExternal: restricted },
         controller.signal,
       )
       if (!controller.signal.aborted) receive({ value })
@@ -72,9 +82,8 @@ export function Lookup({
       if (!controller.signal.aborted) receive({ error: e.message })
     }
   }
-  const [filter, choose] = useState<'all' | 'code' | 'docs'>('all')
   const [expanded, expand] = useState<Set<string>>(() => new Set())
-  const [question, ask] = useState('')
+  const [question, ask] = useState<Row>()
   const list = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const position = useRef(0)
@@ -83,29 +92,52 @@ export function Lookup({
   useEffect(() => {
     if (lastFocus.current !== focusKey) {
       lastFocus.current = focusKey
-      ask('')
+      ask(undefined)
     }
     if (!question && !active) input.current?.focus({ preventScroll: true })
   }, [focusKey, question])
   useEffect(() => {
     if (value && list.current) list.current.scrollTop = position.current
   }, [value, question])
+  const matched = value?.matched || query
   const items: Row[] = value?.items || []
-  const codes = items.filter((p) => p.code).length
-  const visible = items.filter((p) => filter === 'all' || Boolean(p.code) === (filter === 'code'))
+  const visible = items.slice(0, shown)
+  const constrained = !!projectId || chips(range).some(([value]) => value)
+  const pending = !!lib.pendingFiles || !!lib.pendingIndex
+  const empty = !lib.available
+    ? pending
+      ? '资料正在处理中'
+      : lib.docs
+        ? '当前没有可用正文'
+        : '还没有资料'
+    : value?.emptyScope
+      ? '筛选范围内没有可用资料'
+      : value?.warning
+        ? '服务异常，当前未找到匹配'
+        : constrained
+          ? '当前范围没有匹配结果'
+          : '没有匹配的资料'
   const hitMode =
     value?.mode === 'xerj' ? 'XERJ 与本地检索' : lib.codeCount ? '本地文档与代码检索' : '本地关键词检索'
   const enabled = lib.searchEndpoint?.includeRaw
   const level = levels[(lib.retrieval?.level || 'balanced') as Level]
-  function resetResults(nextLocal = local, nextProject = projectId) {
-    ask('')
+  function apply(next: SearchRange) {
+    configure(false)
+    if (
+      !!range.noExternal === !!next.noExternal &&
+      JSON.stringify(filters(next)) === JSON.stringify(filters(range))
+    )
+      return
+    ask(undefined)
     open()
-    choose('all')
     expand(new Set())
-    request.current?.abort()
-    receive({})
-    keep({ query: '', local: nextLocal, projectId: nextProject || undefined })
-    input.current?.focus()
+    // Removing a restriction never replays a private question externally.
+    if (query && !(range.noExternal && !next.noExternal)) void submit(query, next)
+    else {
+      request.current?.abort()
+      receive({})
+      keep({ query: '', range: next })
+    }
   }
   return (
     <section className="k-column k-search" aria-label="知识搜索">
@@ -114,11 +146,11 @@ export function Lookup({
           inline
           call={call}
           lib={lib}
-          seed={{ question, localOnly: !!local, projectId }}
+          seed={question}
           edit={edit}
           open={open}
           close={() => {
-            ask('')
+            ask(undefined)
             open()
           }}
         />
@@ -126,70 +158,69 @@ export function Lookup({
         <>
           {query && (
             <div className="k-search-meta">
-              <strong className="k-truncate">{query}</strong>
+              <Btn
+                tip="编辑已提交的问题"
+                className="k-search-question"
+                onClick={() => {
+                  type(query)
+                  input.current?.focus()
+                }}
+              >
+                <strong className="k-truncate">{query}</strong>
+              </Btn>
               <span role="status" className={error ? 'k-danger' : ''}>
-                {error ||
-                  (value
-                    ? value.items.length +
-                      ' 条结果 · ' +
-                      hitMode +
-                      ' · ' +
-                      level +
-                      (value.filtered ? ' · 已过滤 ' + value.filtered + ' 条' : '') +
-                      (value.reranked ? ' · 已重排' : '')
-                    : '正在检索…')}
+                {error || (!value && '正在检索…')}
               </span>
-              {error && (
-                <Btn tip="重试当前搜索" onClick={() => void submit(query)}>
+              {(error || value?.warning) && (
+                <Btn
+                  tip="重试当前搜索"
+                  onClick={() => {
+                    open()
+                    void submit(query)
+                  }}
+                >
                   <RefreshCw />
                   重试
                 </Btn>
               )}
-              {value && (
+              {value && !!items.length && local && !!lib.model && <span>禁止外发，无法生成模型回答</span>}
+              {value && !!items.length && !local && !!lib.model && (
                 <div className="k-inline k-search-actions">
                   <Btn
-                    tip="询问当前知识库"
+                    tip="基于搜索结果生成回答"
                     onClick={() => {
                       open()
-                      ask(query)
+                      ask({
+                        question: query,
+                        searchContext,
+                        passages: items.slice(0, 8).map(({ id, revision, segment, offset, quote }) => ({
+                          id,
+                          revision,
+                          segment,
+                          offset,
+                          length: quote.length,
+                        })),
+                      })
                     }}
                   >
                     <Sparkles />
-                    {!local && lib.model ? '生成回答' : '查看原文摘录'}
+                    生成回答
                   </Btn>
                 </div>
               )}
             </div>
           )}
-          {value && ((codes > 0 && codes < items.length) || filter !== 'all') && (
-            <div className="k-search-meta k-filter-hits" role="group" aria-label="筛选当前结果">
-              {(['all', 'docs', 'code'] as const).map((key) => {
-                const label = { all: '全部', docs: '文档', code: '源码' }[key]
-                return (
-                  <Btn
-                    key={key}
-                    tip={'筛选当前结果 · ' + label}
-                    aria-pressed={filter === key}
-                    onClick={() => {
-                      choose(key)
-                      open()
-                      if (list.current) list.current.scrollTop = 0
-                    }}
-                  >
-                    {label} {key === 'all' ? items.length : key === 'docs' ? items.length - codes : codes}
-                  </Btn>
-                )
-              })}
-            </div>
+          {!!value?.matched && !!items.length && (
+            <span className="k-hint k-search-note">匹配「{matched}」</span>
           )}
           {value?.warning && (
             <span className="k-danger k-search-note" role="status">
               {value.warning}
             </span>
           )}
-          {query && value && !local && !!lib.model && (
+          {query && value && !!items.length && !local && !!lib.model && (
             <span className="k-hint k-search-note">
-              点击「生成回答」会将搜索词和命中片段发送给 DSH 当前模型。
+              点击「生成回答」会将搜索词和命中片段发送给 DSH 当前模型，可能产生费用。
             </span>
           )}
           <div
@@ -202,18 +233,23 @@ export function Lookup({
             {(!query || value?.items.length === 0) && (
               <div className="k-empty">
                 {query ? <Search /> : <BookOpen />}
-                <h2>{query ? '没有匹配的资料' : '搜索「' + lib.name + '」'}</h2>
+                <h2>{query || !lib.available ? empty : '搜索「' + lib.name + '」'}</h2>
                 <p className="k-hint">
-                  {query ? '试试更短的词或文件名。' : '在下方输入问题、关键词或文件名，按回车搜索原文。'}
+                  {!lib.available
+                    ? pending
+                      ? '处理完成后即可搜索。'
+                      : lib.docs
+                        ? '请在全部资料查看原因。'
+                        : '添加资料后即可搜索。'
+                    : query
+                      ? constrained
+                        ? '移除部分筛选条件或换个词。'
+                        : '试试更短的词或文件名。'
+                      : '输入问题、关键词或文件名，按回车搜索原文。'}
                 </p>
               </div>
             )}
 
-            {value && items.length > 0 && !visible.length && (
-              <Btn tip="显示全部搜索结果" onClick={() => choose('all')}>
-                当前分类没有结果，显示全部
-              </Btn>
-            )}
             {visible.map((p: Row) => {
               const key = [p.id, p.revision, p.segment, p.offset, p.code?.start].join(':')
               const full = expanded.has(key)
@@ -235,14 +271,14 @@ export function Lookup({
                     aria-pressed={selected}
                     tip={'查看原文「' + (p.code?.path || p.name) + '」 · ' + p.locator}
                     onClick={() => {
-                      open(p.code ? { ...p, query } : p)
+                      inspect({ ...p, query: matched })
                     }}
                   >
                     {p.code ? <FileCode2 /> : <Files />}
                     <span className="k-summary">
                       <span className="k-hit-heading">
                         <b className="k-truncate">
-                          <Highlight text={title} query={query} />
+                          <Highlight text={title} query={matched} />
                         </b>
                         {p.code && <span>{p.code.language}</span>}
                       </span>
@@ -250,13 +286,13 @@ export function Lookup({
                         <CodeSnippet
                           text={p.excerpt}
                           language={p.code.language}
-                          query={query}
+                          query={matched}
                           start={p.code.start}
                           expanded={full}
                         />
                       ) : (
                         <span className="k-hit-body">
-                          <Highlight text={p.excerpt} query={query} preview />
+                          <Highlight text={p.excerpt} query={matched} preview />
                         </span>
                       )}
                       <span className="k-hit-source">
@@ -267,13 +303,27 @@ export function Lookup({
                     </span>
                     <ChevronRight />
                   </Btn>
+                  {!!p.more?.length && (
+                    <div className="k-hit-tools">
+                      <Menu
+                        tip="查看本文其他命中"
+                        items={p.more.map((r: Row, j: number) => ({
+                          label: j + 2 + ' · ' + r.locator + ' · ' + r.excerpt.slice(0, 36),
+                          action: () => inspect({ ...r, query: matched }),
+                        }))}
+                      >
+                        {p.more.length + 1} 处命中
+                        <ChevronDown />
+                      </Menu>
+                    </div>
+                  )}
                   {p.origins?.length > 1 && (
                     <div className="k-hit-tools">
                       <Menu
                         tip="查看可访问的全部出处"
                         items={p.origins.map((r: Row, j: number) => ({
                           label: j + 1 + ' · ' + (r.source || '手动添加') + ' · ' + r.name,
-                          action: () => open({ ...r, quote: p.quote, query }),
+                          action: () => inspect({ ...r, quote: p.quote, query: matched }),
                         }))}
                       >
                         {p.origins.length} 个出处
@@ -318,38 +368,70 @@ export function Lookup({
                 </div>
               )
             })}
+            {shown < items.length && (
+              <Btn tip="加载更多命中" onClick={() => show(shown + 10)}>
+                加载更多
+                <ChevronDown />
+              </Btn>
+            )}
           </div>
         </>
       )}
       {!question && (
         <div className="k-search-options">
+          <Btn tip="调整搜索范围和外发限制" onClick={() => configure(true)}>
+            <Settings2 />
+            搜索范围
+          </Btn>
           <ProjectFilter
             call={call}
             epoch={epoch}
+            sourceId={range.sourceId}
             projectId={projectId}
-            choose={(id) => resetResults(local, id || '')}
+            choose={(id) => apply({ ...range, projectId: id })}
           />
-          {rerank && !local && <span>AI 重排已开启 · 将发送问题与候选片段给 DSH 模型</span>}
-          {enabled && !local && lib.retrieval?.mode !== 'local' && (
-            <span className="k-truncate">
-              检索服务 · {lib.searchEndpoint.managed ? '本机 XERJ' : lib.searchEndpoint.url}
-            </span>
+          {chips(range).map(
+            ([label, patch], j) =>
+              label && (
+                <Btn key={j} tip={'移除筛选「' + label + '」'} onClick={() => apply({ ...range, ...patch })}>
+                  <span className="k-truncate">{label}</span>
+                  <X />
+                </Btn>
+              ),
           )}
-          {!enabled && (
-            <Btn tip="前往库设置，安装或连接 XERJ" onClick={setup}>
-              <Settings2 />
-              设置语义检索
-            </Btn>
+          {local ? (
+            <span>禁止外发</span>
+          ) : (
+            <>
+              {rerank && <span>AI 重排将问题和候选片段发送给 DSH 模型，可能产生费用。</span>}
+              {enabled && !lib.searchEndpoint.managed && !constrained && !lib.codeCount && (
+                <span>搜索词会发送至外部检索服务。</span>
+              )}
+            </>
           )}
-          {(enabled || !!lib.model || rerank) && (
-            <label>
-              <input
-                type="checkbox"
-                checked={!!local}
-                onChange={(e) => resetResults(e.currentTarget.checked)}
-              />{' '}
-              仅本地检索，不调用模型或 XERJ
-            </label>
+          {value && (
+            <details>
+              <summary data-tip="查看检索方式和过滤详情">检索详情</summary>
+              <span>
+                {hitMode} · {level} · {value.filtered || 0} 条已过滤{value.reranked ? ' · 已重排' : ''}
+                {value.mode === 'xerj' &&
+                  (lib.searchEndpoint?.managed ? ' · 本机 XERJ' : ' · ' + lib.searchEndpoint?.url)}
+              </span>
+              <Btn tip="前往高级检索设置" onClick={setup}>
+                检索设置
+              </Btn>
+            </details>
+          )}
+          {pending && !!lib.available && <span>部分资料仍在处理</span>}
+          {options && (
+            <SearchOptions
+              call={call}
+              epoch={epoch}
+              lib={lib}
+              initial={range}
+              close={() => configure(false)}
+              apply={apply}
+            />
           )}
         </div>
       )}
@@ -360,11 +442,10 @@ export function Lookup({
           const text = draft.trim()
           if (!text) return
           open()
-          ask('')
-          type(text)
-          choose('all')
+          ask(undefined)
+          type('')
+          input.current?.focus()
           expand(new Set())
-          keep({ query: text, local, projectId })
           void submit(text)
         }}
       >
@@ -381,13 +462,13 @@ export function Lookup({
               e.preventDefault()
           }}
         />
-        {(draft || query) && (
+        {draft && (
           <Btn
             className="icon k-clear"
             tip="清除搜索词"
             onClick={() => {
               type('')
-              resetResults()
+              input.current?.focus()
             }}
           >
             <X />
