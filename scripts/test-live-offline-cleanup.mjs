@@ -70,12 +70,29 @@ await runSession([
     await click('关闭窗口')
     await until(() => bodies(online).length === 0, '离线库阻塞在线库清理')
     assert.equal(bodies(volume + '.off').length, 130)
+    console.log('Before reconnect', {
+      online: bodies(online).length,
+      offline: bodies(volume + '.off').length,
+    })
     renameSync(volume + '.off', volume)
   },
   async function reconnected({ click, button, until }) {
     await click('知识库')
     await button('知识库设置').waitFor({ timeout: 90000 })
-    await until(() => bodies(volume).length === 0, '重启后没有继续清退已排除的资料')
+    // A disconnect during file removal can leave a one-minute retry pending
+    // across restarts. Observe the next background pass without forcing it.
+    const start = Date.now()
+    let last
+    await until(
+      () => {
+        const remaining = bodies(volume).length
+        if (remaining !== last) console.log('After restart', { elapsedMs: Date.now() - start, remaining })
+        last = remaining
+        return remaining === 0
+      },
+      '重启后没有继续清退已排除的资料',
+      90000,
+    )
     assert.equal(readFileSync(join(source, '129.txt'), 'utf8'), 'HELIOS 129')
   },
 ])
