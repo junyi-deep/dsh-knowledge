@@ -132,7 +132,7 @@ await runSession([
     const upload = (body) => ({ name: '托管.txt', mimeType: 'text/plain', buffer: Buffer.from(body) })
     await click('添加资料')
     await page.getByLabel('选择本地文档').setInputFiles(upload('初始 IRIS001'))
-    await click('确认加入本库')
+    await click('查看已添加的资料')
     const reader = page.locator('.k-reader')
     await reader.getByText(/IRIS001/).waitFor()
     for (const next of ['修订 IRIS002', '修订 IRIS003']) {

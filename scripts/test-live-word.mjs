@@ -31,8 +31,7 @@ await runSession([
           Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.from('EncryptedPackage', 'utf16le')]),
         ),
       ])
-    await click('确认加入本库')
-    await page.getByText('已添加 7 份 · 可提问 2 份').waitFor({ timeout: 60000 })
+    await page.getByText('新增 7 份 · 已有 0 份 · 可提问 2 份').waitFor({ timeout: 60000 })
     const errors = page.getByRole('dialog').getByRole('alert')
     await errors.getByText(/损坏.doc.*Word 或 WPS.*另存为 .docx/).waitFor()
     await errors.getByText(/受保护.docx.*加密/).waitFor()

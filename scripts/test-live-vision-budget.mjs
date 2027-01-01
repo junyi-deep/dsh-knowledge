@@ -117,7 +117,7 @@ await runSession(
         .getByLabel('选择本地文档')
         .setInputFiles([image('海报.png', 'blue'), image('封面.png', 'red')])
       await page.getByText(/本库已开启自动图片解析/).waitFor()
-      await click('确认加入本库')
+      await click('确认本批文件的共享或外发范围')
       await click('查看已添加的资料')
       if (await button('关闭详情').isVisible()) await click('关闭详情')
       await click('知识库设置')

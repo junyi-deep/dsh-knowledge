@@ -1,13 +1,12 @@
 import { SourceBatch } from './SourceBatch'
 import { fileLimitMiB } from '../shared/file-limits'
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Clipboard, Database, FileText, Upload, X } from 'lucide-react'
+import { ArrowRight, Clipboard, Database, Upload, X } from 'lucide-react'
 import { Btn, Modal } from '../ui'
 import { type Call, type Row, Save, useData } from './common'
 import {
   formatLabels,
   fileTypes,
-  imageFile,
   recordBatch,
   importFile,
   waitingForImage,
@@ -38,15 +37,11 @@ export function Intake({
   pickDirectory,
   changed,
 }: UploadProps) {
-  const [ocr, recognize] = useState(false)
-  const [batch, pick] = useState(files)
   const [epoch, reload] = useState(0)
-  const media = useData(
-    call,
-    lib && batch.some(hasMedia) ? 'media.policy' : '',
-    { sourceId: 'manual' },
-    epoch,
-  )
+  const [review, confirm] = useState<{ files: File[]; media?: Row; notice: string }[]>([])
+  const [duplicates, countReuse] = useState(0)
+  const chain = useRef(Promise.resolve())
+  const dropped = useRef(false)
   const pending = useData(call, lib ? 'import.pending' : '', {}, epoch)
   const [state, set] = useState<Row>({})
   const [busy, wait] = useState(false)
@@ -58,13 +53,6 @@ export function Intake({
   const library = useRef<string>(lib?.id)
   // Once submitted, File objects stay alive in the transfer even if the
   // panel is unmounted. Only the explicit stop button cancels reception.
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
   const creating = useRef<Promise<string> | null>(null)
   const ensure = async (): Promise<string> => {
     if (library.current) return library.current
@@ -78,59 +66,69 @@ export function Intake({
     }
   }
   const openSource = async (id: string) => source(await ensure(), id)
-  async function run(mixed = false) {
-    if (busy) return
-    const c = new AbortController()
-    ctrl.current = c
+  // Each selection appends one job. A second selection never replaces
+  // the first, and a transfer never consumes a draft from the source form.
+  function enqueue(batch: File[], approved?: { media?: Row; notice: string }) {
+    if (!batch.length) return
+    if (!ctrl.current || ctrl.current.signal.aborted) ctrl.current = new AbortController()
+    const c = ctrl.current
     wait(true)
-    const added: Row[] = [],
-      issues: string[] = []
-    try {
-      const l = await ensure()
-      if (lib && batch.some(hasMedia)) {
-        try {
-          await checkImagePolicy(call, l, media.value, c.signal)
-        } catch (e) {
+    const next = chain.current
+      .then(async () => {
+        if (c.signal.aborted) return
+        const l = await ensure()
+        const media =
+          lib && batch.some(hasMedia)
+            ? await call('media.policy', { libraryId: l, sourceId: 'manual' }, c.signal)
+            : undefined
+        const notice = [lib?.intakeNotice, autoImageNotice(media)].filter(Boolean).join(' ')
+        if (notice && (approved?.notice !== notice || approved.media?.version !== media?.version)) {
+          confirm((old) => [...old, { files: batch, media, notice }])
+          return
+        }
+        const pendingItems = (await call('import.pending', { libraryId: l }, c.signal)).items
+        const ids = await recordBatch(call, l, batch, c.signal, pendingItems)
+        let received = 0
+        for (const [i, file] of batch.entries()) {
+          if (c.signal.aborted) break
+          const progress = (value: number) =>
+            set({ file: file.name, index: i + 1, value, received, total: batch.length })
+          progress(0)
+          try {
+            if (hasMedia(file) && lib) await checkImagePolicy(call, l, media, c.signal)
+            const r = await importFile(call, l, file, {
+              entryId: ids[i],
+              signal: c.signal,
+              onProgress: progress,
+            })
+            received++
+            if (r.duplicate) countReuse((n) => n + 1)
+            results((old) => [...old, r])
+            if (r.status !== 'available' && !waitingForImage(r))
+              errors((old) => [...old, file.name + ' · ' + (r.error || '提取失败')])
+          } catch (e: any) {
+            if (!c.signal.aborted) errors((old) => [...old, file.name + ' · ' + e.message])
+          }
+        }
+        if (received) changed?.()
+      })
+      .catch((e: any) => {
+        if (!c.signal.aborted) errors((old) => [...old, e.message])
+      })
+      .finally(() => {
+        if (chain.current === next) {
+          ctrl.current = null
           reload((n) => n + 1)
-          throw e
+          wait(false)
         }
-      }
-      const ids = await recordBatch(call, l, batch, c.signal, pending.value?.items)
-      let received = 0
-      for (const [i, file] of batch.entries()) {
-        if (c.signal.aborted) break
-        const progress = (value: number) => set({ file: file.name, index: i + 1, value, received })
-        progress(0)
-        try {
-          const r = await importFile(call, l, file, {
-            entryId: ids[i],
-            ocr: ocr && imageFile(file),
-            signal: c.signal,
-            onProgress: progress,
-          })
-          received++
-          if (!added.some((entry) => entry.id === r.id)) added.push(r)
-          if (r.status !== 'available' && !waitingForImage(r))
-            issues.push(file.name + ' · ' + (r.error || '提取失败'))
-        } catch (e: any) {
-          if (!c.signal.aborted) issues.push(file.name + ' · ' + e.message)
-        }
-      }
-      if (!mounted.current) return
-      if (added.length) changed?.()
-      if (!mixed && added.length === 1 && !issues.length && !c.signal.aborted) done(l, added[0])
-      else {
-        results(added)
-        errors(issues)
-        pick([])
-      }
-    } catch (e: any) {
-      errors([e.message])
-    } finally {
-      reload((n) => n + 1)
-      wait(false)
-    }
+      })
+    chain.current = next
   }
+  useEffect(() => {
+    if (dropped.current || !files.length) return
+    dropped.current = true
+    enqueue(files)
+  }, [files])
   return (
     <Modal
       title="添加资料"
@@ -146,17 +144,11 @@ export function Intake({
         } else close()
       }}
       description={
-        '上传文件托管至「' +
+        '文件保存在「' +
         (lib?.name || '个人资料 · 自动创建') +
         '」。路径和 Git 跟随来源更新，不新增会话授权。'
       }
     >
-      {batch.length > 0 && lib?.intakeNotice && <p className="k-scope-alert">{lib.intakeNotice}</p>}
-      {autoImageNotice(media.value) && (
-        <p className="k-scope-alert" role="status">
-          {autoImageNotice(media.value)}
-        </p>
-      )}
       {!busy && !!pending.value?.items?.length && (
         <section aria-label="尚未接收的文件" className="scroll k-filequeue">
           <b>只需重新选择未接收的文件</b>
@@ -178,17 +170,80 @@ export function Intake({
               </Save>
             </div>
           ))}
-          {!!rows.length && (
-            <Btn tip="重新选择未接收的文件" onClick={() => results([])}>
-              重新选择
-            </Btn>
-          )}
         </section>
       )}
-      {rows.length ? (
+      <input
+        hidden
+        type="file"
+        aria-label="选择本地文档"
+        multiple
+        accept={fileTypes}
+        ref={input}
+        onChange={(e) => {
+          enqueue(Array.from(e.target.files || []))
+          e.target.value = ''
+        }}
+      />
+      <Btn
+        className={'k-drop' + (hover ? ' hover' : '')}
+        tip="选择文件或拖入此处"
+        onDragOver={(e) => {
+          e.preventDefault()
+          drag(true)
+        }}
+        onDragLeave={() => drag(false)}
+        onDrop={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          drag(false)
+          enqueue(Array.from(e.dataTransfer.files))
+        }}
+        onClick={() => input.current?.click()}
+      >
+        <Upload />
+        <strong>选择文件或拖到这里 · 保留副本</strong>
+        <span className="k-hint">
+          {formatLabels} · 单份最多 {fileLimitMiB} MiB
+        </span>
+      </Btn>
+      {review.map((item, index) => (
+        <section className="k-intake-review" key={index}>
+          <strong>{item.files.map((f) => f.name).join('、')}</strong>
+          <p className="k-scope-alert">{item.notice}</p>
+          <div className="k-inline">
+            <Btn
+              tip="确认本批文件的共享或外发范围"
+              onClick={() => {
+                confirm((old) => old.filter((x) => x !== item))
+                enqueue(item.files, item)
+              }}
+            >
+              确认添加
+            </Btn>
+            <Btn tip="放弃本批文件" onClick={() => confirm((old) => old.filter((x) => x !== item))}>
+              取消
+            </Btn>
+          </div>
+        </section>
+      ))}
+      {busy && (
+        <div role="status" className="k-upload">
+          <span>
+            已接收 {state.received || 0} 份 · {state.index} / {state.total}　{state.file} ·{' '}
+            {state.value >= 95 ? '正在提取正文' : (state.value || 0) + '%'}
+          </span>
+          <progress value={state.value || 0} max={100} />
+          <Btn tip="停止导入，保留已收录资料" onClick={() => ctrl.current?.abort()}>
+            <X />
+            停止
+          </Btn>
+        </div>
+      )}
+      {!busy && !!rows.length && (
         <>
-          <b>
-            已添加 {rows.length} 份 · 可提问 {rows.filter((r) => r.status === 'available').length} 份
+          <b role="status">
+            新增 {rows.length - duplicates} 份 · 已有 {duplicates} 份 · 可提问{' '}
+            {new Set(rows.filter((r) => r.status === 'available').map((r) => r.id)).size} 份
           </b>
           {rows.some((r) => r.partial) && (
             <p className="k-hint">
@@ -200,83 +255,6 @@ export function Intake({
             查看资料 <ArrowRight />
           </Btn>
         </>
-      ) : (
-        <>
-          <input
-            hidden
-            type="file"
-            aria-label="选择本地文档"
-            multiple
-            accept={fileTypes}
-            ref={input}
-            onChange={(e) => {
-              pick(Array.from(e.target.files || []))
-              e.target.value = ''
-            }}
-          />
-          <Btn
-            className={'k-drop' + (hover ? ' hover' : '')}
-            disabled={busy}
-            disabledReason="正在添加资料"
-            tip="选择文件或拖入此处"
-            onDragOver={(e) => {
-              e.preventDefault()
-              drag(true)
-            }}
-            onDragLeave={() => drag(false)}
-            onDrop={(e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              drag(false)
-              if (!busy) pick(Array.from(e.dataTransfer.files))
-            }}
-            onClick={() => input.current?.click()}
-          >
-            <Upload />
-            <strong>{batch.length ? '重新选择文件' : '选择文件或拖到这里'}</strong>
-            <span className="k-hint">
-              {formatLabels} · 单份最多 {fileLimitMiB} MiB
-            </span>
-          </Btn>
-          {batch.some(imageFile) && !media.value?.config?.ocr && (
-            <label className="k-proc-toggle">
-              <input type="checkbox" checked={ocr} onChange={(e) => recognize(e.target.checked)} />
-              使用本机识别图片文字，保留原图作为出处
-            </label>
-          )}
-          {busy ? (
-            <div role="status" className="k-upload">
-              <span>
-                已接收 {state.received || 0} 份 · {state.index} / {batch.length}　{state.file} ·{' '}
-                {state.value >= 95 ? '正在提取正文' : (state.value || 0) + '%'}
-              </span>
-              <progress value={state.value || 0} max={100} />
-              <Btn tip="停止导入，保留已收录资料" onClick={() => ctrl.current?.abort()}>
-                <X />
-                停止
-              </Btn>
-            </div>
-          ) : batch.length ? (
-            <>
-              <div className="scroll k-filequeue">
-                {batch.map((file, i) => (
-                  <div key={i} className="k-inline">
-                    <FileText />
-                    <span className="k-truncate">{file.name}</span>
-                    <small>{Math.ceil(file.size / 1024)} KB</small>
-                    <Btn
-                      tip={'移除 ' + file.name}
-                      className="icon ml-auto"
-                      onClick={() => pick(batch.filter((_, j) => j !== i))}
-                    >
-                      <X />
-                    </Btn>
-                  </div>
-                ))}
-              </div>
-            </>
-          ) : null}
-        </>
       )}
       <SourceBatch
         open={openSource}
@@ -284,11 +262,8 @@ export function Intake({
         pickDirectory={pickDirectory}
         ensure={ensure}
         changed={changed}
-        uploads={batch.length}
-        uploading={busy}
-        transfer={run}
       />
-      {!batch.length && !rows.length && !busy && (
+      {!busy && (
         <div className="k-inline">
           <Btn tip="粘贴文字作为原始资料" onClick={paste}>
             <Clipboard />

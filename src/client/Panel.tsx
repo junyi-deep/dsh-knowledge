@@ -217,7 +217,7 @@ function Workspace(
   const [sourceEntry, startSource] = useState<string | undefined>(props.initial?.initialSource)
   const [settingsTab, selectSettingsTab] = useState(sessionId ? '使用权限' : '基本信息')
   const [destination, setView] = useState(
-      sessionId ? 'settings' : props.initial?.initialSource ? 'source' : props.initial?.id ? 'doc' : '',
+      sessionId ? 'settings' : props.initial?.initialSource ? 'source' : props.initial?.kind === 'doc' ? 'doc' : '',
     ),
     [rule, filter] = useState<Row>({ kind: 'doc' })
   const view =
