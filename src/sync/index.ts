@@ -869,8 +869,17 @@ export function createSync(env: Environment) {
           try {
             result = await preview(l, x, abort, config)
           } catch (err) {
-            if (!abort.aborted && env.hasLibrary(l))
-              env.intakeResult?.(l, entryId, input, describeFailure(err))
+            if (!abort.aborted && env.hasLibrary(l)) {
+              // Only a transient Git network failure qualifies for a single
+              // reconnect attempt. Leave rate limits and user decisions alone.
+              const offline =
+                config.kind === 'git' &&
+                !x.reconnecting &&
+                err instanceof SyncFailure &&
+                err.retry &&
+                !err.retryAfter
+              env.intakeResult?.(l, entryId, input, describeFailure(err), offline ? 'offline' : 'failed')
+            }
             throw err
           }
           if ('review' in result && result.review) env.intakeResult?.(l, entryId, input, '', 'review')

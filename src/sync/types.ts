@@ -108,7 +108,7 @@ export type Environment = {
     entryId: string,
     input: string,
     error?: string,
-    stage?: 'pending' | 'paused' | 'review' | 'failed',
+    stage?: 'pending' | 'paused' | 'review' | 'failed' | 'offline',
   ) => void
   hasLibrary: (id: string) => boolean
   resolveCredential: (ref: string) => Promise<string | undefined>

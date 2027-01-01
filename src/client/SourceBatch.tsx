@@ -15,6 +15,7 @@ type Entry = {
   key: string
   input: { location: string; commits: boolean; branch: string; subdir: string }
   state: 'paused' | 'checking' | 'decision' | 'failed' | 'saved' | 'undone' | 'existing'
+  stage?: string
   docsOnly?: boolean
   check?: Row
   result?: Row
@@ -39,6 +40,8 @@ export function SourceBatch({
   const [error, report] = useState('')
   const [progress, completed] = useState('')
   const stop = useRef(false)
+  const pause = useRef<(() => void) | undefined>(undefined)
+  const [stopping, setStopping] = useState(false)
   const active = useRef(false)
   const known = useRef(new Set<string>())
   useEffect(
@@ -47,25 +50,36 @@ export function SourceBatch({
   )
   useEffect(() => {
     const c = new AbortController()
-    void call('intake.failures', { libraryId }, c.signal).then(
-      ({ items }) => {
-        if (c.signal.aborted) return
-        const pending: Entry[] = items
-          .filter((entry: Row) => !known.current.has(entry.key))
-          .map((entry: Row) => ({
-            ...entry,
-            state: entry.stage === 'failed' ? 'failed' : entry.stage === 'paused' ? 'paused' : 'checking',
-          }))
-        if (!pending.length) return
-        for (const entry of pending) known.current.add(entry.key)
-        update((current) => [...pending, ...current])
-        const resume = pending.filter((entry) => entry.state === 'checking')
-        if (resume.length) void run(() => process(resume))
-      },
-      (e) => {
-        if (!c.signal.aborted) report(e.message)
-      },
-    )
+    const recover = (online = false) =>
+      void call('intake.failures', { libraryId }, c.signal).then(
+        ({ items }) => {
+          if (c.signal.aborted) return
+          if (online) {
+            const offline: Entry[] = items.filter(
+              (entry: Row) => entry.stage === 'offline' && known.current.has(entry.key),
+            )
+            if (offline.length) void run(() => process(offline))
+            return
+          }
+          const pending: Entry[] = items
+            .filter((entry: Row) => !known.current.has(entry.key))
+            .map((entry: Row) => ({
+              ...entry,
+              state: entry.stage === 'failed' ? 'failed' : entry.stage === 'paused' ? 'paused' : 'checking',
+            }))
+          if (!pending.length) return
+          for (const entry of pending) known.current.add(entry.key)
+          update((current) => [...pending, ...current])
+          const resume = pending.filter((entry) => entry.state === 'checking')
+          if (resume.length) void run(() => process(resume))
+        },
+        (e) => {
+          if (!c.signal.aborted) report(e.message)
+        },
+      )
+    recover()
+    const online = () => recover(true)
+    window.addEventListener('online', online, { signal: c.signal })
     return () => c.abort()
   }, [call, libraryId])
   function set(entry: Entry) {
@@ -78,12 +92,21 @@ export function SourceBatch({
     pendingChanged?.()
     let added = 0,
       existing = 0
+    // Persist the unstarted tail immediately, even if Git is still waiting
+    // on the current item. Restart must respect an acknowledged stop.
+    let paused: Promise<void> | undefined
+    async function pauseTail(start: number) {
+      const rest = list.slice(start)
+      if (!rest.length) return
+      await call('source.stage', { libraryId, entries: entries(rest), paused: true })
+      const keys = new Set(rest.map((r) => r.key))
+      update((rows) => rows.map((r) => (keys.has(r.key) ? { ...r, state: 'paused' } : r)))
+      completed('已停止后续 ' + rest.length + ' 项，当前项仍在检查。')
+    }
     for (const [index, entry] of list.entries()) {
       if (stop.current) {
         const rest = list.slice(index)
-        await call('source.stage', { libraryId, entries: entries(rest), paused: true })
-        const keys = new Set(rest.map((r) => r.key))
-        update((rows) => rows.map((r) => (keys.has(r.key) ? { ...r, state: 'paused' } : r)))
+        await (paused ?? pauseTail(index))
         completed(
           '已检查 ' +
             index +
@@ -102,6 +125,10 @@ export function SourceBatch({
         set({ ...entry, state: 'failed', error: staged[index].error })
         continue
       }
+      pause.current = () => {
+        paused ??= pauseTail(index + 1)
+        void paused.catch((e) => report(e.message))
+      }
       const choice = docsOnly ?? entry.docsOnly
       set({ ...entry, state: 'checking' })
       try {
@@ -109,6 +136,7 @@ export function SourceBatch({
           libraryId,
           intake: entry.input,
           entryId: entry.key,
+          reconnecting: entry.stage === 'offline',
           review: choice === undefined ? undefined : entry.check?.review,
           codeConfirmed: choice === false,
           documentsOnly: choice === true,
@@ -150,6 +178,8 @@ export function SourceBatch({
       report(e.message)
     } finally {
       active.current = false
+      pause.current = undefined
+      setStopping(false)
       wait(false)
     }
   }
@@ -266,8 +296,12 @@ export function SourceBatch({
       {busy && (
         <Btn
           tip="停止检查和添加后续来源"
+          disabled={stopping}
+          disabledReason="正在停止后续项"
           onClick={() => {
             stop.current = true
+            setStopping(true)
+            pause.current?.()
           }}
         >
           停止后续项
