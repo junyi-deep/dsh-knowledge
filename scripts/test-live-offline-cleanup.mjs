@@ -2,7 +2,7 @@
 import { runSession } from './dsh-ui-test.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { mkdirSync, readdirSync, writeFileSync, readFileSync, renameSync } from 'node:fs'
+import { mkdirSync, readdirSync, writeFileSync, readFileSync, realpathSync, renameSync } from 'node:fs'
 
 let volume, source
 const bodies = (dir) => readdirSync(dir, { recursive: true }).filter((n) => n.endsWith('.md'))
@@ -34,7 +34,7 @@ await runSession([
       .waitFor({ timeout: 90000 })
     await storage(click, button)
     const here = page.locator('[data-storage-scope="library"] code')
-    volume = join(fixture.cwd, '外置盘')
+    volume = join(realpathSync(fixture.cwd), '外置盘')
     await click('更改本库目录')
     await field('目标目录').fill(volume)
     await click('预览迁移')
