@@ -360,7 +360,7 @@ export function createSync(env: Environment) {
         now,
       )
     }
-    if (x.preferences) onSourceSave(db, source, x.preferences)
+    if (!source.revision || x.preferences) onSourceSave(db, source, x.preferences ?? {})
     tickets.delete(x.token)
     db.bump(l)
     runner.wake()
