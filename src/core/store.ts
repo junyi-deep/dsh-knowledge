@@ -1,6 +1,6 @@
 import { track } from './reclaim.ts'
 import { LocalIndex } from './local-index.ts'
-import { Paths, check } from './paths.ts'
+import { Paths, check, syncDirectory } from './paths.ts'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import {
@@ -335,7 +335,7 @@ export class Store {
     }
   }
   // Publish manual originals and extracted bodies synchronously. When called
-  // before the catalog transaction, both cleanup intents survive its rollback.
+  // before the catalog transaction, the destination ticket survives rollback.
   publishFile(file: string, data: Buffer | string, digest: string) {
     const path = this.paths.file(file)
     if (existsSync(path)) {
@@ -362,6 +362,11 @@ export class Store {
       unlinkSync(tmp)
       throw error
     }
+    syncDirectory(dirname(path))
+    // The successful rename consumed the private staging path. Keeping
+    // thousands of empty tickets forces repeated full cleanup scans after
+    // a bulk import. Keep the destination ticket until its revision commits.
+    this.run('DELETE FROM kb_retired_files WHERE file=?', stage)
   }
   write(l: string, id: string, revision: string, kind: string, body: string) {
     const sub = join('libraries', l, kind === 'doc' ? 'excerpts' : 'wiki')
