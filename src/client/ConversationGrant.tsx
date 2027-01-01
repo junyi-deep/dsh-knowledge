@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { ArrowLeft, Ellipsis, X } from 'lucide-react'
 import { Btn } from '../ui'
 import { Filter, Paged, usePages, type Row } from './common'
-import { RecentCitations } from './Lifecycle'
+import { RecentCitations } from './Citations'
 import { SessionTree } from './SessionTree'
 import { SessionUpload, useTransfer } from './SessionUpload'
 import { change, entries, same, SessionScope, useScope, type Entry } from './session'
@@ -304,6 +304,18 @@ export function ConversationGrant({ session, anchor, close }: Props) {
               </div>
             )}
             {snapshot.stale?.length > 0 && <small>{snapshot.stale.join('。')}</small>}
+            {view === 'details' && !!snapshot.localHits?.length && (
+              <details>
+                <summary data-tip="查看本机预检结果，候选不计为回答引用">
+                  本机候选诊断（{snapshot.localHits.length}）
+                </summary>
+                {snapshot.localHits.map((hit: Row) => (
+                  <p key={hit.ticket}>
+                    {hit.title} · {hit.locator}
+                  </p>
+                ))}
+              </details>
+            )}
             <RecentCitations call={call} snapshot={snapshot} sessionId={sessionId} />
             <footer>
               <SessionUpload call={call} sessionId={sessionId} snapshot={snapshot} disabled={pending} />

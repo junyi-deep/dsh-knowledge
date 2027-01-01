@@ -680,3 +680,42 @@
 .k-search-options summary {
   cursor: pointer;
 }
+.k-info {
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--rail);
+}
+.k-info > * + * {
+  margin-top: 8px;
+}
+.k-md mark {
+  color: inherit;
+  background: color-mix(in srgb, #eebb42 36%, transparent);
+  scroll-margin: 100px;
+}
+.k-md .k-copy-code {
+  display: flex;
+  justify-content: end;
+}
+.k-md .k-copy-code .btn {
+  height: 24px;
+  font-size: 12px;
+}
+.k-reading .k-original {
+  max-height: none;
+  overflow: visible;
+}
+@media (min-width: 980px) {
+  .k-reader[data-layout='wide'] {
+    width: min(65%, 860px);
+  }
+}
+.k-md .k-document-link {
+  display: inline;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.k-passage {
+  scroll-margin-block-start: 120px;
+}
