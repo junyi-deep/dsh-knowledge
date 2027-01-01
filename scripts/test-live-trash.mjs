@@ -18,6 +18,15 @@ await runSession([
       await click('管理资料有效性与收录')
       await page.getByRole('menuitem', { name: '移除', exact: true }).click()
       await button('关闭详情').waitFor({ state: 'hidden' })
+      if (title === '先移除') {
+        await click('查看回收站')
+        await click('清空回收站')
+        const dialog = page.getByRole('dialog', { name: '清空全部知识库的回收站？' })
+        await dialog.waitFor()
+        assert.match(await dialog.innerText(), /先移除/)
+        await dialog.getByRole('button', { name: '关闭窗口' }).click()
+        await click('关闭窗口')
+      }
     }
     await click('查看回收站')
     const sort = page.getByLabel('按移除时间排序')
