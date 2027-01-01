@@ -2,22 +2,12 @@
 // Inspect final files only at storage locations exposed by that panel.
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import {
-  readdirSync,
-  readFileSync,
-  mkdirSync,
-  writeFileSync,
-  unlinkSync,
-  renameSync,
-  utimesSync,
-} from 'node:fs'
+import { readFileSync, mkdirSync, writeFileSync, unlinkSync, renameSync, utimesSync } from 'node:fs'
 import { runSession } from './dsh-ui-test.mjs'
+import { readLibraryFiles } from './session-storage.mjs'
 
 const text = '同一份正文 ATLAS-781'
-const copies = (dir, body) =>
-  readdirSync(dir, { recursive: true }).filter(
-    (name) => name.endsWith('.md') && readFileSync(join(dir, name), 'utf8') === body,
-  ).length
+const copies = (dir, body) => readLibraryFiles(dir, '.md', 'utf8').filter((text) => text === body).length
 let dir, foreign, backup, outside
 const name = '空间核对'
 await runSession([
@@ -144,13 +134,15 @@ await runSession([
       await click('验证并更新原件')
       await reader.getByText(new RegExp(next)).waitFor()
     }
-    const originals = () =>
-      readdirSync(dir, { recursive: true })
-        .filter((p) => p.endsWith('.txt'))
-        .map((p) => readFileSync(join(dir, p), 'utf8'))
-        .sort()
-    await until(() => originals().length === 2 && copies(dir, '初始 IRIS001') === 0, '手动更新只保留一次回退')
-    assert.deepEqual(originals(), ['修订 IRIS002', '修订 IRIS003'])
+    const originals = () => readLibraryFiles(dir, '.txt', 'utf8').sort()
+    const retained = ['修订 IRIS002', '修订 IRIS003']
+    await until(() => {
+      if (originals().length !== 2) return false
+      const bodies = readLibraryFiles(dir, '.md', 'utf8')
+      return !bodies.includes('初始 IRIS001') && !bodies.includes('')
+    }, '手动更新只保留一次回退，并清退提取前的空正文')
+    assert.deepEqual(originals(), retained)
+    for (const body of retained) assert.equal(copies(dir, body), 1, '当前版和回退版均应保留正文')
     renameSync(source + '等待', source)
     await click('管理资料有效性与收录')
     await page.getByRole('menuitem', { name: '恢复上一版' }).click()
