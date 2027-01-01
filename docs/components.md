@@ -6,22 +6,26 @@ DSH 在打开知识库之前检查托管组件。所有库共用本配置的组�
 
 **插件安装包不包含组件。** 当前没有可供下载的公开组件 ZIP。联网时可直接在准备页点「下载并安装」。插件使用固定版本，项目镜像不可用时从 GitHub 上游发行页和 Hugging Face 获取。首次下载前合并说明本次缺少的组件大小、预留空间和自动修复授权。安装需要系统 `tar`，按待下载和替换的组件估算可用空间，已有组件通过检查后无需预留安装空间，索引和资料另占空间。发行清单含 macOS、Windows、Linux GNU 的 x64 和 ARM64，实测环境见[验证记录](validation.md)。
 
+**从 components-v1 升级。** macOS 和 Windows 的五个文件不变，已有安装、原下载授权和有效离线包可继续使用。Linux 两种架构的 XERJ 改用同版本上游静态构建，CodeGraph 仍面向 GNU/Linux。原 GNU 构建依赖 glibc 2.43，在 Ubuntu 24.04 无法启动。已安装的原构建在兼容系统上通过原摘要、版本和语义检查后可继续使用。需要重装时优先复用有效的语义模型和 CodeGraph。下载新版 Linux 文件前请在准备页授权，也可准备新的离线包。暂停或选择离线安装的状态会保留。
+
+Linux 新装请使用 `components-v2-linux-x64.zip` 或 `components-v2-linux-arm64.zip`。旧 Linux ZIP 改名无效，仍可把旧版五文件缓存目录交给准备脚本复用相同文件。新版本验证并启用后会清理插件内的旧归档缓存，外部缓存和用户自备 ZIP 保持原样。本版没有为 Alpine 等纯 musl 系统准备 CodeGraph。
+
 准备离线设备时，先在联网设备上取得本版项目源码，用 Node 24.22.3 或兼容的新版本运行以下命令。请使用空目录，脚本从固定上游下载对应的五个文件，并逐个核对内置摘要。它仅准备知识库组件，首次安装 DSH 插件仍需取得 npm 依赖。
 
 ```sh
 node scripts/dsh-components.mjs cache .cache/components
 ```
 
-跨平台时，在联网设备上运行下方命令为目标设备生成自用 ZIP。将 `win32-arm64` 换为 `win32-x64`、`darwin-arm64`、`darwin-x64`、`linux-arm64` 或 `linux-x64` 即可切换目标。省略最后一项时采用当前设备的平台。Windows 使用系统 tar，macOS 和 Linux 使用 Info-ZIP。已有五文件缓存时，可将 `DSH_KNOWLEDGE_COMPONENTS` 指向其目录，脚本会重新校验并复用其中匹配的文件。同时生成同名 `.zip.sha256` 校验文件。输出目录中已有同名文件时请换一个目录。
+跨平台时，在联网设备上运行下方命令为目标设备生成自用 ZIP。将 `win32-arm64` 换为 `win32-x64`、`darwin-arm64`、`darwin-x64`、`linux-arm64` 或 `linux-x64` 即可切换目标。省略最后一项时采用当前设备的平台。Windows 直接使用系统 `System32\tar.exe`，macOS 和 Linux 使用 Info-ZIP。已有五文件缓存时，可将 `DSH_KNOWLEDGE_COMPONENTS` 指向其目录，脚本会重新校验并复用其中匹配的文件。同时生成同名 `.zip.sha256` 校验文件。输出目录中已有同名文件时请换一个目录。
 
 ```sh
 node scripts/dsh-components.mjs offline .cache/offline win32-arm64
 ```
 
-将目标换为 `all` 可一次为六种设备生成自用包（约 1.1 GiB，原始下载缓存另计）。无需安装插件依赖即可运行准备脚本。把 ZIP 和对应的校验文件放在同一目录，复制后可在该目录核对传输完整性。macOS 和 Linux 可运行以下命令，Windows 可将 PowerShell 的 `Get-FileHash .\components-v1-win32-arm64.zip` 输出与同名校验文件对照。安装时宿主还会逐项检查 ZIP 内文件与发行清单是否匹配。
+将目标换为 `all` 可一次为六种设备生成自用包（约 1.1 GiB，原始下载缓存另计）。无需安装插件依赖即可运行准备脚本。把 ZIP 和对应的校验文件放在同一目录，复制后可在该目录核对传输完整性。macOS 和 Linux 可运行以下命令，Windows 可将 PowerShell 的 `Get-FileHash .\components-v2-win32-arm64.zip` 输出与同名校验文件对照。安装时宿主还会逐项检查 ZIP 内文件与发行清单是否匹配。
 
 ```sh
-shasum -a 256 -c components-v1-win32-arm64.zip.sha256
+shasum -a 256 -c components-v2-win32-arm64.zip.sha256
 ```
 
 可以选择任一方式带到目标设备。

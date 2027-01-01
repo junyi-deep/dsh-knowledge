@@ -117,7 +117,10 @@ if (mode === 'manifest') {
       // the five size- and digest-checked entries go into the offline ZIP.
       if (process.platform === 'win32') {
         const files = names.flatMap((path) => ['-C', dirname(path), basename(path)])
-        execFileSync('tar.exe', ['-a', '-cf', archive, ...files])
+        // Git Bash may resolve tar.exe to GNU tar, which silently writes
+        // uncompressed tar data for a .zip output. Use Windows' bsdtar.
+        const tar = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+        execFileSync(tar, ['-a', '-cf', archive, ...files])
       } else execFileSync('zip', ['-q', '-0', '-j', archive, ...names])
       const sum = await checksum(archive)
       writeFileSync(archive + '.sha256', sum + '  ' + basename(archive) + '\n', { flag: 'wx', flush: true })

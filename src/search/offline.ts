@@ -14,7 +14,7 @@ import {
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { openPromise } from 'yauzl'
-import { assets, manifest, platform, platforms } from './manifest.ts'
+import { assets, manifest, platform, platforms, previousEngine, distribution } from './manifest.ts'
 import { IndexError } from './xerj.ts'
 import { syncDirectory } from '../core/paths.ts'
 
@@ -94,6 +94,10 @@ export class OfflinePackage {
           if (['NOTICE.txt', 'manifest.json'].includes(entry.fileName)) continue
           const item = required.get(entry.fileName)
           if (!item) {
+            if (entry.fileName === previousEngine?.name)
+              throw new IndexError(
+                '此离线包使用旧版 Linux 构建，请重新准备 ' + distribution + '-' + platform + '.zip。',
+              )
             const other = platforms.find((key) => {
               const target = manifest(key)!
               return key !== platform && [target.engine.name, target.graph.name].includes(entry.fileName)

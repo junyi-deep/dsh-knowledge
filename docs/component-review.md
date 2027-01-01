@@ -1,10 +1,10 @@
-# components-v1 组件来源核对
+# components-v2 组件来源核对
 
 本轮只核对下载输入和本机安装，未发布组件包。可使用[离线准备命令](components.md)在联网设备直接从固定上游取得组件并生成自用包。公开镜像及公开 ZIP 暂不放行。
 
 ## 输入及校验结果
 
-`node scripts/dsh-components.mjs manifest` 输出的 SHA-256 为 `190f838af7155a2e3fd76b2d6d8583a2d1f05ff36f8d7731bb05306efe9839dd`。本轮直接取得[发行清单](../src/search/manifest.ts)中 15 个不同的上游文件，长度与 SHA-256 均匹配。
+`node scripts/dsh-components.mjs manifest` 输出的 SHA-256 为 `cfa9299c1ec6a0d29707a134a6d538b13350ddf46aabc4adb0e02d4e69af4669`。本轮直接取得[发行清单](../src/search/manifest.ts)中 15 个不同的上游文件，长度与 SHA-256 均匹配。
 
 - 对照 [XERJ 发行记录](https://api.github.com/repos/xerj-org/xerj/releases/tags/v1.0.0-rc.107)及 [CodeGraph 发行记录](https://api.github.com/repos/colbymchenry/codegraph/releases/tags/v1.6.0)，逐一核对 12 个归档的下载地址、大小及摘要，并检查展开后的 XERJ 可执行文件和 CodeGraph 各 940 个文件组成的摘要。XERJ 归档中的 LICENSE 与源码一致，比较时忽略换行符差异。
 - 核对 [MiniLM 固定修订](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/1110a243fdf4706b3f48f1d95db1a4f5529b4d41)的 config.json、tokenizer.json、model.safetensors。三个文件在各平台共用。[模型卡](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/blob/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/README.md)标注 Apache-2.0。
@@ -18,6 +18,17 @@
 | win32-arm64  | `6694c2553f41d6b7cd6e396536e9ad5a9f4e1b898d59e4e0ec5de127096eb6db` |
 | linux-arm64  | `3a988781edde7f1c76751f771cf402e0866fb4a81fbcd0852a2ce2f5bd2ccd37` |
 | linux-x64    | `b2959781cc5a74c357ffa02367efa8a0330cbb1c9cb347732fdfaaaca381cbcd` |
+
+## Linux 构建变更
+
+[首轮安装](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53125869603)中，Ubuntu 24.04 两种架构均在 XERJ 启动时失败。检查原 GNU 归档的 ELF 符号版本表，x86_64 和 aarch64 都引用 `atan2f@GLIBC_2.43`。上游同版本的 DEB 复用相同二进制。保留 Ubuntu 24.04 验证环境，改用 [XERJ 1.0.0-rc.107 官方发行](https://github.com/xerj-org/xerj/releases/tag/v1.0.0-rc.107)的静态 musl 构建。两个新归档都与发行记录及 SHA256SUMS 一致，归档内 LICENSE 均与上游标签一致。已在 macOS 交叉生成并校验两份自用离线包，实装结果另见[验证记录](validation.md)。
+
+| Linux 目标 | 上游归档 SHA-256                                                   | 解包后 XERJ SHA-256                                                |
+| ---------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| arm64      | `fef722bb02a0b7a847a1ff60500a122080cc184e6855294bc7a32845f0f3bcb7` | `71426300e75e15ff9bf700cb747a03325b4fa6ad15c8a0c871c3e5ac03bed8c4` |
+| x64        | `9db2b69303c52b6a08475633fefa42b286f311280fd3a45c0e7aef91dd840c02` | `a70c68625f774b4cb52f0237b2c5f05b08fa9c9b72e15f31cc80639155d12bc9` |
+
+公开分发前还需核对静态链接的 musl、工具链运行库及其他目标依赖的实际版本和声明。原清单的审核材料不能用于放行新归档。
 
 ## 公开分发仍需补齐的证据
 
