@@ -14,6 +14,10 @@
   color: var(--fg);
   font: 14px/1.5 var(--yi-font-body);
 }
+/* Conversation portals may open while the knowledge panel is unmounted. */
+:root.dsk-portal:not([data-theme]) {
+  color-scheme: inherit;
+}
 [data-slot='dialog-overlay'] {
   z-index: 9990;
   background: var(--yi-scrim);
@@ -327,6 +331,7 @@
   padding: 0 4px;
   gap: 6px;
 }
+.modal.reading > .k-inline,
 .k-reading .k-inline,
 .k-settings .k-inline,
 .k-editor .k-inline {
@@ -681,11 +686,13 @@ blockquote {
 @media (pointer: coarse) {
   .k-app .btn,
   .k-rail .btn,
+  .k-session-popup .btn,
   .modal .btn {
     min-height: 44px;
   }
   .k-app .icon,
   .k-rail .icon,
+  .k-session-popup .icon,
   .modal .icon {
     min-width: 44px;
   }

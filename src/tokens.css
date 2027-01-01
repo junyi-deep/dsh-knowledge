@@ -1,18 +1,18 @@
 :root {
-  --yi-canvas: #ffffff;
-  --yi-panel: #ffffff;
-  --yi-rail: #f7f7f7;
-  --yi-hover: #ededed;
-  --yi-ink: #171717;
-  --yi-muted: #636363;
-  --yi-line: #e6e6e6;
-  --yi-control-border: #868686;
-  --yi-accent: #171717;
-  --yi-accent-soft: #ebebeb;
-  --yi-on-accent: #ffffff;
-  --yi-danger: #b42328;
-  --yi-danger-soft: #fceeee;
-  --yi-focus: #454545;
+  --yi-canvas: light-dark(#ffffff, #212121);
+  --yi-panel: light-dark(#ffffff, #303030);
+  --yi-rail: light-dark(#f7f7f7, #181818);
+  --yi-hover: light-dark(#ededed, #363636);
+  --yi-ink: light-dark(#171717, #f5f5f5);
+  --yi-muted: light-dark(#636363, #b4b4b4);
+  --yi-line: light-dark(#e6e6e6, #414141);
+  --yi-control-border: light-dark(#868686, #929292);
+  --yi-accent: light-dark(#171717, #f5f5f5);
+  --yi-accent-soft: light-dark(#ebebeb, #383838);
+  --yi-on-accent: light-dark(#ffffff, #171717);
+  --yi-danger: light-dark(#b42328, #ffaaa6);
+  --yi-danger-soft: light-dark(#fceeee, #47282a);
+  --yi-focus: light-dark(#454545, #dadada);
   --yi-space-1: 4px;
   --yi-space-2: 8px;
   --yi-space-3: 12px;
@@ -45,19 +45,5 @@
 }
 
 :root[data-theme="dark"] {
-  --yi-canvas: #212121;
-  --yi-panel: #303030;
-  --yi-rail: #181818;
-  --yi-hover: #363636;
-  --yi-ink: #f5f5f5;
-  --yi-muted: #b4b4b4;
-  --yi-line: #414141;
-  --yi-control-border: #929292;
-  --yi-accent: #f5f5f5;
-  --yi-accent-soft: #383838;
-  --yi-on-accent: #171717;
-  --yi-danger: #ffaaa6;
-  --yi-danger-soft: #47282a;
-  --yi-focus: #dadada;
   color-scheme: dark;
 }

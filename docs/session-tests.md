@@ -45,6 +45,20 @@ pnpm test:live
 
 运行器从固定提交提取已发布构建和原版清单，将旧包交给 DSH 插件管理器安装，再在同一临时 profile 中升级。project-upgrade 通过 `DSH_PROJECT_UPGRADE` 接收候选包路径，上述另外四项通过 `DSH_MIGRATION_UPGRADE` 接收。可运行 `pnpm test:live release-upgrade-080 release-upgrade-090 preference-upgrade upgrade-protection project-upgrade` 单独检查这五项。
 
+## 主题、布局与交互
+
+`node scripts/test-sessions.mjs --package /path/to/candidate.tgz layout` 运行[跨设备用例](../scripts/test-live-layout.mjs)。从主会话上传合成 Markdown，核对环回模型收到的原文，再通过面板新建八个库，连同个人资料库产生九行选项。设置 `DSH_TEST_SCREENSHOTS` 可保留各宽度的截图。
+
+| 路径                     | 检查范围                                                                                                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 会话选择器、使用权限设置 | 浅色和深色分别覆盖 320、390、740、1024、1440 px。选择器使用窗口宽度，设置使用扣除 DSH 侧栏后的面板净宽。检查横向溢出、最多八行、滚到第九行、导航和返回入口。             |
+| 320 px 深色会话          | 悬停相邻操作、Tab 聚焦齿轮、Esc 关闭并恢复草稿和光标。核对 Markdown 引用、复制引用按钮位置和逐层返回焦点。                                                               |
+| 缩放和触屏               | Chromium 视觉视口放大至 200% 后打开窄屏导航。另在 320 × 400 CSS 像素、两倍设备像素比的触屏上下文中单次点击会话入口和齿轮，检查相邻按钮命中区至少为 44 × 44 px 且不重叠。 |
+
+缩放使用 Chromium 捏合缩放模拟，触屏使用 Playwright 模拟。未覆盖物理设备、桌面浏览器菜单缩放或首次使用者能否自行发现各入口。
+
+2027-01-01 在 macOS ARM64、DSH 内核 `0.4.0-rc.1`、Playwright Chromium、隔离 Web profile 中验证 `0.10.0`。原包 `cce2b795…` 复现深色会话中的白底选择器和 320 px 引用弹窗横向溢出 80 px。修复后加测触屏，发现相邻操作仍为 32 × 32 px。基于 `4ee0fdf` 修复三项后重新构建，工作树安装包 SHA-256 为 `4abbe21f53c5a946bc716a55dfd237948cca7d8af35a500bf19d34edba51ab89`，`layout` 完整用例复测通过。
+
 ## 候选包、固定提交和重启
 
 在 macOS 或 Linux 上从同一提交构建并提交应随 Git 安装的产物后，按上文准备宿主和组件。运行下列命令会分别打包工作树和提交归档。脚本核对文件清单、可执行位和两次打包的 SHA-256，输出位于 `.cache/candidate/`。
