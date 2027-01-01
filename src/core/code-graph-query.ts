@@ -292,6 +292,35 @@ export class CodeGraphQuery {
     return out
   }
 
+  related(l: string, id: string, revision: string, allowed?: string[]) {
+    const seeds = this.s.all(
+      "SELECT * FROM kb_cg_visible WHERE libraryId=? AND docId=? AND revision=? AND kind<>'file' ORDER BY start LIMIT 80",
+      l,
+      id,
+      revision,
+    )
+    const neighbours = this.neighbours(l, seeds, 8, allowed && JSON.stringify(allowed))
+    const result: Row[] = []
+    const seen = new Set<string>()
+    for (const seed of seeds)
+      for (const { edge, next } of neighbours.get(seed.id) || []) {
+        if (edge.kind === 'contains' || seen.has(next.id)) continue
+        const incoming = edge.target === seed.id
+        const via = incoming ? (edge.kind === 'calls' ? '调用处' : '引用处') : '定义'
+        const start = incoming && edge.line > 0 ? edge.line : next.start
+        seen.add(next.id)
+        result.push({
+          id: next.docId,
+          revision: next.revision,
+          title: next.name,
+          via,
+          code: { start, end: incoming ? start : next.end },
+          locator: next.path + ' · 第 ' + start + ' 行',
+        })
+        if (result.length === 12) return result
+      }
+    return result
+  }
   relations(l: string, input: Row = {}) {
     const source = String(input.sourceId || '')
     const query = String(input.query || '')

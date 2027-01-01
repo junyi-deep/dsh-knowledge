@@ -179,3 +179,18 @@ export function codeTerms(query: string): string[][] {
   )
   return [...new Set([...english, ...matches])].slice(0, 20).map((group) => group.split(' '))
 }
+
+// Only expand a complete term with a known equivalence. Expanding each
+// token in a question independently can turn an unrelated match into evidence.
+export function alternatives(query: string) {
+  const key = query
+    .trim()
+    .toLowerCase()
+    .replace(/^sign (in|out|up)$/, 'sign$1')
+  const words = new Set<string>()
+  for (const [name, terms] of Object.entries(concepts)) {
+    if (name === key) words.add(terms.split(' ')[0])
+    if (terms.split(' ').includes(key) && key.length > 3) words.add(name)
+  }
+  return [...words].slice(0, 2)
+}
