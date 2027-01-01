@@ -182,9 +182,17 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
     resolveCredential,
     exposure: (l) => intakeExposure(s, l),
     publishLibrary: (l) => catalog.publishLibrary(l),
-    intakeResult(id, entryId, input, error) {
+    intakeResult(id, entryId, input, error, stage) {
       const l = catalog.reserved(id) ? '' : id
-      if (error) s.run('INSERT OR REPLACE INTO kb_intake_sources VALUES(?,?,?,?)', l, input, entryId, error)
+      if (error || stage)
+        s.run(
+          'INSERT OR REPLACE INTO kb_intake_sources VALUES(?,?,?,?,?)',
+          l,
+          input,
+          entryId,
+          error || '',
+          stage || 'failed',
+        )
       else s.run('DELETE FROM kb_intake_sources WHERE l=? AND input=?', l, input)
     },
     hasLibrary: (id) =>
@@ -703,6 +711,10 @@ function mutate(op: string, i: Row) {
   }
   if (op === 'doc.add' || op === 'doc.update') {
     const text = required(i.text, 2000000)
+    if (op === 'doc.add') {
+      const exposure = intakeExposure(s, l)
+      if (exposure && exposure.signature !== i.signature) return { exposure }
+    }
     const previous = op === 'doc.update' ? editable(s, l, i) : undefined
     if (previous) {
       if (previous.path) fail('请更新托管原件')
@@ -749,6 +761,11 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     lock.close()
     return { closed: true }
   }
+  if (op === 'intake.unfinished') {
+    const libraryId = catalog.unfinishedLibrary()
+    if (!libraryId || s.one('SELECT 1 FROM kb_libraries WHERE deleted=0 LIMIT 1')) return { items: [] }
+    return { ...(await importCall(catalog, 'import.pending', { libraryId }, signal)), libraryId }
+  }
   if (op === 'intake.reserve') return catalog.reserveLibrary()
   if (op === 'grant.target') return s.tx(() => uploadTarget(catalog, i))
   if (op === 'grant.pick' || op === 'grant.mode' || op === 'grant.batch')
@@ -787,11 +804,16 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
       return {}
     }
     const rows = s.all(
-      'SELECT entryId,input,error FROM kb_intake_sources WHERE l=? ORDER BY rowid LIMIT 500',
+      'SELECT entryId,input,error,stage FROM kb_intake_sources WHERE l=? ORDER BY rowid',
       l || '',
     )
     return {
-      items: rows.map(({ entryId, input, error }) => ({ key: entryId, input: JSON.parse(input), error })),
+      items: rows.map(({ entryId, input, error, stage }) => ({
+        key: entryId,
+        input: JSON.parse(input),
+        error,
+        stage,
+      })),
     }
   }
   if (op === 'diagnostics.status') {
@@ -829,9 +851,11 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
       'source.test',
       'source.preferences',
       'source.intake',
+      'source.stage',
       'source.save',
       'codegraph.status',
       'import.pending',
+      'import.dismiss',
       'import.batch',
       'import.begin',
       'import.chunk',

@@ -18,7 +18,7 @@ class Editor {
   private revision = 0
   private busy = false
   private queued?: Row
-  private error = ''
+  private failures = new Map<string, string>()
   private conflicts = new Set<string>()
   private changes: Row = {}
   private composing = false
@@ -50,22 +50,23 @@ class Editor {
     for (const [key, v] of Object.entries(this.changes)) {
       if (Object.is(v, next.fields[key]) || (sent && Object.is(v, sent[key]))) {
         delete this.changes[key]
+        this.failures.delete(key)
         this.conflicts.delete(key)
       } else if (!sent && !Object.is(this.base.fields[key], next.fields[key])) this.conflicts.add(key)
     }
     this.base = next
   }
   edit = (patch: Row, immediate = false) => {
-    this.error = ''
     Object.assign(this.changes, patch)
     for (const key of Object.keys(patch)) {
       if (!this.busy && Object.is(this.base.fields[key], patch[key])) {
         delete this.changes[key]
+        this.failures.delete(key)
         this.conflicts.delete(key)
       }
     }
     this.update()
-    if (immediate) void this.flush()
+    if (immediate) void (patch.model === false ? this.commit({ model: false }) : this.flush())
   }
   flush = () => {
     if (!this.composing && Object.keys(this.changes).length) return this.commit({ ...this.changes })
@@ -73,10 +74,10 @@ class Editor {
   // A later keystroke waits for its own blur, even when another save is pending.
   private async commit(submitted: Row) {
     if (this.busy) {
-      this.queued = submitted
+      this.queued = { ...this.queued, ...submitted }
       return
     }
-    this.error = ''
+    let sending = submitted
     this.busy = true
     this.update()
     try {
@@ -99,6 +100,7 @@ class Editor {
           if (fields === this.base.fields) return
         }
         try {
+          sending = Object.fromEntries(Object.entries(patch).filter(([key, v]) => Object.is(fields[key], v)))
           const result = await this.form.save(this.shared.call, { version: this.base.version, fields })
           this.merge(result, fields)
           this.shared.refresh()
@@ -109,14 +111,17 @@ class Editor {
         }
       }
     } catch (e: any) {
-      this.error = e.message || '请检查连接并重试。'
+      for (const key of Object.keys(sending))
+        if (key in this.changes) this.failures.set(key, e.message || '请检查连接并重试。')
     } finally {
       this.busy = false
       this.update()
       if (this.queued) {
         const next = this.queued
         this.queued = undefined
-        if (!this.error) void this.commit(next)
+        if (next.model === false && this.changes.model === false && sending.model !== false)
+          void this.commit({ model: false })
+        else if (!this.failures.size) void this.commit(next)
       }
     }
   }
@@ -140,50 +145,66 @@ class Editor {
     },
   }
   private resolve(key: string, keep: boolean) {
-    if (!keep) delete this.changes[key]
+    if (!keep) {
+      delete this.changes[key]
+      this.failures.delete(key)
+    }
     this.conflicts.delete(key)
     this.update()
     void this.flush()
   }
   feedback() {
     const invalid = this.form.validate(this.value)
-    if (this.conflicts.size)
-      return Array.from(this.conflicts, (key) => {
-        const label = this.form.names[key]
-        return (
-          <div key={key} role="alert" className="k-inline">
-            <span>
-              {label}已被修改为「{String(this.base.fields[key] ?? '不限')}」
-            </span>
-            <Btn tip={'采用最新' + label} onClick={() => this.resolve(key, false)}>
-              采用最新
-            </Btn>
-            <Btn tip={'保留我的' + label} onClick={() => this.resolve(key, true)}>
-              保留我的
+    const authorization = this.changes.model
+    return (
+      <>
+        {typeof authorization === 'boolean' && authorization !== this.base.fields.model && (
+          <div className="k-inline" role="alert">
+            {authorization ? '模型问答启用尚未确认。' : '模型问答撤销尚未确认，原授权可能仍有效。'}
+            {!authorization && !this.busy && (
+              <Btn tip="单独重试撤销模型问答" onClick={() => void this.commit({ model: false })}>
+                重试撤销
+              </Btn>
+            )}
+          </div>
+        )}
+        {Array.from(this.conflicts, (key) => {
+          const label = this.form.names[key]
+          return (
+            <div key={key} role="alert" className="k-inline">
+              <span>
+                {label}已被修改为「{String(this.base.fields[key] ?? '不限')}」
+              </span>
+              <Btn tip={'采用最新' + label} onClick={() => this.resolve(key, false)}>
+                采用最新
+              </Btn>
+              <Btn tip={'保留我的' + label} onClick={() => this.resolve(key, true)}>
+                保留我的
+              </Btn>
+            </div>
+          )
+        })}
+        {invalid && (
+          <span role="alert" className="k-danger">
+            {invalid}
+          </span>
+        )}
+        {!!this.failures.size && (
+          <div className="k-inline" role="alert">
+            {Array.from(this.failures.keys(), (key) => this.form.names[key]).join('、')}保存失败，已保留草稿。
+            {Array.from(new Set(this.failures.values())).join(' ')}
+            <Btn tip="重试保存" onClick={this.flush}>
+              重试
             </Btn>
           </div>
-        )
-      })
-    if (invalid)
-      return (
-        <span role="alert" className="k-danger">
-          {invalid}
-        </span>
-      )
-    if (this.error)
-      return (
-        <div className="k-inline" role="alert">
-          保存失败，已保留草稿。{this.error}
-          <Btn tip="重试保存" onClick={this.flush}>
-            重试
-          </Btn>
-        </div>
-      )
-    return this.busy ? (
-      <small role="status" className="k-hint">
-        正在保存…
-      </small>
-    ) : null
+        )}
+        {this.busy && (
+          <small role="status" className="k-hint">
+            正在保存…
+          </small>
+        )}
+      </>
+    )
   }
 }
 

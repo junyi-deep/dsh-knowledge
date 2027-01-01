@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { FolderOpen, Plus, RefreshCw, Undo2, X } from 'lucide-react'
 import { Btn, Input } from '../ui'
-import { type PanelProps, type Row, Save } from './common'
+import { type PanelProps, type Row, Save, Paged } from './common'
 
 type Props = Pick<PanelProps, 'call' | 'pickDirectory'> & {
   libraryId?: string
+  hasDraft: (active: boolean) => void
   pendingChanged?: () => void
   ensure: () => Promise<string>
   changed?: () => void
@@ -13,7 +14,7 @@ type Props = Pick<PanelProps, 'call' | 'pickDirectory'> & {
 type Entry = {
   key: string
   input: { location: string; commits: boolean; branch: string; subdir: string }
-  state: 'checking' | 'decision' | 'failed' | 'saved' | 'undone' | 'existing'
+  state: 'paused' | 'checking' | 'decision' | 'failed' | 'saved' | 'undone' | 'existing'
   docsOnly?: boolean
   check?: Row
   result?: Row
@@ -26,6 +27,7 @@ export function SourceBatch({
   ensure,
   changed,
   pendingChanged,
+  hasDraft,
   open,
 }: Props) {
   const [draft, type] = useState('')
@@ -35,16 +37,30 @@ export function SourceBatch({
   const [items, update] = useState<Entry[]>([])
   const [busy, wait] = useState(false)
   const [error, report] = useState('')
+  const [progress, completed] = useState('')
+  const stop = useRef(false)
+  const active = useRef(false)
+  const known = useRef(new Set<string>())
+  useEffect(
+    () => hasDraft(!!(items.length || draft || branch || subdir || commits)),
+    [hasDraft, items.length, draft, branch, subdir, commits],
+  )
   useEffect(() => {
     const c = new AbortController()
     void call('intake.failures', { libraryId }, c.signal).then(
       ({ items }) => {
         if (c.signal.aborted) return
-        update((current) => {
-          const seen = new Set(current.map((entry) => entry.key))
-          const pending = items.filter((entry: Row) => !seen.has(entry.key))
-          return [...pending.map((entry: Row) => ({ ...entry, state: 'failed' })), ...current]
-        })
+        const pending: Entry[] = items
+          .filter((entry: Row) => !known.current.has(entry.key))
+          .map((entry: Row) => ({
+            ...entry,
+            state: entry.stage === 'failed' ? 'failed' : entry.stage === 'paused' ? 'paused' : 'checking',
+          }))
+        if (!pending.length) return
+        for (const entry of pending) known.current.add(entry.key)
+        update((current) => [...pending, ...current])
+        const resume = pending.filter((entry) => entry.state === 'checking')
+        if (resume.length) void run(() => process(resume))
       },
       (e) => {
         if (!c.signal.aborted) report(e.message)
@@ -57,7 +73,35 @@ export function SourceBatch({
   }
   async function process(list: Entry[], docsOnly?: boolean) {
     const libraryId = await ensure()
-    for (const entry of list) {
+    const entries = (rows: Entry[]) => rows.map(({ key, input }) => ({ key, input }))
+    const staged = await call('source.stage', { libraryId, entries: entries(list) })
+    pendingChanged?.()
+    let added = 0,
+      existing = 0
+    for (const [index, entry] of list.entries()) {
+      if (stop.current) {
+        const rest = list.slice(index)
+        await call('source.stage', { libraryId, entries: entries(rest), paused: true })
+        const keys = new Set(rest.map((r) => r.key))
+        update((rows) => rows.map((r) => (keys.has(r.key) ? { ...r, state: 'paused' } : r)))
+        completed(
+          '已检查 ' +
+            index +
+            ' 项 · 新增 ' +
+            added +
+            ' 项 · 已有 ' +
+            existing +
+            ' 项 · 已停止 ' +
+            rest.length +
+            ' 项',
+        )
+        return
+      }
+      completed('正在检查 ' + (index + 1) + ' / ' + list.length)
+      if (staged[index].error) {
+        set({ ...entry, state: 'failed', error: staged[index].error })
+        continue
+      }
       const choice = docsOnly ?? entry.docsOnly
       set({ ...entry, state: 'checking' })
       try {
@@ -71,6 +115,7 @@ export function SourceBatch({
         })
         if (entry.state === 'failed') pendingChanged?.()
         if (result.existing) {
+          existing++
           set({ ...entry, state: 'existing', result: result.existing })
           continue
         }
@@ -78,6 +123,7 @@ export function SourceBatch({
           set({ ...entry, state: 'decision', check: result })
           continue
         }
+        added++
         set({ ...entry, state: 'saved', result })
         changed?.()
       } catch (e: any) {
@@ -85,9 +131,17 @@ export function SourceBatch({
         pendingChanged?.()
       }
     }
+    completed(
+      list.length > 1
+        ? '已检查 ' + list.length + ' 项 · 新增 ' + added + ' 项 · 已有 ' + existing + ' 项'
+        : '',
+    )
+    pendingChanged?.()
   }
   async function run(action: () => Promise<void>) {
-    if (busy) return
+    if (active.current) return
+    active.current = true
+    stop.current = false
     wait(true)
     report('')
     try {
@@ -95,6 +149,7 @@ export function SourceBatch({
     } catch (e: any) {
       report(e.message)
     } finally {
+      active.current = false
       wait(false)
     }
   }
@@ -117,6 +172,7 @@ export function SourceBatch({
       }))
       if (!entries.length) return
       await ensure()
+      for (const entry of entries) known.current.add(entry.key)
       update((old) => [...old, ...entries])
       if (!choose) type('')
       await process(entries)
@@ -135,6 +191,7 @@ export function SourceBatch({
     set({ ...item, state: 'undone' })
     changed?.()
   }
+  const paused = items.filter((x) => x.state === 'paused')
   const failed = items.filter((x) => x.state === 'failed')
   const groups = new Map<string, Entry[]>()
   for (const item of items) {
@@ -205,153 +262,173 @@ export function SourceBatch({
           {error}
         </p>
       )}
+      {progress && <span role="status">{progress}</span>}
+      {busy && (
+        <Btn
+          tip="停止检查和添加后续来源"
+          onClick={() => {
+            stop.current = true
+          }}
+        >
+          停止后续项
+        </Btn>
+      )}
+      {!busy && !!paused.length && (
+        <Btn tip="继续检查已停止的来源" onClick={() => run(() => process(paused))}>
+          继续检查（{paused.length}）
+        </Btn>
+      )}
       {!!items.length && (
         <div className="scroll k-filequeue" role="status">
-          {items.map((item) => (
-            <div key={item.key} className="k-inline">
-              {item.state === 'existing' ? (
-                <>
-                  <span>
-                    {item.result!.parent
-                      ? '已由上级来源「' + item.result!.name + '」覆盖'
-                      : '已有来源 · ' + item.result!.name}
-                    {!item.result!.enabled && ' · 已停用'}
-                  </span>
-                  <Save
-                    className=""
-                    tip={'定位已有来源 ' + item.result!.name}
-                    run={() => open(item.result!.id)}
-                  >
-                    查看来源
-                  </Save>
-                </>
-              ) : item.state === 'undone' ? (
-                <span>已撤销 · {item.result!.name}</span>
-              ) : item.state === 'saved' ? (
-                <>
-                  <span>已添加 · {item.result!.name} · 后台同步</span>
-                  {item.result!.overlaps?.map((v: Row) => (
-                    <span key={v.id}>
-                      「{v.name}」已覆盖 {v.count} 份{!v.enabled && ' · 已停用'}，仅添加未覆盖范围。
-                    </span>
-                  ))}
-                  {!!item.result!.oversized && (
-                    <span className="k-danger">超出单份上限 {item.result!.oversized} 份，已跳过</span>
-                  )}
-                  <Save
-                    className=""
-                    tip={'查看同步进度 ' + item.result!.name}
-                    run={() => open(item.result!.id)}
-                  >
-                    查看进度
-                  </Save>
-                  <Save tip={'撤销添加 ' + item.result!.name} className="" run={() => undo(item)}>
-                    <Undo2 />
-                    撤销
-                  </Save>
-                </>
-              ) : (
-                <>
-                  <span>
-                    {item.input.location} {item.check?.branch && ' · ' + item.check.branch}
-                  </span>
-                  {item.state === 'decision' ? (
+          <Paged items={items} size={25} className="k-filequeue">
+            {(item) => (
+              <div key={item.key} className="k-inline">
+                {item.state === 'existing' ? (
+                  <>
                     <span>
-                      文档和图片 {item.check!.content.documents + item.check!.content.images} · 源码{' '}
-                      {item.check!.content.code}
+                      {item.result!.parent
+                        ? '已由上级来源「' + item.result!.name + '」覆盖'
+                        : '已有来源 · ' + item.result!.name}
+                      {!item.result!.enabled && ' · 已停用'}
                     </span>
-                  ) : item.state === 'failed' ? (
-                    <span className="k-danger">{item.error}</span>
-                  ) : (
-                    <span>检查中…</span>
-                  )}
-                  {item.state !== 'checking' && (
-                    <Btn
-                      className="icon"
-                      tip={'移除待添加项 ' + item.input.location}
-                      disabled={busy}
-                      disabledReason="正在检查或添加资料"
-                      onClick={() =>
-                        run(async () => {
-                          if (item.state === 'failed') {
-                            await call('intake.forget', { libraryId, entryId: item.key })
-                            pendingChanged?.()
-                          }
-                          update((old) => old.filter((x) => x.key !== item.key))
-                        })
-                      }
+                    <Save
+                      className=""
+                      tip={'定位已有来源 ' + item.result!.name}
+                      run={() => open(item.result!.id)}
                     >
-                      <X />
-                    </Btn>
-                  )}
-                </>
-              )}
-            </div>
-          ))}
+                      查看来源
+                    </Save>
+                  </>
+                ) : item.state === 'undone' ? (
+                  <span>已撤销 · {item.result!.name}</span>
+                ) : item.state === 'saved' ? (
+                  <>
+                    <span>已添加 · {item.result!.name} · 后台同步</span>
+                    {item.result!.overlaps?.map((v: Row) => (
+                      <span key={v.id}>
+                        「{v.name}」已覆盖 {v.count} 份{!v.enabled && ' · 已停用'}，仅添加未覆盖范围。
+                      </span>
+                    ))}
+                    {!!item.result!.oversized && (
+                      <span className="k-danger">超出单份上限 {item.result!.oversized} 份，已跳过</span>
+                    )}
+                    <Save
+                      className=""
+                      tip={'查看同步进度 ' + item.result!.name}
+                      run={() => open(item.result!.id)}
+                    >
+                      查看进度
+                    </Save>
+                    <Save tip={'撤销添加 ' + item.result!.name} className="" run={() => undo(item)}>
+                      <Undo2 />
+                      撤销
+                    </Save>
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      {item.input.location} {item.check?.branch && ' · ' + item.check.branch}
+                    </span>
+                    {item.state === 'decision' ? (
+                      <span>
+                        文档和图片 {item.check!.content.documents + item.check!.content.images} · 源码{' '}
+                        {item.check!.content.code}
+                      </span>
+                    ) : item.state === 'failed' ? (
+                      <span className="k-danger">{item.error}</span>
+                    ) : (
+                      <span>{item.state === 'paused' ? '已停止' : '检查中…'}</span>
+                    )}
+                    {item.state !== 'checking' && (
+                      <Btn
+                        className="icon"
+                        tip={'移除待添加项 ' + item.input.location}
+                        disabled={busy}
+                        disabledReason="正在检查或添加资料"
+                        onClick={() =>
+                          run(async () => {
+                            if (item.state !== 'checking') {
+                              await call('intake.forget', { libraryId, entryId: item.key })
+                              pendingChanged?.()
+                            }
+                            update((old) => old.filter((x) => x.key !== item.key))
+                          })
+                        }
+                      >
+                        <X />
+                      </Btn>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </Paged>
         </div>
       )}
-      {[...groups.entries()].map(([key, group]) => {
-        const { notice, scale, overlaps, content } = group[0].check!
-        const docs = group.filter((x) => x.check!.content.documents || x.check!.content.images)
-        const label = overlaps.length
-          ? '仅添加未覆盖范围'
-          : notice?.includes('整库授权')
-            ? '确认添加到共享库'
-            : notice
-              ? '确认添加并使用外部索引'
-              : '确认添加此批资料'
-        return (
-          <section key={key} className="k-intake-review">
-            <strong>
-              {group.map((x) => x.input.location.split(/[\\/]/).filter(Boolean).at(-1)).join('、')}
-            </strong>
-            {scale && <p>{scale}</p>}
-            {notice && <p className="k-scope-alert">{notice}</p>}
-            {overlaps.map((v: Row) => (
-              <p key={v.id}>
-                「{v.name}」已覆盖 {v.count} 份{!v.enabled && ' · 已停用'}
-                。保留已有资料和权限，仅跟踪未覆盖范围。
-              </p>
-            ))}
-            {content.code ? (
-              <>
-                <p>本机索引当前和后续源码。不新增读取或外发授权。</p>
-                <div className="k-inline">
-                  {!!docs.length && (
+      <Paged items={[...groups.entries()]} size={8} className="k-source-reviews">
+        {([key, group]) => {
+          const { notice, scale, overlaps, content } = group[0].check!
+          const docs = group.filter((x) => x.check!.content.documents || x.check!.content.images)
+          const label = overlaps.length
+            ? '仅添加未覆盖范围'
+            : group[0].check!.shared
+              ? '确认添加到共享库'
+              : notice
+                ? '确认添加并使用外部索引'
+                : '确认添加此批资料'
+          return (
+            <section key={key} className="k-intake-review">
+              <strong>
+                {group.map((x) => x.input.location.split(/[\\/]/).filter(Boolean).at(-1)).join('、')}
+              </strong>
+              {scale && <p>{scale}</p>}
+              {notice && <p className="k-scope-alert">{notice}</p>}
+              {overlaps.map((v: Row) => (
+                <p key={v.id}>
+                  「{v.name}」已覆盖 {v.count} 份{!v.enabled && ' · 已停用'}
+                  。保留已有资料和权限，仅跟踪未覆盖范围。
+                </p>
+              ))}
+              {content.code ? (
+                <>
+                  <p>本机索引当前和后续源码。不新增读取或外发授权。</p>
+                  <div className="k-inline">
+                    {!!docs.length && (
+                      <Btn
+                        tip="仅添加文档"
+                        disabled={busy}
+                        disabledReason="正在检查或添加资料"
+                        onClick={() => run(() => process(docs, true))}
+                      >
+                        仅添加文档
+                      </Btn>
+                    )}
                     <Btn
-                      tip="仅添加文档"
+                      tip="添加文档和源码"
+                      className="primary"
                       disabled={busy}
                       disabledReason="正在检查或添加资料"
-                      onClick={() => run(() => process(docs, true))}
+                      onClick={() => run(() => process(group, false))}
                     >
-                      仅添加文档
+                      添加文档和源码
                     </Btn>
-                  )}
-                  <Btn
-                    tip="添加文档和源码"
-                    className="primary"
-                    disabled={busy}
-                    disabledReason="正在检查或添加资料"
-                    onClick={() => run(() => process(group, false))}
-                  >
-                    添加文档和源码
-                  </Btn>
-                </div>
-              </>
-            ) : (
-              <Btn
-                tip={label}
-                className="primary"
-                disabled={busy}
-                disabledReason="正在检查或添加资料"
-                onClick={() => run(() => process(group, true))}
-              >
-                {label}
-              </Btn>
-            )}
-          </section>
-        )
-      })}
+                  </div>
+                </>
+              ) : (
+                <Btn
+                  tip={label}
+                  className="primary"
+                  disabled={busy}
+                  disabledReason="正在检查或添加资料"
+                  onClick={() => run(() => process(group, true))}
+                >
+                  {label}
+                </Btn>
+              )}
+            </section>
+          )
+        }}
+      </Paged>
       {!!failed.length && (
         <Btn
           tip="仅重试失败项"

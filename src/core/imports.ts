@@ -91,6 +91,8 @@ export function initIntake(s: Store) {
       CREATE INDEX IF NOT EXISTS kb_intake_session ON kb_intake_pending(session,l,added);
       CREATE TRIGGER IF NOT EXISTS intake_drop AFTER UPDATE OF deleted ON kb_libraries WHEN NEW.deleted=1
         BEGIN DELETE FROM kb_intake_pending WHERE l=NEW.id; END;`)
+    if (!s.one("SELECT 1 FROM pragma_table_info('kb_intake_sources') WHERE name='stage'"))
+      s.db.exec("ALTER TABLE kb_intake_sources ADD COLUMN stage TEXT NOT NULL DEFAULT 'failed'")
     if (legacy)
       s.db
         .exec(`INSERT INTO kb_intake_pending SELECT lower(hex(randomblob(16))),l,name,size,added,'' FROM kb_intake_legacy;
@@ -98,9 +100,12 @@ export function initIntake(s: Store) {
   })
 }
 export function sweepUploads(s: Store) {
-  s.run(
-    'DELETE FROM kb_intake_pending WHERE NOT EXISTS(SELECT 1 FROM kb_libraries WHERE id=kb_intake_pending.l)',
-  )
+  // Recreate only the reservation, never an empty library or a grant.
+  // Session and panel batches cannot adopt each other's unpublished target.
+  s.run(`INSERT OR IGNORE INTO kb_first
+    SELECT l,session,max(added) FROM kb_intake_pending
+    WHERE NOT EXISTS (SELECT 1 FROM kb_libraries WHERE id=kb_intake_pending.l)
+    GROUP BY l HAVING count(DISTINCT session)=1`)
   for (const row of s.all('SELECT path FROM kb_intake_stage')) clearStage(s, row.path)
 }
 function temp(s: Store) {

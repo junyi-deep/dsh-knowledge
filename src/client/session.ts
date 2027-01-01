@@ -4,31 +4,29 @@ import type { Call, Row } from './common'
 
 export type Entry = Row & { id: string; kind: string; libraryId: string; name: string }
 export const same = (a: Entry, b: Entry) => a.libraryId === b.libraryId && a.kind === b.kind && a.id === b.id
-export function change(item: Entry, add: boolean, focus = true, action = 'choose') {
-  const { id, kind, sourceId, sourceRevision, revision, code } = item
+export function selection(
+  { id, kind, sourceId, sourceRevision, revision, code }: Entry,
+  add: boolean,
+  focus = true,
+  action = 'choose',
+) {
   return {
-    visual: item,
-    groups: [
-      {
-        libraryId: item.libraryId,
-        changes: [
-          {
-            item: {
-              id,
-              kind,
-              sourceId,
-              sourceRevision: sourceRevision ?? undefined,
-              revision: String(revision),
-              code: !!code,
-            },
-            add,
-            focus,
-            action,
-          },
-        ],
-      },
-    ],
+    item: {
+      id,
+      kind,
+      sourceId,
+      sourceRevision: sourceRevision ?? undefined,
+      revision: String(revision),
+      code: !!code,
+    },
+    add,
+    focus,
+    action,
   }
+}
+export function change(item: Entry, add: boolean, focus = true, action = 'choose') {
+  const edit = selection(item, add, focus, action)
+  return { visual: { item, edit }, groups: [{ libraryId: item.libraryId, changes: [edit] }] }
 }
 export function entries(snapshot?: Row): Entry[] {
   return (
@@ -42,7 +40,7 @@ type Status = {
   pending: boolean
   error?: string
   snapshot?: Row
-  undo?: { token: string; clear: boolean; version: number }
+  undo?: { token: string; clear: boolean; version: number; libraryId?: string }
 }
 
 export function treePosition() {
@@ -89,9 +87,11 @@ export class SessionScope {
   private project(snapshot: Row, input: Row) {
     if (input.clear) return { ...snapshot, strict: false, grants: [] }
     if (input.strict !== undefined) return { ...snapshot, strict: input.strict }
-    const item = input.visual
-    if (!item) return snapshot
-    const { add, focus, action } = input.groups[0].changes[0]
+    if (!input.visual) return snapshot
+    const {
+      item,
+      edit: { add, focus, action },
+    } = input.visual
     const { libraryId } = item
     this.view.current = libraryId
     const grants = snapshot.grants.filter((g: Row) => g.libraryId !== libraryId)
@@ -103,7 +103,13 @@ export class SessionScope {
       action === 'exclude' ? p.kind !== 'library' : !same(p, item),
     )
     if (add) picked.push({ ...item, focus, added: action !== 'focus' || item.added })
-    return { ...snapshot, grants: [...grants, { ...group, picked }] }
+    // Preserve all other inherited checks, including unloaded rows. A
+    // second click on a converted row is now a remove, not an add.
+    let converted = group.converted
+    if (action === 'exclude') converted = new Set([item.id])
+    else if (converted && item.kind === 'source' && !add) converted = new Set([...converted, item.id])
+    else if (item.kind === 'library' && add) converted = undefined
+    return { ...snapshot, grants: [...grants, { ...group, picked, converted }] }
   }
   // Do not flash old labels, selections or citations on re-entry. An
   // in-flight edit owns its snapshot until its revision has been checked.
@@ -152,6 +158,7 @@ export class SessionScope {
     }
     this.publish({ snapshot, pending: true })
     let error: string | undefined, undo: Status['undo']
+    let confirmed: Row | undefined
     try {
       const deadline = AbortSignal.timeout(6500)
       while (this.queue.length) {
@@ -159,8 +166,18 @@ export class SessionScope {
         const result = await this.call('grant.pick', { ...data, sessionId, expectedRevision }, deadline)
         expectedRevision = result.version
         undo = result.undo
-          ? { token: result.undo, clear: !!data?.clear, version: expectedRevision }
+          ? {
+              token: result.undo,
+              clear: !!data?.clear,
+              version: expectedRevision,
+              libraryId:
+                data?.bulk?.libraryId ?? (data?.groups?.length === 1 ? data.groups[0].libraryId : undefined),
+            }
           : undefined
+        if (!this.queue.length) {
+          confirmed = await this.call('grant.session', { sessionId }, deadline)
+          if (confirmed?.version !== expectedRevision) throw Error('会话权限已变化。')
+        }
       }
     } catch (e: any) {
       this.queue = []
@@ -176,13 +193,13 @@ export class SessionScope {
         pending: false,
         error,
         undo,
-        snapshot: error ? undefined : { ...this.state.snapshot, version: expectedRevision },
+        snapshot: error ? undefined : confirmed,
       })
       if (undo)
         setTimeout(() => {
           if (this.state.undo === undo) this.publish({ ...this.state, undo: undefined })
         }, 14500)
-      await this.refresh()
+      if (error) await this.refresh()
     }
   }
 }

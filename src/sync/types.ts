@@ -101,9 +101,15 @@ export type Environment = {
   checkedCache?: () => string
   privateDirs?: () => string[]
   openFile?: (file: string, signal: AbortSignal) => Promise<void>
-  exposure?: (l: string) => { notice: string; signature: string } | undefined
+  exposure?: (l: string) => { notice: string; signature: string; shared?: boolean } | undefined
   publishLibrary?: (id: string) => void
-  intakeResult?: (id: string, entryId: string, input: string, error?: string) => void
+  intakeResult?: (
+    id: string,
+    entryId: string,
+    input: string,
+    error?: string,
+    stage?: 'pending' | 'paused' | 'review' | 'failed',
+  ) => void
   hasLibrary: (id: string) => boolean
   resolveCredential: (ref: string) => Promise<string | undefined>
   retryMedia?: (l: string, source: string) => number

@@ -453,12 +453,8 @@ export function Trash({
     )
   }
   async function snapshot(library: string) {
-    const rows: Row[] = []
-    for (;;) {
-      const batch = await call('trash.list', { original: library, selection: true, offset: rows.length })
-      rows.push(...batch.items)
-      if (!batch.more) return rows
-    }
+    const batch = await call('trash.list', { original: library, selection: true })
+    return batch.items as Row[]
   }
   async function submit(rows: Row[], remove = false) {
     ask(undefined)
@@ -516,6 +512,7 @@ export function Trash({
         />
         <select
           aria-label="按原库筛选"
+          data-tip="按原库筛选"
           value={original}
           onChange={(e) => {
             filter(e.target.value)
@@ -535,6 +532,7 @@ export function Trash({
         </select>
         <select
           aria-label="按移除时间排序"
+          data-tip="按移除时间排序"
           value={order}
           onChange={(e) => {
             sort(e.target.value)
@@ -668,7 +666,7 @@ export function Trash({
           title={purge.all ? '清空全部知识库的回收站？' : '永久删除资料？'}
           description={
             (purge.rows.length === 1
-              ? '「' + purge.rows[0].title + '」'
+              ? '「' + purge.rows[0].libraryName + '」中的「' + purge.rows[0].title + '」'
               : purge.rows.length + ' 份托管资料') + '将无法恢复。共享文件仍会保留。'
           }
           close={() => ask(undefined)}

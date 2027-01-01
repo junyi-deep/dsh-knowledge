@@ -3,7 +3,13 @@ import { Check, ChevronLeft, ChevronRight, Plus, RefreshCw, X } from 'lucide-rea
 import { Btn, Input, Modal, Textarea } from '../ui'
 import { Filter, Save, useData, type Call, type Row } from './common'
 
-type EditorProps = { data: Row; call: Call; save: (v: Row) => Promise<void>; close: () => void }
+type EditorProps = {
+  conflict?: boolean
+  data: Row
+  call: Call
+  save: (v: Row) => Promise<void>
+  close: () => void
+}
 type AnalyzeProps = Pick<EditorProps, 'call' | 'close'> & {
   docId?: string
   refresh: () => void
@@ -98,7 +104,7 @@ function Chip({
   )
 }
 
-export function TagEditor({ data, call, save, close }: EditorProps) {
+export function TagEditor({ data, call, save, close, conflict }: EditorProps) {
   const [summary, describe] = useState<string>(data.summary || '')
   const [own, change] = useState<string[]>(data.userTags || [])
   const [draft, set] = useState('')
@@ -222,7 +228,13 @@ export function TagEditor({ data, call, save, close }: EditorProps) {
         <Btn tip="取消并放弃标签改动" onClick={close}>
           取消
         </Btn>
-        <Save tip="保存标签和摘要" run={() => save({ tags: additions(split(draft)), summary })}>
+        {conflict && <span role="alert">资料已更新，请复制草稿后重新打开核对。</span>}
+        <Save
+          disabled={conflict}
+          disabledReason="资料已更新"
+          tip="保存标签和摘要"
+          run={() => save({ tags: additions(split(draft)), summary })}
+        >
           <Check />
           保存
         </Save>

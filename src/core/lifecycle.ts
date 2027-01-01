@@ -223,10 +223,31 @@ export function trash(c: Catalog, op: string, i: Row) {
   const cutoff = Date.now() - trashRetention
   if (op === 'trash.list') {
     const filter = i.original ? ' AND p.libraryId=?' : ''
-    const limit = i.selection ? 500 : 50
-    const fields = i.selection
-      ? ''
-      : ',p.title,coalesce(old.name,b.name) libraryName,b.deleted,a.removed,a.size'
+    if (i.selection) {
+      // One SQLite statement fixes the entire batch before confirmation.
+      // Only the single-row confirmation needs descriptive fields.
+      const items = s.all(
+        `SELECT p.libraryId,p.id,p.version ${from}${filter}`,
+        cutoff,
+        ...(i.original ? [i.original] : []),
+      )
+      if (!items.length) fail('回收站内容已变化，请重新核对')
+      if (items.length === 1)
+        Object.assign(
+          items[0],
+          s.one(
+            `SELECT p.title,coalesce(old.name,b.name) libraryName
+         ${from} AND p.libraryId=? AND p.id=? AND p.version=?`,
+            cutoff,
+            items[0].libraryId,
+            items[0].id,
+            items[0].version,
+          ),
+        )
+      return { items, more: false }
+    }
+    const limit = 50
+    const fields = ',p.title,coalesce(old.name,b.name) libraryName,b.deleted,a.removed,a.size'
     const order = i.order === 'asc' ? 'ASC' : 'DESC'
     const items = s.all(
       `SELECT p.id,p.version,p.libraryId${fields}
@@ -237,13 +258,11 @@ export function trash(c: Catalog, op: string, i: Row) {
       limit + 1,
       Math.max(0, Math.trunc(Number(i.offset) || 0)),
     )
-    const groups = i.selection
-      ? []
-      : s.all(
-          `SELECT p.libraryId,coalesce(old.name,b.name) name,b.deleted,count(*) count
+    const groups = s.all(
+      `SELECT p.libraryId,coalesce(old.name,b.name) name,b.deleted,count(*) count
       ${from} GROUP BY p.libraryId ORDER BY b.deleted DESC,name,p.libraryId`,
-          cutoff,
-        )
+      cutoff,
+    )
     return { items: items.slice(0, limit), more: items.length > limit, groups }
   }
   if (op === 'trash.batch') {

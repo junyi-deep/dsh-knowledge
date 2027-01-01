@@ -180,7 +180,7 @@ type Props = {
 }
 export function ConversationGrant({ session, anchor, close, settings }: Props) {
   const { call, sessionId } = session
-  const { snapshot, error, pending, undo } = useScope(session)
+  const { snapshot, error, pending } = useScope(session)
   const { tick } = useTransfer(call, sessionId)
   const [view, set] = useState(session.view.page)
   const popup = useRef<HTMLDivElement>(null)
@@ -296,17 +296,7 @@ export function ConversationGrant({ session, anchor, close, settings }: Props) {
             ) : (
               <Find key={view} session={session} kind={view} items={items} />
             )}
-            {undo && (
-              <div className="k-scope-heading" role="status">
-                {undo.clear ? '已清空会话选择' : '已改为仅使用指定来源，保留独立选择。'}
-                <Btn
-                  tip={undo.clear ? '撤销清空选择' : '撤销缩小范围'}
-                  onClick={() => void session.edit({ undo: undo.token })}
-                >
-                  撤销
-                </Btn>
-              </div>
-            )}
+            <ScopeUndo session={session} />
             {snapshot.stale?.length > 0 && <small>{snapshot.stale.join('。')}</small>}
             {view === 'details' && !!snapshot.localHits?.length && (
               <details>
@@ -357,5 +347,21 @@ export function ConversationGrant({ session, anchor, close, settings }: Props) {
       </div>
     </div>,
     document.body,
+  )
+}
+
+export function ScopeUndo({ session, libraryId }: { session: SessionScope; libraryId?: string }) {
+  const { undo } = useScope(session)
+  if (!undo || (libraryId && undo.libraryId !== libraryId)) return null
+  return (
+    <div className="k-scope-heading" role="status">
+      {undo.clear ? '已清空会话选择' : '已改为仅使用指定来源，保留独立选择。'}
+      <Btn
+        tip={undo.clear ? '撤销清空选择' : '撤销缩小范围'}
+        onClick={() => void session.edit({ undo: undo.token })}
+      >
+        撤销
+      </Btn>
+    </div>
   )
 }

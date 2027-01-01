@@ -1,9 +1,9 @@
 import { CurrentConversation } from './UseInSession'
-import { useContext, useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Btn } from '../ui'
-import { Details } from './ConversationGrant'
+import { Details, ScopeUndo } from './ConversationGrant'
 import { SessionTree } from './SessionTree'
-import { change, entries, same, SessionScope, useScope } from './session'
+import { change, entries, same, selection, SessionScope, useScope } from './session'
 import { Filter, Save, usePages, type Shared, type Row } from './common'
 
 function Tags({ session, libraryId }: { session: SessionScope; libraryId: string }) {
@@ -45,6 +45,7 @@ export function SessionAccess({ call, lib, sessionId, epoch }: Shared & { sessio
     [call, sessionId, current],
   )
   const { snapshot, error, pending } = useScope(session)
+  const details = useRef<HTMLDivElement>(null)
   const [tags, toggle] = useState(false)
   useEffect(() => {
     void session.refresh()
@@ -83,7 +84,7 @@ export function SessionAccess({ call, lib, sessionId, epoch }: Shared & { sessio
               session={session}
               items={items}
               libraryId={lib.id}
-              details={() => document.getElementById('k-access-details')?.focus()}
+              details={() => details.current?.focus()}
             />
           )}
           <div className="k-inline">
@@ -100,7 +101,7 @@ export function SessionAccess({ call, lib, sessionId, epoch }: Shared & { sessio
                     groups: [
                       {
                         libraryId: lib.id,
-                        changes: items.map((item) => change(item, false).groups[0].changes[0]),
+                        changes: items.map((item) => selection(item, false)),
                       },
                     ],
                   })
@@ -111,7 +112,8 @@ export function SessionAccess({ call, lib, sessionId, epoch }: Shared & { sessio
             )}
           </div>
           <small className="k-hint">勾选立即生效，来源和标签包含以后新增的资料。可在下方限制源码。</small>
-          <div id="k-access-details" tabIndex={-1}>
+          <ScopeUndo session={session} libraryId={lib.id} />
+          <div ref={details} tabIndex={-1}>
             <Details session={session} snapshot={snapshot} items={items} settings />
           </div>
         </>

@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import { coversVision } from '../shared/vision-consent'
 import { Btn, Input, Menu } from '../ui'
-import { type Row, type Call, useData, useStableRows, Filter, Save } from './common'
+import { type Row, type Call, useData, useStableRows, Filter, Save, Paged } from './common'
 
 const labels: Row = {
   complete: '已收录',
@@ -157,13 +157,15 @@ export function ModelCosts({ call, library }: { call: Call; library?: string }) 
           </span>
           <span>语义索引 · {value.index}</span>
           {!value.sources.length && <span>视觉解析 · 未开启</span>}
-          {value.sources.map((v: Row) => (
-            <span key={v.source}>
-              {v.name} · {!v.enabled ? '来源已停用' : v.autoVision ? '自动解析' : '手动解析'} ·{' '}
-              {visionScopes[v.vision]} · {v.provider} / {v.model}
-              {v.daily !== null && ' · 每日最多 ' + v.daily + ' 次'}
-            </span>
-          ))}
+          <Paged items={value.sources} size={16} className="k-page-slice">
+            {(v: Row) => (
+              <span key={v.source}>
+                {v.name} · {!v.enabled ? '来源已停用' : v.autoVision ? '自动解析' : '手动解析'} ·{' '}
+                {visionScopes[v.vision]} · {v.provider} / {v.model}
+                {v.daily !== null && ' · 每日最多 ' + v.daily + ' 次'}
+              </span>
+            )}
+          </Paged>
           <span className="k-hint">回答、重排和外部索引可能另行收费。图片额度只统计视觉模型调用。</span>
         </div>
       )}

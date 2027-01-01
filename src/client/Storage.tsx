@@ -905,6 +905,7 @@ function Transfer({ call, pickDirectory, libraryId, openLibrary, refresh }: Prop
               {files.length > 1 && (
                 <select
                   aria-label="选择迁移文件"
+                  data-tip="选择要导入的迁移文件"
                   value={path}
                   onChange={(e) => {
                     setPath(e.target.value)

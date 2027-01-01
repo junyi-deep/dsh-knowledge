@@ -42,6 +42,7 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
       input,
       JSON.stringify([
         doc,
+        { ...doc, externalId: 'retire', title: '已移除', content: 'SyntheticOrbit RETIRE982' },
         { ...doc, externalId: 'keep', title: '正常资料', content: 'SyntheticOrbit KEEP736' },
       ]),
     )
@@ -54,7 +55,7 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
     await click('仅检查脚本配置，不执行脚本')
     await page.getByRole('checkbox', { name: '同意使用本机账号权限执行此脚本' }).check()
     await click('保存来源并立即同步')
-    await result('变更流', /2 份变更/)
+    await result('变更流', /3 份变更/)
     await click('打开「上游资料」')
     await click('查看资料信息')
     await click('整理标签和摘要')
@@ -72,7 +73,7 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
     await page.getByRole('checkbox', { name: /公开/ }).check()
     await click('返回会话')
     await click('查看当前会话的读取范围')
-    await page.getByText('2 份可用', { exact: true }).waitFor()
+    await page.getByText('3 份可用', { exact: true }).waitFor()
     await page.keyboard.press('Escape')
     await click('知识库')
     const failed = {
@@ -90,7 +91,10 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
       content: '<p>附录 ' + n + '</p>',
       tags: [],
     }))
-    writeFileSync(input, JSON.stringify([failed, ...additional]))
+    writeFileSync(
+      input,
+      JSON.stringify([failed, { type: 'delete', externalId: 'retire', revision: '2' }, ...additional]),
+    )
     await click('查看知识源')
     await click('立即同步 变更流')
     await page
@@ -123,7 +127,7 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
     await composer.press('Enter')
     const resultText = await until(() => calls.find((c) => c.results.length), '没有返回依据')
     assert.match(resultText.results.join(''), /KEEP736/)
-    assert.doesNotMatch(resultText.results.join(''), /ALTA883|ALTA912/)
+    assert.doesNotMatch(resultText.results.join(''), /ALTA883|ALTA912|RETIRE982/)
   },
   { observe: (c) => calls.push(c) },
 )

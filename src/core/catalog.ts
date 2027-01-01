@@ -372,9 +372,22 @@ export class Catalog {
   // Staging needs a stable path and an identity for source reviews. Reserve
   // only a host-generated ID. The first receipt publishes it in the same
   // transaction as the source or managed original, including session links.
+  unfinishedLibrary(session = '') {
+    return this.s.one(
+      `SELECT f.id FROM kb_first f
+      WHERE f.session=? AND EXISTS(SELECT 1 FROM kb_intake_pending p WHERE p.l=f.id AND p.session=f.session)
+      ORDER BY f.created LIMIT 1`,
+      session,
+    )?.id
+  }
   reserveLibrary(session = '') {
+    const unfinished = this.unfinishedLibrary(session)
+    if (unfinished) return { id: unfinished as string }
     const id = uid()
-    this.s.run('DELETE FROM kb_first WHERE created<?', Date.now() - 86400000)
+    this.s.run(
+      'DELETE FROM kb_first WHERE created<? AND NOT EXISTS(SELECT 1 FROM kb_intake_pending p WHERE p.l=kb_first.id)',
+      Date.now() - 86400000,
+    )
     this.s.run('INSERT INTO kb_first VALUES(?,?,?)', id, session, Date.now())
     return { id }
   }
@@ -461,7 +474,7 @@ export class Catalog {
         hasSources: !!s.one('SELECT 1 FROM sync_sources WHERE libraryId=? AND deleted=0 LIMIT 1', l),
         pendingSources: s.one('SELECT count(*) n FROM kb_intake_sources WHERE l=?', l)!.n,
         pendingFiles: s.one(`SELECT count(*) n FROM kb_intake_pending WHERE l=? AND session=''`, l)!.n,
-        intakeNotice: intakeExposure(s, l)?.notice,
+        intakeExposure: intakeExposure(s, l),
         retrieval: retrievalSettings(s, l).settings,
         codeCount: s.one(
           "SELECT count(*) n FROM kb_code_files c JOIN kb_items p ON p.libraryId=c.libraryId AND p.id=c.id WHERE p.libraryId=? AND p.status NOT IN ('deleted','excluded')",

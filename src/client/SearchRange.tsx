@@ -86,6 +86,7 @@ export function SearchOptions({ initial, apply, call, epoch, lib, close }: Props
       <label>
         内容类型
         <select
+          data-tip="限定搜索的内容类型"
           value={r.content || ''}
           onChange={(e) =>
             set({ ...r, content: (e.currentTarget.value || undefined) as SearchRange['content'] })
@@ -107,7 +108,12 @@ export function SearchOptions({ initial, apply, call, epoch, lib, close }: Props
       </label>
       <label>
         更新起始日期
-        <Input type="date" value={r.since || ''} onChange={(e) => set({ ...r, since: e.target.value })} />
+        <Input
+          data-tip="仅搜索从这天起更新的资料"
+          type="date"
+          value={r.since || ''}
+          onChange={(e) => set({ ...r, since: e.target.value })}
+        />
       </label>
       {restricted ? (
         <p className="k-hint">本库仅本地检索，已禁止外发。</p>

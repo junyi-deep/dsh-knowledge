@@ -592,5 +592,10 @@ export function intakeExposure(s: Store, l: string) {
       : '',
     external ? '本库会向 ' + external.url + ' 发送新增文档用于索引，不发送源码。' : '',
   ].join('')
-  return { notice, signature: hash(JSON.stringify([readers, external])) }
+  return {
+    notice,
+    shared: !!readers.length,
+    external: !!external,
+    signature: hash(JSON.stringify([l, readers, external])),
+  }
 }
