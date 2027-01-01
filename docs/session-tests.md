@@ -51,6 +51,12 @@ pnpm test:live
 
 如需验收升级，准备一个仅保存开关的旧版插件包和版本更高的候选包。运行 `DSH_MODEL_UPGRADE=/absolute/new.tgz node scripts/test-sessions.mjs --package /absolute/old.tgz model-change`，脚本会在保存旧设置后通过 DSH 插件管理器升级，检查重新确认前没有模型请求。
 
+## 外部连接与撤权
+
+在 macOS 上运行 `pnpm test:live external-settings connection-call`。前者从知识库面板核对只读默认值、重启后保留的配置格式、重新配置、撤销和离线快照提示。后者需要隔离 DSH 主会话右侧栏提供内置 Bash 终端。它用面板给出的 CLI 命令和 MCP 启动参数查询合成资料，检查终端输出和面板的调用时间。仅初始化和列出工具时，面板应仍显示“尚未收到调用”。
+
+用例在本机环回模型收到重排请求后暂缓响应，分别从面板替换连接和撤销连接。恢复响应后，原 MCP 进程的在途查询、后续查询及凭原命中读取正文都应失败，后续请求不会再次触发重排。两轮均由隔离终端运行，测试脚本只核对临时目录中的标准输出，不读取连接文件，也不启动 Claude Code 或 Codex。调用记录只能证明该连接收到调用，无法标识使用这份配置的客户端。
+
 ## 主题、布局与交互
 
 `node scripts/test-sessions.mjs --package /path/to/candidate.tgz layout` 运行[跨设备用例](../scripts/test-live-layout.mjs)。从主会话上传合成 Markdown，核对环回模型收到的原文，再通过面板新建八个库，连同个人资料库产生九行选项。设置 `DSH_TEST_SCREENSHOTS` 可保留各宽度的截图。
