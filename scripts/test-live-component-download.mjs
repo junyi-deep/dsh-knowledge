@@ -18,6 +18,8 @@ const requests = []
 let online = false
 let corrupt = true
 const proxy = createServer()
+const backup = createServer()
+let switched = false
 let origin
 try {
   execFileSync(
@@ -86,9 +88,15 @@ try {
   })
   proxy.listen(0, '127.0.0.1')
   await once(proxy, 'listening')
+  backup.on('connect', (...args) => {
+    switched = true
+    proxy.emit('connect', ...args)
+  })
+  backup.listen(0, '127.0.0.1')
+  await once(backup, 'listening')
   await runSession(
     [
-      async function transfer({ page, click, field, shot }) {
+      async function transfer({ page, click, field, shot, until }) {
         await click('配置当前会话的知识库')
         await click('打开组件下载网络设置')
         const toggle = page.getByRole('switch', { name: '忽略证书校验' })
@@ -102,11 +110,10 @@ try {
         await click('打开组件下载网络设置')
         await toggle.click()
         await click('保存网络设置')
-        await click('下载并安装知识库组件')
         await page.getByRole('alert').filter({ hasText: 'SHA-256' }).waitFor({ timeout: 30000 })
         assert(requests.some((r) => r.host === 'release-assets.githubusercontent.com'))
         assert(requests.some((r) => r.url.startsWith('/xerj-org/xerj/releases/download/')))
-        assert.equal(await page.getByRole('button', { name: '保存选择' }).count(), 0)
+        assert.equal(await field('搜索知识库、来源或路径').count(), 0)
         corrupt = false
         requests.length = 0
         await click('下载并安装知识库组件')
@@ -116,11 +123,16 @@ try {
           .waitFor({ timeout: 18000 })
         assert(requests[0].url.startsWith('/junyi-deep/dsh-knowledge/releases/download/'))
         await shot('components-download')
+        await click('打开组件下载网络设置')
+        await field('HTTP 代理地址').fill('127.0.0.1:' + backup.address().port)
+        await click('保存网络设置')
+        await until(() => switched && requests.some((r) => r.start === cut), '改用新代理后应从断点自动续传')
+        requests.length = 0
         await page.keyboard.press('Escape')
       },
-      async function resume({ click, button }) {
-        await click('知识库')
-        await button('新建知识库').waitFor({ timeout: 60000 })
+      async function resume({ click, field }) {
+        await click('配置当前会话的知识库')
+        await field('搜索知识库、来源或路径').waitFor({ timeout: 60000 })
         assert(requests.some((r) => r.name === requests[0].name && r.start === cut))
         assert.equal(new Set(requests.map((r) => r.name)).size, 5)
       },
@@ -133,6 +145,7 @@ try {
     },
   )
 } finally {
+  backup.close()
   proxy.close()
   origin?.close()
   origin?.closeAllConnections()

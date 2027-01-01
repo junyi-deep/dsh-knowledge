@@ -1,5 +1,12 @@
 import { mkdirSync, realpathSync } from 'node:fs'
-import { platform, assets } from '../search/manifest.ts'
+import {
+  platform,
+  assets,
+  xerjRelease,
+  graphRelease,
+  modelRevision,
+  distribution,
+} from '../search/manifest.ts'
 import { IndexError } from '../search/xerj.ts'
 import { Components } from '../search/components.ts'
 import { Worker } from 'node:worker_threads'
@@ -19,7 +26,9 @@ export async function createKnowledge(env: Environment) {
   mkdirSync(env.dir, { recursive: true, mode: 0o700 })
   const home = realpathSync(env.dir)
   const components = new Components(home)
+  const versions = { xerj: xerjRelease, model: modelRevision, codegraph: graphRelease, distribution }
   let control = new AbortController()
+  let verifying: Promise<void> | undefined
   let service: Awaited<ReturnType<typeof openKnowledge>> | undefined
   let error = ''
   let closed = false
@@ -35,6 +44,7 @@ export async function createKnowledge(env: Environment) {
         await next.close()
         return
       }
+      components.failures = 0
       service = next
       error = ''
       onChange?.()
@@ -43,17 +53,15 @@ export async function createKnowledge(env: Environment) {
   let stopping: Promise<void> | undefined
   function invalidate() {
     components.unwatch()
+    control.abort()
     const previous = service
     if (!previous) return
     service = undefined
     onChange?.()
-    stopping = previous
-      .close()
-      .catch(() => {})
-      .finally(() => {
-        stopping = undefined
-        check()
-      })
+    stopping = Promise.allSettled([previous.close(), verifying]).then(() => {
+      stopping = undefined
+      check()
+    })
   }
   let job: Promise<void> | undefined
   function check() {
@@ -104,11 +112,29 @@ export async function createKnowledge(env: Environment) {
       if (service && !components.valid()) invalidate()
       if (!actor && op === 'network.get') return components.network.detail()
       if (!actor && op === 'network.set') {
-        if (job) throw Error('正在准备组件，请先取消安装')
-        return components.network.save(input)
+        // Validate and persist before interrupting an existing transfer. Saving
+        // the route never grants permission or interrupts offline installation.
+        const result = components.network.save(input)
+        if (
+          components.authorized &&
+          !service &&
+          !components.offline.progress &&
+          !components.offline.pending
+        ) {
+          if (components.downloading) {
+            control.abort()
+            await job
+          }
+          if (components.authorized) {
+            components.failures = 0
+            error = ''
+            check()
+          }
+        }
+        return result
       }
       if (!actor && !service && op === 'components.cancel') {
-        components.authorize(false)
+        components.authorize(components.offlineOnly ? 'offline' : 'paused')
         control.abort()
         components.offline.cancel()
         error = ''
@@ -116,9 +142,11 @@ export async function createKnowledge(env: Environment) {
       }
       if (!actor && !service && op === 'components.offline') {
         if (job || stopping) throw Error('正在准备组件，请稍后再试')
-        const result = components.offline.begin(input.size)
+        // Selecting an offline package suspends any earlier consent before
+        // reading bytes. A bad package or a restart must never go online.
+        components.authorize('offline')
         error = ''
-        return result
+        return components.offline.begin(input.size)
       }
       if (!actor && !service && op === 'components.chunk') {
         if (components.offline.append({ token: input.token, offset: input.offset, data: input.data })) check()
@@ -126,16 +154,41 @@ export async function createKnowledge(env: Environment) {
       }
       if (!actor && !service && op === 'components.install') {
         if (input.confirmed !== true) throw Error('请确认下载并安装组件')
-        components.authorize(true)
+        components.authorize('online')
         error = ''
         check()
         return { started: true }
+      }
+      if (!actor && op === 'components.recheck') {
+        if (service) {
+          const current = service
+          verifying ??= components.recheck(control.signal).finally(() => {
+            verifying = undefined
+          })
+          try {
+            await verifying
+          } catch (e) {
+            if (current === service) invalidate()
+            throw e instanceof IndexError ? e : Error('本机组件检查失败，请重新检测。')
+          }
+        } else {
+          components.failures = 0
+          check()
+        }
+        return { ready: !!service, versions: service && versions }
       }
       if (!actor && op === 'components.status') {
         const transfer = components.offline.progress
         return {
           ready: !!service,
-          error: job ? '' : error,
+          versions: service && versions,
+          required: components.required,
+          remaining: Math.max(0, components.total - components.bytes),
+          error:
+            job || transfer || service
+              ? ''
+              : error || (components.offlineOnly ? '请重新选择本平台的离线包。' : ''),
+          offline: components.offlineOnly,
           phase: transfer ? '接收离线包' : components.phase,
           platform,
           supported: !!assets,
@@ -157,6 +210,7 @@ export async function createKnowledge(env: Environment) {
       clearInterval(timer)
       control.abort()
       await job
+      await verifying?.catch(() => {})
       await stopping
       await Promise.allSettled([components.close(), service?.close()])
     },

@@ -116,9 +116,7 @@ function NetworkForm({ initial, call, notify }: Pick<Shared, 'call' | 'notify'> 
     <div className="k-network">
       <div>
         <h3>组件下载</h3>
-        <p className="k-hint">
-          所有知识库共用。用于下载本机 XERJ、模型和 CodeGraph，保存后在下次下载时生效。
-        </p>
+        <p className="k-hint">所有知识库共用。保存后将按新设置继续已授权的下载，手动暂停的任务保持暂停。</p>
         {saved.error && (
           <p role="alert" className="k-danger">
             {saved.error}
