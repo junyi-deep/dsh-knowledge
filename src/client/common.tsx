@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useRef, type ReactNode } from 'react'
+import { useLayoutEffect, useCallback, useEffect, useState, useRef, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, Search, X, Check } from 'lucide-react'
 import { Btn, Input, Modal } from '../ui'
 
@@ -10,6 +10,7 @@ export type PanelProps = {
   active: boolean
   sessionId?: string
   sessionLibraryId?: string
+  returnToChat?: () => void
 }
 export type Shared = {
   call: Call
@@ -50,6 +51,52 @@ export function useData(call: Call, op: string, params: Row, epoch = 0) {
   }, [call, key])
   return status.key === key ? status : { key }
 }
+// Recheck only local document metadata when a suspended view resumes.
+// Never replay a query, a model call or an external index request.
+export function useCheckedEvidence(
+  call: Call,
+  seq: number,
+  reply: { value?: Row; error?: string },
+  key: 'items' | 'evidence',
+) {
+  const original = reply.value
+  const [checked, verify] = useState<{ value?: Row; error?: string }>({})
+  useLayoutEffect(() => {
+    if (!original) return
+    const hits: Row[] = original[key]
+    const ids = [
+      ...new Set<string>(hits.flatMap((hit) => [hit.id, ...(hit.origins || []).map((r: Row) => r.id)])),
+    ]
+    const controller = new AbortController()
+    verify({})
+    async function validate() {
+      const revisions = new Map<string, string>()
+      for (let i = 0; i < ids.length; i += 100) {
+        const data = await call(
+          'browse.list',
+          { ids: ids.slice(i, i + 100), onlyAvailable: true, verified: true, limit: 100 },
+          controller.signal,
+        )
+        if (controller.signal.aborted) return
+        for (const row of data.items) revisions.set(row.id, row.revision)
+      }
+      const valid = (r: Row) => revisions.has(r.id) && revisions.get(r.id) === r.revision
+      const available = hits
+        .filter(valid)
+        .map((hit) => (hit.origins ? { ...hit, origins: hit.origins.filter(valid) } : hit))
+      if (available.length === hits.length) verify({ value: { ...original, [key]: available } })
+      else if (key === 'items' && available.length)
+        verify({ value: { ...original, items: available, warning: '已隐藏变动或失效的结果。' } })
+      else verify({ error: '资料已变化，请重新检索。' })
+    }
+    void validate().catch(() => {
+      if (!controller.signal.aborted) verify({ error: '暂时无法核对资料，请检查知识库连接。' })
+    })
+    return () => controller.abort()
+  }, [call, seq, original, key])
+  return original ? checked : reply
+}
+
 // Poll the worker's existing job. Leaving a settings tab cancels only the read,
 // never the install or rebuild. Retain the last good sample on transient IPC failures.
 export function useEngineStatus(
@@ -225,7 +272,7 @@ export async function readPage(
   }
 }
 
-export function usePages(call: Call, op: string, input: Row, epoch = 0) {
+export function usePages(call: Call, op: string, input: Row, epoch = 0, active = true) {
   const key = JSON.stringify([op, input, op === 'browse.list' ? 0 : epoch])
   const [history, set] = useState<{ key: string; stack: Row[] }>({ key, stack: [] })
   useEffect(() => {
@@ -249,7 +296,7 @@ export function usePages(call: Call, op: string, input: Row, epoch = 0) {
           ),
     [call, key, page],
   )
-  const response = useData(read, op, { ...input, ...params }, epoch)
+  const response = useData(read, active ? op : '', { ...input, ...params }, epoch)
   const previous = useRef<{ key: string; page: number; value: Row }>(undefined)
   useEffect(() => {
     if (response.value && op === 'browse.list') previous.current = { key, page, value: response.value }

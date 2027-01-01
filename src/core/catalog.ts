@@ -308,6 +308,12 @@ export class Catalog {
     const s = this.s,
       l = i.libraryId
     if (op === 'library.list') {
+      if (i.home) {
+        const last = s.one(
+          'SELECT l.id FROM kb_panel p JOIN kb_libraries l ON l.id=p.libraryId WHERE l.deleted=0',
+        )
+        if (last) return { items: [last] }
+      }
       const q = String(i.query || '').toLowerCase(),
         n = pageSize(i.limit)
       const items = s.all(
@@ -331,6 +337,10 @@ export class Catalog {
     const lib = s.lib(l)
     if (op === 'retrieval.get') return retrievalSettings(s, l)
     if (op === 'retrieval.save') return saveRetrieval(s, l, i)
+    if (op === 'library.remember') {
+      s.run('INSERT OR REPLACE INTO kb_panel VALUES (1,?)', l)
+      return { id: l }
+    }
     if (op === 'library.info') {
       let offline = ''
       try {
@@ -349,6 +359,8 @@ export class Catalog {
       return {
         ...lib,
         ...counts,
+        hasSources: !!s.one('SELECT 1 FROM sync_sources WHERE libraryId=? AND deleted=0 LIMIT 1', l),
+        pendingFiles: s.one(`SELECT count(*) n FROM kb_intake_pending WHERE l=? AND session=''`, l)!.n,
         intakeNotice: intakeExposure(s, l)?.notice,
         retrieval: retrievalSettings(s, l).settings,
         codeCount: s.one(
@@ -383,6 +395,7 @@ export class Catalog {
       if (i.name !== lib.name) fail('请核对库名')
       removeLibrary(this, lib)
       s.run('UPDATE kb_libraries SET deleted=1,name=? WHERE id=?', l + '-archived', l)
+      s.run('DELETE FROM kb_panel WHERE libraryId=?', l)
       s.run('DELETE FROM kb_grants WHERE libraryId=?', l)
       s.run('DELETE FROM kb_clients WHERE libraryId=?', l)
       s.touch(l, op, l)
@@ -399,56 +412,28 @@ export class Catalog {
       }
     if (op === 'tag.analyze') return analyzeTags(s, i)
     if (op === 'tag.apply') return applyTags(s, i)
-    if (op === 'tag.list' || op === 'collection.list') {
+    if (op === 'tag.list') {
       const page = s.cursor(i, op, lib.seq),
         after = page.after || {},
         n = pageSize(i.limit)
       const q = String(i.query || '')
         .trim()
         .toLowerCase()
-      let rows: Row[]
-      if (op === 'tag.list' && i.sidebar) {
-        rows = s.all(
-          `SELECT t.id,t.label,t.pin,t.label name,
-              (SELECT COUNT(DISTINCT m.item) FROM kb_marks m JOIN kb_items p ON p.id=m.item AND p.libraryId=m.libraryId
-                WHERE m.libraryId=t.libraryId AND m.tag=t.id AND p.kind='doc' AND p.status NOT IN ('deleted','excluded')) count
-            FROM kb_tags t WHERE t.libraryId=? AND (-t.pin,t.label,t.id)>(?,?,?)
-            ORDER BY -t.pin,t.label,t.id LIMIT ?`,
-          l,
-          -(after.pin ?? Number.MAX_SAFE_INTEGER),
-          after.name || '',
-          after.id || '',
-          n + 1,
-        )
-      } else if (op === 'tag.list') {
-        rows = s.all(
-          `SELECT t.*,t.label name,(SELECT COUNT(DISTINCT m.item) FROM kb_marks m JOIN kb_items p ON p.id=m.item AND p.libraryId=m.libraryId WHERE m.libraryId=t.libraryId AND m.tag=t.id AND p.kind='doc' AND p.status NOT IN ('deleted','excluded')) count,
+      const rows = s.all(
+        `SELECT t.*,t.label name,(SELECT COUNT(DISTINCT m.item) FROM kb_marks m JOIN kb_items p ON p.id=m.item AND p.libraryId=m.libraryId WHERE m.libraryId=t.libraryId AND m.tag=t.id AND p.kind='doc' AND p.status NOT IN ('deleted','excluded')) count,
     (SELECT group_concat(label,'、') FROM kb_alias WHERE libraryId=t.libraryId AND tag=t.id) aliases
-    FROM kb_tags t WHERE libraryId=? AND (instr(lower(label),?) OR EXISTS (SELECT 1 FROM kb_alias a WHERE a.libraryId=t.libraryId AND a.tag=t.id AND instr(lower(a.label),?))) AND (label,id)>(?,?) ORDER BY label,id LIMIT ?`,
-          l,
-          q,
-          q,
-          after.name || '',
-          after.id || '',
-          n + 1,
-        )
-      } else {
-        rows = s.all(
-          `SELECT * FROM kb_rules WHERE libraryId=? AND json_extract(rule,'$.kind')='doc' AND coalesce(json_extract(rule,'$.folderId'),'')='' AND coalesce(json_extract(rule,'$.state'),'all') IN ('all','recent','untagged') AND instr(lower(name),?) AND (name,id)>(?,?) ORDER BY name,id LIMIT ?`,
-          l,
-          q,
-          after.name || '',
-          after.id || '',
-          n + 1,
-        )
-        for (const r of rows) {
-          const saved = parse<Row>(r.rule, {})
-          r.rule = filterSchema.parse(saved)
-        }
-      }
+    FROM kb_tags t WHERE libraryId=? AND (instr(lower(label),?) OR EXISTS (SELECT 1 FROM kb_alias a WHERE a.libraryId=t.libraryId AND a.tag=t.id AND instr(lower(a.label),?))) AND (-t.pin,t.label,t.id)>(?,?,?) ORDER BY -t.pin,t.label,t.id LIMIT ?`,
+        l,
+        q,
+        q,
+        -(after.pin ?? Number.MAX_SAFE_INTEGER),
+        after.name || '',
+        after.id || '',
+        n + 1,
+      )
       const last = rows[n - 1]
       return {
-        ...(op === 'tag.list' ? { presets } : {}),
+        presets,
         items: rows.slice(0, n),
         nextCursor: rows.length > n ? page.next({ id: last.id, name: last.name, pin: last.pin }) : null,
       }
@@ -482,11 +467,6 @@ export class Catalog {
         s.run('UPDATE kb_alias SET tag=? WHERE libraryId=? AND tag=?', to.id, l, id)
         s.run('INSERT OR REPLACE INTO kb_alias VALUES(?,?,?)', l, tag.label, to.id)
         s.run('DELETE FROM kb_tags WHERE libraryId=? AND id=?', l, id)
-        for (const r of s.all('SELECT * FROM kb_rules WHERE libraryId=? AND instr(rule,?)', l, id)) {
-          const rule = parse(r.rule, {} as Row)
-          rule.tags = [...new Set((rule.tags || []).map((t: string) => (t === id ? to.id : t)))]
-          s.run('UPDATE kb_rules SET rule=?,version=version+1 WHERE id=?', JSON.stringify(rule), r.id)
-        }
       } else {
         const label = i.label == null ? tag.label : required(i.label, 64)
         if (label !== tag.label) {
@@ -503,20 +483,6 @@ export class Catalog {
           id,
         )
       }
-    } else if (op === 'collection.save' || op === 'collection.delete') {
-      if (i.id) guard(s.one('SELECT * FROM kb_rules WHERE libraryId=? AND id=?', l, id), i)
-      if (op === 'collection.save') {
-        const rule = filterSchema.parse(i.rule)
-        for (const t of rule.tags)
-          if (!s.one('SELECT 1 FROM kb_tags WHERE libraryId=? AND id=?', l, t)) fail('标签已失效')
-        s.run(
-          'INSERT INTO kb_rules VALUES(?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET name=excluded.name,rule=excluded.rule,version=kb_rules.version+1',
-          id,
-          l,
-          required(i.name, 64),
-          JSON.stringify(rule),
-        )
-      } else s.run('DELETE FROM kb_rules WHERE libraryId=? AND id=?', l, id)
     } else if (op === 'item.change') {
       const p = s.row(l, id)
       guard(p, i)

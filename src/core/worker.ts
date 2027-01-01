@@ -523,6 +523,18 @@ function change(op: string, i: Row) {
     if (p.status !== 'available') manage(catalog, { libraryId: l, id, expectedRevision: 1, archived: true })
     return { id }
   }
+  if (op === 'doc.first') {
+    // Commit the default library and the first pasted document together.
+    // A concurrently created library may already have readers. Never infer
+    // that it is the user's intended destination.
+    if (s.one('SELECT 1 FROM kb_libraries WHERE deleted=0 LIMIT 1'))
+      fail('已有知识库，请选择目标库后再添加。')
+    const title = required(i.title, 256)
+    const text = required(i.text, 2000000)
+    const libraryId = catalog.tax('library.create', { name: '个人资料' }).id
+    const doc: Row = change('doc.add', { libraryId, title, text })
+    return { libraryId, id: doc.id }
+  }
   if (op === 'doc.add' || op === 'doc.update') {
     const text = required(i.text, 2000000)
     const previous = op === 'doc.update' ? editable(s, l, i) : undefined
@@ -601,7 +613,7 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
   const l = i.libraryId
   if (op.startsWith('trash.')) return trash(catalog, op, i)
   if (op === 'library.sequence') return { seq: s.lib(required(l)).seq }
-  if (!['library.create', 'library.list', 'grant.check'].includes(op)) s.lib(required(l))
+  if (!['library.create', 'library.list', 'grant.check', 'doc.first'].includes(op)) s.lib(required(l))
   if (op.startsWith('media.')) return processing.call(op, i, signal)
   if (op === 'import.retry' && i.revision !== undefined)
     check(i.revision === s.row(l, i.id).revision, '资料已更新，请刷新后重试')

@@ -241,7 +241,20 @@ export function install(scope = '') {
     'keydown',
     (event) => {
       if (event.key !== 'Escape') return
-      if (visibleFor) {
+      if (event.isComposing || event.keyCode === 229) {
+        if (scope && event.target instanceof Element && event.target.closest(scope))
+          event.stopImmediatePropagation()
+        return
+      }
+      // Let the owning dialog/menu handle the same Escape. A standalone tip
+      // consumes it, so the host cannot accidentally leave the active view.
+      const surface =
+        visibleFor?.closest(
+          '[role=dialog],[role=alertdialog],[role=menu],[role=listbox],.k-reader,.k-full',
+        ) ||
+        (scope &&
+          document.querySelector('.dsk-root [role=dialog],.dsk-root [role=menu],.dsk-root [role=listbox]'))
+      if (visibleFor && !surface) {
         event.preventDefault()
         event.stopImmediatePropagation()
       }

@@ -1,7 +1,7 @@
 import { SourceBatch } from './SourceBatch'
 import { fileLimitMiB } from '../shared/file-limits'
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Clipboard, Database, FileText, FlaskConical, Upload, X } from 'lucide-react'
+import { ArrowRight, Clipboard, Database, FileText, Upload, X } from 'lucide-react'
 import { Btn, Modal } from '../ui'
 import { type Call, type Row, Save, useData } from './common'
 import {
@@ -24,7 +24,7 @@ type UploadProps = {
   files?: File[]
   close: () => void
   done: (l: string, r: Row) => void
-  paste?: () => void
+  paste: () => void
   source: (libraryId: string, initialSource: string) => void
 }
 export function Intake({
@@ -290,37 +290,10 @@ export function Intake({
       />
       {!batch.length && !rows.length && !busy && (
         <div className="k-inline">
-          {paste ? (
-            <Btn tip="粘贴文字作为原始资料" onClick={paste}>
-              <Clipboard />
-              粘贴文字
-            </Btn>
-          ) : (
-            <Save
-              tip="创建个人资料并粘贴文字"
-              className=""
-              run={async () => done(await ensure(), { manual: true })}
-            >
-              <Clipboard />
-              粘贴文字
-            </Save>
-          )}
-          <Save
-            tip="添加示例手册，试问观察多久"
-            className=""
-            run={async () => {
-              const libraryId = await ensure()
-              const r = await call('doc.add', {
-                libraryId,
-                title: '示例 · 交付手册',
-                text: '交付前请核对版本号。\n每批交付后，至少观察 20 分钟。\n发现异常时暂停下一批。',
-              })
-              done(libraryId, r)
-            }}
-          >
-            <FlaskConical />
-            试用示例
-          </Save>
+          <Btn tip="粘贴文字作为原始资料" onClick={paste}>
+            <Clipboard />
+            粘贴文字
+          </Btn>
           <Save tip="更多方式，配置筛选规则、凭据或拉取脚本" className="" run={() => openSource('new')}>
             <Database />
             更多方式

@@ -49,7 +49,6 @@
 .k-app,
 .k-work,
 .k-bar,
-.k-folder,
 .k-bottom,
 .k-inline,
 .k-tabs,
@@ -131,21 +130,10 @@
 .k-rail nav > * {
   flex-shrink: 0;
 }
-.k-rail nav > .k-tag-rail {
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 1;
-  min-height: min(122px, 25vh);
-}
-.k-tag-rail .scroll {
-  min-height: 0;
-}
-.k-tag-rail .nav svg {
-  color: var(--muted);
-}
 .k-bottom {
   flex-shrink: 0;
   max-height: 40%;
+  margin-top: auto;
   overflow: auto;
   border-top: 1px solid var(--line);
   padding: 8px;
@@ -160,27 +148,6 @@
 .k-rail .nav svg {
   width: 16px;
   height: 16px;
-}
-.k-rail .section-title {
-  margin: 12px 0 2px 5px;
-}
-.k-rail .section-title .btn {
-  font-weight: 500;
-}
-.k-folder {
-  gap: 0;
-}
-.k-folder .nav {
-  flex: 1;
-  padding: 0 4px;
-}
-.k-folder .icon {
-  width: 21px;
-  height: 26px;
-}
-.k-folder .icon svg {
-  width: 14px;
-  height: 14px;
 }
 .k-top .k-inline {
   gap: 2px;
@@ -731,8 +698,9 @@ blockquote {
   transform: none;
 }
 @container k-main (max-width:460px) {
-  .k-top .k-inline > .icon:nth-child(1):not(:only-child) {
-    display: none;
+  .k-top {
+    flex-wrap: wrap;
+    padding-block: 4px;
   }
   .k-top .k-crumb {
     max-width: 23%;
