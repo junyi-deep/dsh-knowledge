@@ -43,14 +43,37 @@ try {
         assert.equal(await button('下载并安装知识库组件').innerText(), '下载并安装')
         await button('重新选择离线组件包').waitFor()
         attempts = 0
+        // Name the outer ZIP for this machine, but give its central directory
+        // a different supported platform's archive. Do not trust the filename.
+        const key = process.platform + '-' + process.arch
+        const other = key === 'linux-x64' ? 'darwin-arm64' : 'linux-x64'
+        const name = 'codegraph-' + other + '.tar.gz'
+        const archive = 'components-v1-' + key + '.zip'
+        writeFileSync(join(fixture.cwd, name), 'incompatible')
+        if (process.platform === 'win32')
+          execFileSync('tar.exe', ['-a', '-cf', archive, name], { cwd: fixture.cwd })
+        else execFileSync('zip', ['-q', archive, name], { cwd: fixture.cwd })
+        const dataTransfer = await page.evaluateHandle(
+          ({ name, data }) => {
+            const list = new DataTransfer()
+            list.items.add(new File([new Uint8Array(data)], name, { type: 'application/zip' }))
+            return list
+          },
+          { name: archive, data: [...readFileSync(join(fixture.cwd, archive))] },
+        )
+        await page.locator('.k-prep').dispatchEvent('drop', { dataTransfer })
+        await dataTransfer.dispose()
+        await page.getByRole('alert').filter({ hasText: other }).filter({ hasText: key }).waitFor()
+        assert.equal(attempts, 0)
       },
       async function retryOffline({ fixture, page, field, click, shot }) {
         const key = process.platform + '-' + process.arch
-        const file = join(fixture.cwd, 'components-v1-' + key + '.zip')
+        const dir = join(fixture.cwd, 'offline')
+        const file = join(dir, 'components-v1-' + key + '.zip')
         await click('配置当前会话的知识库')
         await page.getByRole('alert').filter({ hasText: '离线包' }).waitFor()
         // Prepare with the same user-facing offline command on any build host.
-        execFileSync(process.execPath, ['scripts/dsh-components.mjs', 'offline', fixture.cwd, key], {
+        execFileSync(process.execPath, ['scripts/dsh-components.mjs', 'offline', dir, key], {
           env: { ...process.env, DSH_KNOWLEDGE_COMPONENTS: cache },
         })
         const hash = createHash('sha256')
