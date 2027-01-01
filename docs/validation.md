@@ -1,5 +1,34 @@
 # 验证记录
 
+## 0.10.0 · 第三、四轮候选验证
+
+2027-01-01，按[隔离主会话验收说明](session-tests.md)使用 npm 版 DSH 内核 `0.4.0-rc.1`、临时 Web profile、合成资料和本机环回模型。两轮均未启动 Tauri 外壳。**两轮 CI 都只有 `reader` 超时，本机独立复测通过。** 表中只计各轮首次执行的通过数。
+
+| 运行与提交                                                                               | macOS ARM64 主会话 | Windows x64 专项 | 组件实装 | 插件包 SHA-256                                                     |
+| ---------------------------------------------------------------------------------------- | ------------------ | ---------------- | -------- | ------------------------------------------------------------------ |
+| [第三轮 · a9d81ad](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53130247596) | 86/87              | 3/3              | 6/6      | `597c776dc1fc26735eaf2cb599c12fce1fc4587ef108fdda6a9d540447f680f5` |
+| [第四轮 · 406283a](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53132579096) | 86/87              | 3/3              | 6/6      | `90d79c1d62ade681255c83325e48e1a6c221bff8a4aaad828c30d2c54efe3639` |
+
+**安装与版本**　两轮构建检查均通过。从各自提交重新打包的摘要与当轮构建一致。macOS 每轮分四组安装当轮的 `dsh-knowledge-0.10.0.tgz`，固定 Git 提交安装另行验证。安装和重启后「关于」均显示已安装及运行插件 `0.10.0`、XERJ `1.0.0-rc.107`、MiniLM `1110a243…`、CodeGraph `1.6.0`。
+
+两个候选提交中的插件索引都指向 0.9.0。[后续索引提交 8077b3b](https://github.com/junyi-deep/dsh-knowledge/blob/8077b3b35b9bbaa37e52a69d9d1ed341a43ae14c/index.json)新增了 0.10.0，目标为[第四轮提交 406283a](https://github.com/junyi-deep/dsh-knowledge/commit/406283a4560017fc50781409feec77c75403ac62)。[提交 431c3ce](https://github.com/junyi-deep/dsh-knowledge/commit/431c3ce48838bff3efa956d3f1f8aef543e76b50)沿用该索引。与第四轮相比，只有测试、文档和索引发生变化，插件文件一致。第三、四轮 CI 直接安装候选包和指定提交，未验证通过发现页查找与安装或从发行页下载。
+
+### 主会话与组件
+
+- **第三轮**　第二轮未通过的 `format-recovery` 和 `component-download` 均通过。新增四项均通过，覆盖停止批量添加、跨页全选后排除新增计划、禁止外发与检索筛选、多次检索后保留已标注引用。唯一失败为 [reader](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53130247596/job/164525420693)。向「正文」填入含 700 个台站小节的 Markdown 时超过 12 秒，尚未保存或打开阅读器。
+- **第四轮**　四组执行相同的 87 个用例，仍只有 [reader](https://github.com/junyi-deep/dsh-knowledge/actions/runs/53132579096/job/164535889787) 在相同的长文录入步骤超时。两轮均通过从 0.8.0、0.9.0 带数据升级及异常退出后重启，0.9.0 迁移文件导入，以及 0.8.2 的偏好、项目权限和升级保护回归。
+- **阅读器独立复测**　第三轮原包在本机按原脚本通过。随后[改用浏览器粘贴](https://github.com/junyi-deep/dsh-knowledge/blob/19914e842f683ca285a0d5324fcefdc8a8bf5d48/scripts/test-live-reader.mjs#L20-L26)同一篇长文，逐字核对输入后再保存。第三、四轮原包均在隔离环境中验证了标题跳转、文内查找和重启后恢复阅读位置与布局。两轮 CI 均用原脚本。
+- **平台范围**　Windows x64 会话专项仅测 Word、图片额度和组件准备，另行执行的媒体测试两轮均通过。[六平台矩阵](../.github/workflows/components.yml)分别在 macOS、Windows 和 Ubuntu 24.04 的 x64 与 ARM64 上验证组件准备与恢复，以及自制 `components-v2` ZIP 的离线安装。首次安装插件仍需获取 npm 依赖，离线 ZIP 不含这些依赖。第三方组件的[再分发核对](component-review.md)仍未完成。
+- **未覆盖**　没有在 Windows、Linux 或 Intel Mac 运行全部主会话用例。未验证 DSH 0.3 内核、跨内核升级、独立 CLI 与 MCP 客户端或真实远端模型。
+
+### 大库与持续运行复核
+
+[第三轮包](session-scale.md#0100-rc3-候选包复核)在 Apple M1、16 GiB、macOS ARM64 上两次未达标。首次资料翻页 p95 为 744 ms，复测计划筛选 p95 为 501 ms，等待图谱末句关系证据超时。另行完成 52 次同步，6 次在途重复点击未新增执行。
+
+调整资料状态统计、图谱查询和计划筛选后，用[第四轮 CI 下载包](session-scale.md#0100-候选包独立复测)导入 10 万份资料、2 万个标签、2 千个来源和 1 万条计划用时 71.28 秒，开库后首屏 50 行就绪用时 1.90 秒。每项热态采样 30 次，资料、标签、来源、计划翻页 p95 分别为 97、99、127、143 ms，计划筛选 207 ms，键入反馈 50 ms。图谱首尾关系证据可读，后台仍在索引。
+
+[修正后的持续运行检查](session-scale.md#rc3-后本地修正包)用第四轮同提交的本地包完成 52 次同步，6 次在途重复点击均未新增执行。该包与 CI 下载包的压缩文件摘要不同，解压后的 17 个文件逐项一致。修正后测试时整机负载较低，未验证高负载下的稳定性、百万条运行记录、10 万条实际图谱关系、全量索引耗时或多日资源变化。
+
 ## 0.10.0 · 前两轮候选验证
 
 2027-01-01，前两轮 CI **均有失败**。两个候选提交的[插件索引](https://github.com/junyi-deep/dsh-knowledge/blob/af80d50d86f0b796acbfd7b8bfc32e5faf96f06a/index.json)都指向 `0.9.0`（`47bfec6`）。下表按各自的测试清单统计通过数，未验证从索引安装 0.10.0。
