@@ -124,10 +124,6 @@ try {
   await click('筛选标签')
   await click('切换标签 发布')
   await click('应用筛选')
-  await click('保存当前筛选为集合')
-  await set('保存智能集合', '发布检查')
-  await click('保存')
-  await click('查看集合 发布检查')
   await click('打开「部署指南」')
   await docs.getByText(/#技术文档/).waitFor()
   await check('library')
@@ -247,7 +243,7 @@ try {
   await click('取消并放弃标签改动')
   assert.deepEqual(errors, [])
   console.log(
-    'Panel OK · library, document, presets, tag suggestions, confirmation, collection, graph, retrieval, sources, settings, keyboard, drawer',
+    'Panel OK · library, document, presets, tag suggestions, confirmation, graph, retrieval, sources, settings, keyboard, drawer',
   )
 } catch (err) {
   if (page && !page.isClosed()) {

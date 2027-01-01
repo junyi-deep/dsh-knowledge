@@ -47,11 +47,12 @@ export function safeFile(dir: string, file: string) {
 }
 const importsSchema =
   'CREATE TABLE IF NOT EXISTS kb_imports(libraryId TEXT,id TEXT,hash TEXT,format TEXT,size INTEGER,PRIMARY KEY(libraryId,id));'
-export const schemaVersion = 9
+export const schemaVersion = 10
 const schema = `
 CREATE TABLE IF NOT EXISTS kb_libraries(
  id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,version INTEGER NOT NULL DEFAULT 1,seq INTEGER DEFAULT 1,created INTEGER NOT NULL,deleted INTEGER DEFAULT 0,
  model INTEGER DEFAULT 0,rules TEXT DEFAULT '',budget INTEGER DEFAULT 6000);
+CREATE TABLE IF NOT EXISTS kb_panel(slot INTEGER PRIMARY KEY CHECK(slot=1),libraryId TEXT REFERENCES kb_libraries(id));
 CREATE TABLE IF NOT EXISTS kb_retrieval(libraryId TEXT PRIMARY KEY REFERENCES kb_libraries(id),version INTEGER NOT NULL,settings TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kb_items(
  id TEXT NOT NULL,libraryId TEXT NOT NULL REFERENCES kb_libraries(id),kind TEXT CHECK(kind='doc'),title TEXT NOT NULL,
@@ -67,7 +68,6 @@ CREATE INDEX IF NOT EXISTS kb_tag_sidebar ON kb_tags(libraryId,-pin,label,id);
 CREATE TABLE IF NOT EXISTS kb_alias(libraryId TEXT,label TEXT,tag TEXT REFERENCES kb_tags(id),PRIMARY KEY(libraryId,label));
 CREATE TABLE IF NOT EXISTS kb_marks(libraryId TEXT,item TEXT,tag TEXT REFERENCES kb_tags(id),origin TEXT,PRIMARY KEY(libraryId,item,tag,origin),FOREIGN KEY(libraryId,item) REFERENCES kb_items(libraryId,id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS kb_tag_items ON kb_marks(libraryId,tag,item);
-CREATE TABLE IF NOT EXISTS kb_rules(id TEXT PRIMARY KEY,libraryId TEXT,name TEXT,rule TEXT,version INTEGER DEFAULT 1,UNIQUE(libraryId,name));
 CREATE TABLE IF NOT EXISTS kb_grants(session TEXT,libraryId TEXT,access TEXT,version INTEGER DEFAULT 1,PRIMARY KEY(session,libraryId));
 CREATE TABLE IF NOT EXISTS kb_clients(id TEXT PRIMARY KEY,libraryId TEXT,name TEXT,token TEXT,expires INTEGER,created INTEGER);
 CREATE TABLE IF NOT EXISTS kb_mcp_requests(
@@ -121,6 +121,16 @@ export class Store {
       if (old > schemaVersion) fail('数据库版本更高，请更新插件。', 'SCHEMA')
       this.tx(() => {
         this.db.exec(schema)
+        // Saved filters never owned documents or grants. Retire only their
+        // IDs, including replayed writes and the log entries of deleted filters.
+        if (old < 10) {
+          this.db.exec(`
+            DELETE FROM kb_replay WHERE json_extract(result,'$.id') IN
+              (SELECT subject FROM kb_log WHERE event IN ('collection.save','collection.delete'));
+            DELETE FROM kb_log WHERE event IN ('collection.save','collection.delete');
+            DROP TABLE IF EXISTS kb_rules;
+          `)
+        }
         // A rollback and an independent document can reference the same file.
         // Only logical IDs are unique. Keep the physical lookup indexed.
         if (

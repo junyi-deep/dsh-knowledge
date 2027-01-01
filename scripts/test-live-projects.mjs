@@ -60,6 +60,17 @@ await runSession(async function projects({ fixture, page, click, button, field, 
   await filter.selectOption({ label: '工作区 · 乙' })
   await until(async () => (await page.locator('.k-list .k-result').count()) === 2, '项目资料数')
   await button('打开「乙/service.ts」').waitFor()
+  await click('打开「乙/service.ts」')
+  const find = page.getByRole('searchbox', { name: '在源码中查找' })
+  await find.waitFor()
+  await page.keyboard.press('Control+f')
+  assert(await find.evaluate((input) => document.activeElement === input))
+  await page.keyboard.press('Escape')
+  await button('关闭详情').waitFor({ state: 'hidden' })
+  await until(
+    () => button('打开「乙/service.ts」').evaluate((el) => el === document.activeElement),
+    '未返回打开原文的按钮',
+  )
   await click('查看知识图谱')
   await click('查看代码关系')
   await filter.selectOption({ label: '工作区 · 甲' })

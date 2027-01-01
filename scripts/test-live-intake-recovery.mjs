@@ -23,7 +23,8 @@ await runSession([
   },
   async function completeBatch({ click, button, page }) {
     await click('知识库')
-    await button('打开「收讫.txt」').waitFor({ timeout: 120000 })
+    await button('查看全部资料').waitFor({ timeout: 120000 })
+    await click('查看全部资料')
     await click('打开「收讫.txt」')
     await page
       .locator('.k-reader')
@@ -31,9 +32,9 @@ await runSession([
       .first()
       .waitFor()
     await click('关闭详情')
-    // 关闭详情后，指针可停在原位置下方的集合按钮上。出现提示后仍能直接点击上方的添加入口。
-    await button('保存当前筛选为集合').hover()
-    await page.getByRole('tooltip').filter({ hasText: '保存当前筛选为集合' }).waitFor()
+    // 关闭详情后，指针可停在原位置下方的筛选按钮上。出现提示后仍能直接点击上方的添加入口。
+    await button('筛选标签').hover()
+    await page.getByRole('tooltip').filter({ hasText: '筛选标签' }).waitFor()
     await click('添加资料')
     const missing = page.getByLabel('尚未接收的文件')
     await missing.getByText('末项.md', { exact: true }).waitFor()

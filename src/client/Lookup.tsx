@@ -10,7 +10,6 @@ import {
   RefreshCw,
   FileCode2,
   Files,
-  Layers,
   Search,
   Settings2,
   Sparkles,
@@ -20,7 +19,7 @@ import { Highlight, CodeSnippet } from './Syntax'
 import { Btn, Menu } from '../ui'
 import { levels, type Level } from '../shared/retrieval'
 import { Ask } from './Reader'
-import { useData, type Shared, type Row } from './common'
+import { useCheckedEvidence, type Shared, type Row } from './common'
 
 type Props = Shared & {
   state: Row
@@ -30,7 +29,6 @@ type Props = Shared & {
   edit: (r: Row) => void
   focusKey: number
   setup: () => void
-  save: () => void
 }
 
 // Keep the exact revision, segment and offset on the hit. A later sync must
@@ -47,43 +45,50 @@ export function Lookup({
   edit,
   setup,
   focusKey,
-  save,
 }: Props) {
   const { local, projectId } = state
   const rerank = lib.retrieval?.rerank && lib.retrieval?.mode !== 'local'
   // Draft edits never become queries until the composer is submitted.
   const [draft, type] = useState<string>(state.query)
-  const [submission, submit] = useState(0)
-  // Restoring a previous draft or refreshing index progress must never
-  // cause an opt-in model call without a new submission.
-  const query = submission ? state.query : ''
+  const query = state.query
+  const [reply, receive] = useState<{ value?: Row; error?: string }>({})
+  const request = useRef<AbortController | null>(null)
+  // Only a user action may submit a question. Restoring a hidden workspace
+  // runs effects again, including checks of the saved hits, never the query.
+  async function submit(text: string) {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    position.current = 0
+    receive({})
+    try {
+      const value = await call(
+        'search',
+        { query: text, projectId, raw: true, localOnly: !!local },
+        controller.signal,
+      )
+      if (!controller.signal.aborted) receive({ value })
+    } catch (e: any) {
+      if (!controller.signal.aborted) receive({ error: e.message })
+    }
+  }
   const [filter, choose] = useState<'all' | 'code' | 'docs'>('all')
   const [expanded, expand] = useState<Set<string>>(() => new Set())
   const [question, ask] = useState('')
   const list = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
-  const { value, error } = useData(
-    call,
-    query.trim() ? 'search' : '',
-    {
-      query: query.trim(),
-      projectId,
-      raw: true,
-      localOnly: !!local,
-    },
-    // Refresh project choices on sync without repeating an external submission.
-    rerank || (!local && lib.searchEndpoint && !lib.searchEndpoint.managed) ? submission : epoch + submission,
-  )
+  const position = useRef(0)
+  const { value, error } = useCheckedEvidence(call, lib.seq, reply, 'items')
+  const lastFocus = useRef(focusKey)
   useEffect(() => {
-    ask('')
-  }, [focusKey])
-  useEffect(() => {
-    if (question) return
-    input.current?.focus()
-    input.current?.select()
+    if (lastFocus.current !== focusKey) {
+      lastFocus.current = focusKey
+      ask('')
+    }
+    if (!question && !active) input.current?.focus({ preventScroll: true })
   }, [focusKey, question])
   useEffect(() => {
-    if (value && list.current) list.current.scrollTop = state.scroll || 0
+    if (value && list.current) list.current.scrollTop = position.current
   }, [value, question])
   const items: Row[] = value?.items || []
   const codes = items.filter((p) => p.code).length
@@ -97,7 +102,9 @@ export function Lookup({
     open()
     choose('all')
     expand(new Set())
-    keep({ query: '', local: nextLocal, scroll: 0, projectId: nextProject || undefined })
+    request.current?.abort()
+    receive({})
+    keep({ query: '', local: nextLocal, projectId: nextProject || undefined })
     input.current?.focus()
   }
   return (
@@ -133,20 +140,16 @@ export function Lookup({
                     : '正在检索…')}
               </span>
               {error && (
-                <Btn tip="重试当前搜索" onClick={() => submit((n) => n + 1)}>
+                <Btn tip="重试当前搜索" onClick={() => void submit(query)}>
                   <RefreshCw />
                   重试
                 </Btn>
               )}
               {value && (
                 <div className="k-inline k-search-actions">
-                  <Btn tip="将搜索词保存为智能集合" className="icon" onClick={save}>
-                    <Layers />
-                  </Btn>
                   <Btn
                     tip="询问当前知识库"
                     onClick={() => {
-                      keep({ ...state, scroll: list.current?.scrollTop })
                       open()
                       ask(query)
                     }}
@@ -189,7 +192,13 @@ export function Lookup({
               点击「生成回答」会将搜索词和命中片段发送给 DSH 当前模型。
             </span>
           )}
-          <div ref={list} className="k-list scroll k-hits">
+          <div
+            ref={list}
+            className="k-list scroll k-hits"
+            onScroll={(e) => {
+              if (value) position.current = e.currentTarget.scrollTop
+            }}
+          >
             {(!query || value?.items.length === 0) && (
               <div className="k-empty">
                 {query ? <Search /> : <BookOpen />}
@@ -226,7 +235,6 @@ export function Lookup({
                     aria-pressed={selected}
                     tip={'查看原文「' + (p.code?.path || p.name) + '」 · ' + p.locator}
                     onClick={() => {
-                      keep({ ...state, scroll: list.current?.scrollTop })
                       open(p.code ? { ...p, query } : p)
                     }}
                   >
@@ -356,8 +364,8 @@ export function Lookup({
           type(text)
           choose('all')
           expand(new Set())
-          keep({ query: text, local, projectId, scroll: 0 })
-          submit((n) => n + 1)
+          keep({ query: text, local, projectId })
+          void submit(text)
         }}
       >
         <Search />
@@ -369,7 +377,8 @@ export function Lookup({
           placeholder={'搜索「' + lib.name + '」…'}
           onChange={(e) => type(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && e.nativeEvent.isComposing) e.preventDefault()
+            if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229))
+              e.preventDefault()
           }}
         />
         {(draft || query) && (
