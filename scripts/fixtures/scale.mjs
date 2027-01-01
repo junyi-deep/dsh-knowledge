@@ -1,11 +1,30 @@
 // Synthetic DSHKB1 import via the public panel. Extra documents share the last body.
 import { createHash, randomUUID } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const list = (n, item) => Array.from({ length: n }, (_, i) => item(i))
 const label = (i) => String(i).padStart(6, '0')
 const digest = (data) => createHash('sha256').update(data).digest()
+// History reconnects the first active sources. Keep all schedules on
+// disconnected sources so a reconnect cannot trigger a scheduled run.
+export function scaleMetadata(dir, active = 0) {
+  const sources = list(Math.max(2000, active + 100), (i) => ({
+    id: randomUUID(),
+    enabled: i < active ? 1 : 0,
+    config: { kind: 'local', name: '来源' + label(i), location: join(dir, label(i)) },
+  }))
+  for (const source of sources.slice(0, active)) mkdirSync(source.config.location)
+  const schedules = list(10000, (i) => ({
+    sourceId: sources[active + (i % (sources.length - active))].id,
+    name: '任务' + label(i),
+    enabled: 0,
+    rule: { kind: 'interval' },
+  }))
+  const tags = list(20000, (i) => ({ id: randomUUID(), label: '标记' + label(i), pin: 0 }))
+  return { tags, sources, schedules }
+}
+
 export function writeSample(
   dir,
   { name, blobs, count = blobs.length, tags = [], sources = [], schedules = [] },

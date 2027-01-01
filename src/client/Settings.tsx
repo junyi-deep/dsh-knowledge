@@ -776,7 +776,7 @@ function GlobalSection(props: GlobalProps & Navigation) {
   if (tab === '模型与外发')
     return (
       <>
-        <ModelCosts call={call} library={lib?.name} current={lib?.currentModel} />
+        <ModelCosts call={call} library={lib?.name} current={lib?.currentModel} sequence={lib?.seq} />
         {lib && (
           <>
             <strong>本库授权设置 · {lib.name}</strong>
@@ -839,6 +839,7 @@ export function Settings(
       trash: () => void
       storageCall: Call
       openLibrary?: (id: string) => void
+      watchModels: (watch: boolean) => void
       initialTab?: string
       settingsRequest?: number
       sessionId?: string
@@ -851,6 +852,11 @@ export function Settings(
     [del, show] = useState(false)
   const [options, expand] = useState(false)
   const [authorize, review] = useState(false)
+  useEffect(() => {
+    if (tab !== '模型与外发') return
+    props.watchModels(true)
+    return () => props.watchModels(false)
+  }, [tab, props.watchModels])
   useEffect(() => {
     if (props.settingsRequest && props.initialTab === '使用权限') set('使用权限')
   }, [props.settingsRequest])

@@ -1,12 +1,11 @@
 // Opt-in acceptance through the real DSH session. Only synthetic DSHKB1
 // input, visible controls and externally observable resources are used.
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { loadavg } from 'node:os'
-import { existsSync, mkdirSync, readFileSync, renameSync, statfsSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, statfsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { importSample, writeSample } from './fixtures/scale.mjs'
+import { importSample, writeSample, scaleMetadata } from './fixtures/scale.mjs'
 import { runSession } from './dsh-ui-test.mjs'
 
 const list = (n, item) => Array.from({ length: n }, (_, i) => item(i))
@@ -20,21 +19,9 @@ const total = sizes.reduce((sum, n) => sum + rounds * n, active)
 assert(Number.isInteger(rounds) && rounds >= 1 && total <= 1000000)
 
 function sample(dir) {
-  const sources = list(Math.max(2000, active + 100), (i) => ({
-    id: randomUUID(),
-    enabled: i < active ? 1 : 0,
-    config: { kind: 'local', name: '来源' + label(i), location: join(dir, label(i)) },
-  }))
-  for (const source of sources.slice(0, active)) mkdirSync(source.config.location)
-  const schedules = list(10000, (i) => ({
-    sourceId: sources[active + (i % (sources.length - active))].id,
-    name: '任务' + label(i),
-    enabled: 0,
-    rule: { kind: 'interval' },
-  }))
-  const tags = list(20000, (i) => ({ id: randomUUID(), label: '标记' + label(i), pin: 0 }))
+  const metadata = scaleMetadata(dir, active)
   const blobs = [Buffer.from('值班手册 SHIFT-712')]
-  return writeSample(dir, { name, blobs, count: 100000, tags, sources, schedules })
+  return writeSample(dir, { name, blobs, count: 100000, ...metadata })
 }
 function snapshot(fixture, stage) {
   const path = join(fixture.root, 'home', '.dsh', 'knowledge')
