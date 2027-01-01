@@ -1,3 +1,4 @@
+import { Diagnostics } from './Diagnostics'
 import { SessionAccess } from './SessionAccess'
 import { basic, librarySnapshot, useAutosave } from './Autosave'
 import { Preferences } from './Preferences'
@@ -690,7 +691,11 @@ const advancedTabs = ['外部连接', '诊断与记录', '关于']
 type Navigation = { tab: string; set: (tab: string) => void }
 function SettingsNav({ tab, set, library }: Navigation & { library?: string }) {
   const parent =
-    tab === '手动资料与图片' ? '检索与处理' : ['XERJ', 'CodeGraph'].includes(tab) ? '诊断与记录' : tab
+    tab === '手动资料与图片' || tab === '重排'
+      ? '检索与处理'
+      : ['XERJ', 'CodeGraph'].includes(tab)
+        ? '诊断与记录'
+        : tab
   const groups = [
     ...(library ? [{ name: '本库', tabs: localTabs }] : []),
     { name: '全部知识库', tabs: globalTabs },
@@ -719,7 +724,11 @@ function SettingsNav({ tab, set, library }: Navigation & { library?: string }) {
       <Tabs names={group.tabs} tab={parent} set={set} />
       {parent === '检索与处理' && (
         <div className="k-tabs">
-          <Btn tip="查看检索方式" aria-pressed={tab === '检索与处理'} onClick={() => set('检索与处理')}>
+          <Btn
+            tip="查看检索方式"
+            aria-pressed={tab === '检索与处理' || tab === '重排'}
+            onClick={() => set('检索与处理')}
+          >
             检索方式
           </Btn>
           <Btn
@@ -768,9 +777,23 @@ function GlobalSection(props: GlobalProps & Navigation) {
       <>
         <ModelCosts call={call} library={lib?.name} />
         {lib && (
-          <Btn tip="查看本库手动资料与图片" onClick={() => set('手动资料与图片')}>
-            本库手动资料与图片
-          </Btn>
+          <>
+            <strong>本库授权设置 · {lib.name}</strong>
+            <div className="k-inline">
+              <Btn tip="调整本库模型问答授权" onClick={() => set('基本信息')}>
+                模型问答
+              </Btn>
+              <Btn tip="调整本库模型重排授权" onClick={() => set('重排')}>
+                模型重排
+              </Btn>
+              <Btn tip="调整本库语义索引授权" onClick={() => set('XERJ')}>
+                语义索引
+              </Btn>
+              <Btn tip="查看本库手动资料与图片" onClick={() => set('手动资料与图片')}>
+                本库手动资料与图片
+              </Btn>
+            </div>
+          </>
         )}
       </>
     )
@@ -783,8 +806,19 @@ function GlobalSection(props: GlobalProps & Navigation) {
         libraryId={lib?.id}
       />
     )
-  if (tab === '组件与网络') return <NetworkSettings {...props} />
-  return <p>DSH Knowledge · 本机组件已验证</p>
+  if (tab === '组件与网络')
+    return (
+      <>
+        <div className="k-inline">
+          <span>本机组件已验证，按需启动。</span>
+          <Btn tip="查看组件版本与运行状态" onClick={() => set('关于')}>
+            组件详情
+          </Btn>
+        </div>
+        <NetworkSettings {...props} />
+      </>
+    )
+  return <Diagnostics call={call} about={tab === '关于'} jump={set} />
 }
 
 export function GlobalSettings(props: GlobalProps) {
@@ -908,8 +942,8 @@ export function Settings(
         <Session {...props} />
       ) : tab === '外部连接' ? (
         <Connections {...props} />
-      ) : tab === '检索与处理' ? (
-        <RetrievalSettings {...props} />
+      ) : tab === '检索与处理' || tab === '重排' ? (
+        <RetrievalSettings {...props} advanced={tab === '重排'} />
       ) : tab === '手动资料与图片' ? (
         <Processing call={call} sourceId="manual" refresh={refresh} costs={() => set('模型与外发')} />
       ) : tab === '数据管理' ? (
@@ -940,7 +974,11 @@ export function Settings(
       ) : tab === 'CodeGraph' ? (
         <CodeGraphSettings {...props} />
       ) : tab === '诊断与记录' ? (
-        <Log {...props} />
+        <>
+          <Diagnostics call={call} about={false} jump={set} />
+          <h3>本库操作记录</h3>
+          <Log {...props} />
+        </>
       ) : (
         <GlobalSection {...props} tab={tab} set={set} />
       )}

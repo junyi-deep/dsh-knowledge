@@ -49,7 +49,7 @@ import { recoverImports, processImports } from './install-libraries.ts'
 import { exportLibrary, importLibrary, transferDirectories } from './transfer.ts'
 import { loadPaths, check } from './paths.ts'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, statfsSync } from 'node:fs'
 import { join } from 'node:path'
 import { workerData, parentPort } from 'node:worker_threads'
 import { Store, fail, type Row, type Actor, hash, uid, required, pageSize } from './store.ts'
@@ -302,9 +302,24 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
         .then(() => refreshParsers(catalog, refresh.signal))
         .catch(() => {})
     })
-  return { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup }
+  return {
+    s,
+    db,
+    catalog,
+    sync,
+    clients,
+    engine,
+    managed,
+    processing,
+    graph,
+    tool,
+    init,
+    stopRefresh,
+    cleanup,
+  }
 }
-let { s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup } = open()
+let { s, db, catalog, sync, clients, engine, managed, processing, graph, tool, init, stopRefresh, cleanup } =
+  open()
 async function stop() {
   await stopRefresh()
   catalog.map?.stop()
@@ -329,7 +344,21 @@ async function migrate(i: Row, signal: AbortSignal) {
   signal.throwIfAborted()
   check(s.one('PRAGMA wal_checkpoint(TRUNCATE)')?.busy === 0, '数据库仍在使用，请稍后再试')
   const reopen = async () => {
-    ;({ s, db, catalog, sync, clients, engine, processing, graph, tool, init, stopRefresh, cleanup } = open())
+    ;({
+      s,
+      db,
+      catalog,
+      sync,
+      clients,
+      engine,
+      managed,
+      processing,
+      graph,
+      tool,
+      init,
+      stopRefresh,
+      cleanup,
+    } = open())
     await init
   }
   await stop()
@@ -744,6 +773,30 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     }
   }
   const l = i.libraryId
+  if (op === 'diagnostics.status') {
+    if (l) s.lib(required(l))
+    const disk = statfsSync(storage.paths.require('root'))
+    const index = l ? await engine.call('index.status', { libraryId: l }) : undefined
+    return {
+      freeMiB: Math.floor((disk.bavail * disk.bsize) / 1048576),
+      storageWarning: !!(storage.warning || cleanup.warning),
+      xerj: managed.status().running,
+      codegraph: (await tool.status()).running,
+      syncing: sync.busy(),
+      analyzing: graph.busy(),
+      processing: processing.busy(),
+      waiting: s.one("SELECT count(*) n FROM kb_media_jobs WHERE state='waiting'")!.n,
+      index: index &&
+        'ready' in index && {
+          ready: index.ready,
+          enabled: !!index.enabled,
+          indexed: index.indexed,
+          pending: index.pending,
+          rebuilding: index.rebuilding,
+          problem: !!(index.error || index.rebuildError),
+        },
+    }
+  }
   if (!l && (op === 'source.preferences' || op === 'source.preference') && !i.id && i.scope === 'type')
     return sync.call(op, i, signal)
   if (!l && (op === 'media.total' || op === 'media.setTotal')) return processing.call(op, i, signal)

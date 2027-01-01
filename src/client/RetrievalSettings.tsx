@@ -56,7 +56,7 @@ const retrieval: Form = {
     rerankMinimum: '重排最低分',
   },
 }
-export function RetrievalSettings(props: Shared) {
+export function RetrievalSettings(props: Shared & { advanced?: boolean }) {
   const [retry, reload] = useState(0)
   const { value, error } = useData(props.call, 'retrieval.get', {}, retry)
   if (error)
@@ -71,10 +71,10 @@ export function RetrievalSettings(props: Shared) {
   if (!value) return <span role="status">正在读取检索设置…</span>
   return <RetrievalEditor {...props} initial={snapshot(value)} />
 }
-function RetrievalEditor(props: Shared & { initial: ReturnType<typeof snapshot> }) {
+function RetrievalEditor(props: Shared & { advanced?: boolean; initial: ReturnType<typeof snapshot> }) {
   const { lib } = props
   const form = useAutosave(props, retrieval, props.initial)
-  const [advanced, toggle] = useState(false)
+  const [advanced, toggle] = useState(!!props.advanced)
   const [review, ask] = useState(false)
   const p = form.value as Retrieval
   const change = (patch: Partial<Retrieval>) => form.edit(patch, true)

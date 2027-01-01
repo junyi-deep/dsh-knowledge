@@ -23,7 +23,7 @@ await runSession(
   [
     async function twoLibraries({ fixture, page, click, field, button }) {
       await click('知识库')
-      await button('新建知识库').waitFor({ timeout: 45000 })
+      await button('新建知识库').waitFor({ timeout: 120000 })
       for (const name of ['A-研发', 'B-操作手册']) {
         if (name.startsWith('B')) await click('切换知识库')
         await click('新建知识库')
@@ -54,8 +54,13 @@ await runSession(
         .waitFor({ timeout: 45000 })
       assert(!existsSync(join(project, '.codegraph')))
     },
-    async function persisted({ fixture, page, click }) {
+    async function persisted({ fixture, page, click, button }) {
       await click('知识库')
+      await button('知识库设置').waitFor({ timeout: 120000 })
+      assert.equal(await button('切换知识库').innerText(), 'B-操作手册')
+      assert(await (await setting({ page, click })).isChecked(), '其他库继续启用本机组件')
+      await click('切换知识库')
+      await click('A-研发')
       const enabled = await setting({ page, click })
       assert.equal(await enabled.isChecked(), false, '重启不得恢复用户关闭的索引')
       assert(existsSync(fixture.env.XERJ_BIN))

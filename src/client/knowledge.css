@@ -1208,3 +1208,8 @@ blockquote {
   font-weight: 550;
   font-variant-numeric: tabular-nums;
 }
+.k-diagnostic {
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+  font-variant-numeric: tabular-nums;
+}
