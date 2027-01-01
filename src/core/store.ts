@@ -63,6 +63,10 @@ CREATE INDEX IF NOT EXISTS kb_src ON kb_items(libraryId,sourceId,updated DESC,id
 CREATE TABLE IF NOT EXISTS kb_descriptions(libraryId TEXT,id TEXT,summary TEXT, PRIMARY KEY(libraryId,id));
 CREATE TABLE IF NOT EXISTS kb_versions(libraryId TEXT,id TEXT,revision TEXT,file TEXT,location TEXT,url TEXT,segments TEXT,ts INTEGER,title TEXT,path TEXT,
  PRIMARY KEY(libraryId,id,revision), FOREIGN KEY(libraryId,id) REFERENCES kb_items(libraryId,id));
+CREATE TABLE IF NOT EXISTS kb_reading(
+ libraryId TEXT,id TEXT,revision TEXT,part INTEGER,top INTEGER,
+ PRIMARY KEY(libraryId,id,revision),FOREIGN KEY(libraryId,id,revision) REFERENCES kb_versions(libraryId,id,revision) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS kb_layout(libraryId TEXT PRIMARY KEY REFERENCES kb_libraries(id) ON DELETE CASCADE,layout TEXT);
 CREATE TABLE IF NOT EXISTS kb_tags(id TEXT PRIMARY KEY,libraryId TEXT,label TEXT,pin INTEGER DEFAULT 0,version INTEGER DEFAULT 1,UNIQUE(libraryId,label));
 CREATE INDEX IF NOT EXISTS kb_tag_sidebar ON kb_tags(libraryId,-pin,label,id);
 CREATE TABLE IF NOT EXISTS kb_alias(libraryId TEXT,label TEXT,tag TEXT REFERENCES kb_tags(id),PRIMARY KEY(libraryId,label));

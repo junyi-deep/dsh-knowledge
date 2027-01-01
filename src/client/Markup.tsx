@@ -1,6 +1,7 @@
 import { Children, memo, type ReactNode } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { CopyText } from './CopyText'
 import { Btn } from '../ui'
 import type { Row } from './common'
 import { CodeSnippet } from './Syntax'
@@ -43,11 +44,14 @@ function locate(text: string, hit: Passage) {
 export const Markup = memo(function Markup({
   text,
   hit,
+  navigate, restricted,
   evidence = [],
   cite,
 }: {
   text: string
   hit?: Passage
+  navigate?: (href:string)=>void
+  restricted?: boolean
   evidence?: Row[]
   cite?: (r: Row) => void
 }) {
@@ -79,6 +83,15 @@ export const Markup = memo(function Markup({
         rehypePlugins={hit ? [locate(text, hit)] : []}
         remarkPlugins={[remarkGfm]}
         components={{
+          ...Object.fromEntries(['h1','h2','h3','h4','h5','h6'].map(Tag=>[Tag,({node,children}:Row)=>{
+            const Heading=Tag as 'h1'
+            return <Heading data-heading={node.position?.start.offset}>{children}</Heading>
+          }])),
+          pre: ({node,children})=>{
+            const code=node?.children[0]
+            const raw=code?.type==='element' ? code.children[0] : undefined
+            return <>{raw?.type==='text' && <div className="k-copy-code"><CopyText code text={raw.value.replace(/\n$/,'')}/></div>}<pre>{children}</pre></>
+          },
           code: ({ children, className }) => {
             const language = className?.match(/(?:^|\s)language-([^\s]+)/)?.[1]
             return language && typeof children === 'string' ? (
@@ -89,14 +102,16 @@ export const Markup = memo(function Markup({
           },
           p: ({ children }) => <p>{linkCitations(children)}</p>,
           li: ({ children }) => <li>{linkCitations(children)}</li>,
-          img: ({ alt }) => <span>{alt}</span>,
+          img: ({ alt, src }) => <span><span>{alt || '图片'}</span><small className="k-hint">{/^https?:/i.test(src||'') ? '（未加载外部图片）' : '（图片不可用）'}</small></span>,
           a: ({ href, children }) =>
-            /^https?:\/\//i.test(href || '') ? (
+            href && navigate && !/^([a-z][a-z.\d+-]*:|[/\\])/i.test(href) ?
+              <a href="#" data-tip="在阅读器内打开" onClick={e=>{e.preventDefault();navigate(href)}}>{children}</a>
+             : !restricted && /^https?:\/\//i.test(href || '') ? (
               <a href={href} data-tip="在外部打开链接" target="_blank" rel="noreferrer noopener">
                 {children}
               </a>
             ) : (
-              <span>{children}</span>
+              <span>{children}<small className="k-hint">{restricted && /^https?:/i.test(href||'') ? '（禁止外发）' : '（链接不可用）'}</small></span>
             ),
         }}
       >

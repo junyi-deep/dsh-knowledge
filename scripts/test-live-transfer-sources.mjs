@@ -54,6 +54,7 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
     await reader.getByText(/确认记录于三月/).waitFor()
   }
   await click('打开「上游资料」')
+  await click('查看资料信息')
   await click('整理标签和摘要')
   await field('输入标签').fill('巡检')
   await field('摘要').fill('确认记录于三月')

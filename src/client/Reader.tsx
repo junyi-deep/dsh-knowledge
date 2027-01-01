@@ -1,10 +1,10 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useLayoutEffect } from 'react'
 import { Lifecycle } from './Lifecycle'
 import { CodeSnippet } from './Syntax'
 import { Original } from './Original'
 import { AnalyzeTags, TagEditor } from './Tags'
 import { Markup } from './Markup'
-import { Network, ArrowUp, ChevronLeft, History, Plus, Square, Tags, RefreshCw, X } from 'lucide-react'
+import { Info, Network, ArrowUp, ChevronLeft, History, Plus, Square, Tags, RefreshCw, X } from 'lucide-react'
 import { Btn, Input, Textarea, Modal, Menu } from '../ui'
 import { type Row, type Shared, Save, useCheckedEvidence, useData, date } from './common'
 
@@ -95,19 +95,23 @@ type ReaderProps = Shared & {
 export function Reader(props: ReaderProps) {
   const { call, target, epoch, close, back } = props
   const { value, error } = useData(call, 'item.get', { id: target.id, revision: target.revision }, epoch)
+  const [layout, setLayout] = useState<string>()
+  const width = layout || value?.layout || 'auto'
   return (
-    <aside className="k-reader">
+    <aside className="k-reader" data-layout={width}>
       <div className="k-bar">
         <Btn tip="返回上一项" className="icon" onClick={back}>
           <ChevronLeft />
         </Btn>
-        <span className="k-hint">资料详情{value && ` · ${date(value.updated)} · v${value.version}`}</span>
+        <span className="k-hint">阅读原文</span>
         <Btn className="icon ml-auto" tip="关闭详情" onClick={close}>
           <X />
         </Btn>
       </div>
       {!value ? (
-        <p className="k-hint">{error || '正在读取…'}</p>
+        <div className="k-hint"><p>{error || '正在读取…'}</p>
+          {target.revision && error?.includes('版本已更新') && <Btn tip="单独查看最新版本" onClick={()=>props.open({id:target.id,latest:true})}>查看新版</Btn>}
+        </div>
       ) : (
         <Content
           key={[
@@ -119,7 +123,13 @@ export function Reader(props: ReaderProps) {
             target.code?.start,
             target.code?.end,
             target.query,
+            target.anchor,
           ].join(':')}
+          layout={width}
+          changeLayout={next=>{
+            setLayout(next)
+            void call('item.layout',{layout:next}).catch(()=>props.notify('阅读布局未能保存'))
+          }}
           data={value}
           {...props}
         />
@@ -127,12 +137,45 @@ export function Reader(props: ReaderProps) {
     </aside>
   )
 }
-function Content(props: ReaderProps & { data: Row }) {
+// A navigation entry can remember drafts and disclosure state in memory.
+// Only numeric coordinates for an explicit reading position cross the IPC.
+const states = new WeakMap<Row,Row>()
+function Content(props: ReaderProps & { data: Row; layout:string; changeLayout:(layout:string)=>void }) {
   const { data: d, call, open, refresh, notify } = props
+  const {target} = props
+  const [frame] = useState<Row>(() => {
+    const prev = states.get(target)
+    if(prev?.revision===d.selectedRevision && prev) return prev
+    const fresh = target.query || target.quote || target.anchor || target.segment!=null || target.code?.start
+    return {revision:d.selectedRevision,...(!fresh && d.reading),fresh}
+  })
+  const scroll = useRef<HTMLDivElement>(null)
+  const [details, detail] = useState(!!frame.details)
+  useLayoutEffect(()=>{
+    states.set(target, frame)
+    const node=scroll.current!
+    if (frame.top!=null) node.scrollTop=frame.top
+    let timer: ReturnType<typeof setTimeout> | undefined
+    function save(){
+      clearTimeout(timer)
+      if (frame.part==null || frame.fresh) return
+      void call('item.position',{id:d.id,revision:d.selectedRevision,part:frame.part,top:frame.top || 0}).catch(()=>{})
+    }
+    function remember(){
+      frame.top=Math.max(0,Math.round(node.scrollTop))
+      clearTimeout(timer)
+      timer=setTimeout(save,300)
+    }
+    node.addEventListener('scroll',remember)
+    return ()=>{
+      node.removeEventListener('scroll',remember)
+      save()
+    }
+  },[frame,call,d.id,d.selectedRevision,target])
   const [meta, set] = useState(false)
   const [analyze, showAnalysis] = useState(false)
   const old = d.selectedRevision !== d.revision
-  const [related, expand] = useState(false)
+  const [related, expand] = useState(!!frame.related)
   const links = useData(
     call,
     !old && !d.review && d.status === 'available' ? 'item.related' : '',
@@ -149,8 +192,36 @@ function Content(props: ReaderProps & { data: Row }) {
     refresh()
   }
   return (
-    <div className="scroll k-reading">
+    <div ref={scroll} className="scroll k-reading">
       <h2>{d.title}</h2>
+      <div className="k-inline">
+      <Btn tip="查看资料信息" aria-expanded={details} onClick={()=>detail(frame.details=!details)}><Info/>资料信息</Btn>
+      {!old && <Lifecycle {...props} />}
+      {!!links?.length && (
+        <Btn tip="查看关联资料" aria-expanded={related} onClick={() => expand(frame.related=!related)}>
+          <Network />
+          {d.code ? '调用与定义' : '关联资料'}
+        </Btn>
+      )}
+      </div>
+      {related &&
+        links?.map((item, j) => (
+          <Btn
+            key={j}
+            className="k-evidence"
+            tip={'查看关联原文「' + item.title + '」'}
+            onClick={() => open(item)}
+          >
+            <span>
+              {item.via} · {item.title} · {item.locator}
+            </span>
+          </Btn>
+        ))}
+      {details && <div className="k-info">
+      <div className="k-inline"><span className="k-hint">{date(d.updated)} · {d.selectedRevision.slice(0,8)}</span>
+      <select data-tip="设置本库阅读布局" aria-label="阅读布局" value={props.layout} onChange={e=>props.changeLayout(e.target.value)}>
+        <option value="auto">自动布局</option><option value="wide">宽屏阅读</option>
+      </select></div>
       <div className="k-inline">
         <Menu
           align="end"
@@ -177,32 +248,14 @@ function Content(props: ReaderProps & { data: Row }) {
           </Btn>
         )}
       </div>
-      {!!links?.length && (
-        <Btn tip="查看关联资料" aria-expanded={related} onClick={() => expand(!related)}>
-          <Network />
-          {d.code ? '调用与定义' : '关联资料'}
-        </Btn>
-      )}
-      {related &&
-        links?.map((item, j) => (
-          <Btn
-            key={j}
-            className="k-evidence"
-            tip={'查看关联原文「' + item.title + '」'}
-            onClick={() => open(item)}
-          >
-            <span>
-              {item.via} · {item.title} · {item.locator}
-            </span>
-          </Btn>
-        ))}
-      {!old && <Lifecycle {...props} />}
       {d.tags.length > 0 && (
         <p className="k-hint k-reading-tags scroll">{d.tags.map((t: Row) => '#' + t.label).join('　')}</p>
       )}
-      {old && <p className="k-hint">正在查看历史版本</p>}
       {!d.code && !!d.summary && !d.text.startsWith(d.summary) && <blockquote>{d.summary}</blockquote>}
-      <Original {...props} />
+      </div>}
+      {old && <p className="k-hint">正在查看历史版本。<Btn tip="单独查看最新版本" onClick={()=>open({id:d.id,latest:true})}>查看新版</Btn></p>}
+      {target.latest && <p className="k-hint">这是最新版本，不能作为旧回答的证据。</p>}
+      <Original {...props} frame={frame} />
       {meta && <TagEditor data={d} call={call} save={update} close={() => set(false)} />}
       {analyze && (
         <AnalyzeTags

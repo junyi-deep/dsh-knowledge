@@ -766,6 +766,20 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
       for (const sourceId of sources) sync.reinclude(l, sourceId)
       return i.items ? { items: results } : results[0]
     })
+  if (op === 'item.position') {
+    check([i.part,i.top].every(n=>Number.isSafeInteger(n) && n>=0 && n<=100_000_000),'阅读位置无效')
+    // A delayed scroll event must not recreate an expired version, update
+    // library sequence numbers or overwrite the position of its replacement.
+    s.run(`INSERT OR REPLACE INTO kb_reading
+      SELECT libraryId,id,revision,?,? FROM kb_versions WHERE libraryId=? AND id=? AND revision=?`,
+      i.part,i.top,l,required(i.id,512),required(i.revision,512))
+    return {}
+  }
+  if (op === 'item.layout') {
+    check(['auto','wide'].includes(i.layout),'阅读布局无效')
+    s.run('INSERT OR REPLACE INTO kb_layout VALUES(?,?)',l,i.layout)
+    return {}
+  }
   if (op === 'item.related') {
     s.paths.require('library', l)
     const row = s.row(l, i.id)

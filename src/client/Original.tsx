@@ -1,15 +1,19 @@
 import { formatInfo, waitingForImage, mediaNotice } from './upload'
-import { useEffect, useRef, useState, useMemo } from 'react'
+import { useLayoutEffect, useEffect, useRef, useState, useMemo } from 'react'
 import { ArrowLeft, ArrowRight, ExternalLink, RefreshCw, ScanText, Search, Copy } from 'lucide-react'
 import { Btn, Input, Modal } from '../ui'
 import { useSyntax, queryPattern } from './Syntax'
-import { Markup, type Passage } from './Markup'
+import { Excerpt } from './Excerpt'
+import { CopyText } from './CopyText'
+import { sections, pageAt, previewLimit, locatePassage, type Spot } from './sections'
 import { Processing, ImagePreview } from './Processing'
 import { WordHelp } from './Word'
 import { type Row, type Shared, Save, useData } from './common'
 
 type Props = Shared & {
   data: Row
+  frame: Row
+  open: (r:Row)=>void
   target: Row
   ask: (r: Row) => void
 }
@@ -18,7 +22,7 @@ export function Original(props: Props) {
 }
 
 const linesPerPage = 160
-function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
+function SourceLines({ data: d, target, ask, notify, call, epoch, frame }: Props) {
   const code = d.code
   const lines = useMemo(() => {
     const content: string[] = d.text.split(/\r?\n/)
@@ -26,6 +30,7 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
     return content
   }, [d.text])
   const [range, select] = useState(() => {
+    if(frame.range) return frame.range as {start:number;end:number}
     const location = target.locator?.match(/(?:第\s*|\bL)(\d+)(?:\s*[-–至]\s*L?(\d+))?\s*(?:行|\b)/)
     const query = (target.quote || target.query || '').split('\n')[0].trim().toLowerCase()
     const found =
@@ -39,10 +44,11 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
         : 0,
     }
   })
-  const [page, turn] = useState(Math.floor(Math.max(0, range.start - 1) / linesPerPage))
+  const [page, turn] = useState<number>(frame.part ?? Math.floor(Math.max(0, range.start - 1) / linesPerPage))
   const offset = page * linesPerPage
-  const [wrap, setWrap] = useState(false)
-  const [term, find] = useState<string>(target.query || '')
+  const [wrap, setWrap] = useState(!!frame.wrap)
+  const [term, find] = useState<string>(frame.term ?? target.query ?? '')
+  useLayoutEffect(()=>{Object.assign(frame,{part:page,range,term,wrap})},[frame,page,range,term,wrap])
   const matches = useMemo(() => {
     const pattern = queryPattern(term)
     if (!pattern) return []
@@ -63,7 +69,7 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
       return
     }
     anchor.current = range.start
-    if (marker.current) marker.current.scrollIntoView({ block: 'center' })
+    if (marker.current && (changed.current || frame.top==null)) marker.current.scrollIntoView({ block: 'center' })
     else if (changed.current) top.current?.scrollIntoView({ block: 'start' })
     changed.current = true
   }, [range, page])
@@ -297,66 +303,61 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
   )
 }
 
-// Preview a complete document across indexing boundaries (including pasted lines).
-// Large documents stay paginated. Citation offsets always refer to the original segment.
-const previewLimit = 64_000
-
-function Document({ data: d, target, call, ask, refresh, notify }: Props) {
+function Document({ data: d, target, call, ask, refresh, notify, frame, open }: Props) {
   const [processing, configure] = useState(false)
   const [ocr, recognize] = useState(false)
   const status = useData(call, ocr ? 'source.ocrStatus' : '', {})
-  const segments: Row[] = useMemo(
+  const original: Row[] = useMemo(
     () => (d.segments?.length ? d.segments : [{ text: d.text, location: '第 1 段' }]),
     [d],
   )
   const manual = !!d.managed
   const format = formatInfo(d.managed?.format || d.path || d.title)
   const markdown = format?.label === 'Markdown' || (d.sourceId === 'manual' && !manual && !d.path)
-  const whole = markdown && d.text.length <= previewLimit
-  const [part, turn] = useState<number>(() => {
-    if (segments[target.segment]) return target.segment
-    const q = (target.quote || target.query || '').toLowerCase()
-    const located = segments.findIndex((p) => p.location === target.locator)
-    return located >= 0
-      ? located
-      : Math.max(
-          0,
-          segments.findIndex((p) => p.text.toLowerCase().includes(q)),
-        )
-  })
-  const [raw, showRaw] = useState(false)
-  const current = segments[part]
-  const text: string = whole ? d.text : current.text
-  const previewable = markdown && text.length <= previewLimit
-  const preview = previewable && !raw
-  const [term, find] = useState<string>(target.query || '')
-  const [selected, select] = useState(() => {
-    const quote = target.quote || ''
-    const q = target.query || ''
-    const start = Number.isInteger(target.offset) ? target.offset : current.text.indexOf(quote)
-    if (quote && !current.text.startsWith(quote, start)) return
-    const local = q ? (quote || current.text).toLowerCase().indexOf(q.toLowerCase()) : -1
-    if (!quote && local < 0) return
-    return {
-      part,
-      start: (quote ? start : 0) + Math.max(0, local),
-      length: local < 0 ? quote.length : q.length,
+  const {pages:segments,headings} = useMemo(()=>sections(d.text, markdown, original),[d.text,markdown,original])
+  const [initial]=useState(()=>locatePassage(d,target,original,markdown,segments,headings))
+  const [part,turn] = useState<number>(segments[frame.part] ? frame.part : initial.part)
+  const [selected,select]=useState<Spot|undefined>(frame.initialized ? frame.selected : initial.hit)
+  const [term,find]=useState<string>(frame.term ?? target.query ?? '')
+  const [raw,showRaw]=useState(!!frame.raw)
+  const [outline,showOutline]=useState(false)
+  const [heading,jump]=useState<number|undefined>(initial.heading)
+  const [error,warn]=useState(initial.error || '')
+  const current=segments[part], text=current.text
+  const previewable=markdown && text.length<=previewLimit
+  const preview=previewable && !raw
+  const hit = selected?.part === part ? selected : undefined
+  const whole=markdown && segments.length===1
+  const content=useRef<HTMLDivElement>(null)
+  useLayoutEffect(()=>{Object.assign(frame,{initialized:true,part,selected,term,raw})},[frame,part,selected,term,raw])
+  function visit(offset:number) {
+    const page=pageAt(segments,offset)
+    turn(page)
+    jump(offset-segments[page].offset)
+    showOutline(false)
+    showRaw(false)
+    select(undefined)
+    warn('')
+  }
+  function navigate(href:string){
+    if (href.startsWith('#')) {
+      let name=''
+      try {name=decodeURIComponent(href.slice(1))} catch {}
+      const h=headings.find(h=>h.slug===name || h.title===name)
+      if(h) visit(h.offset)
+      else warn('未找到标题，请在本文中查找。')
+    } else warn('未找到可访问的资料。')
+  }
+  const first=useRef(true)
+  useLayoutEffect(()=>{
+    if(!hit && (!first.current || frame.top==null)){
+      if(heading!=null) content.current?.querySelector('[data-heading="'+heading+'"]')?.scrollIntoView({block:'center'})
+      else if(part || !first.current) content.current?.scrollIntoView({block:'start'})
     }
-  })
-  const hit = useMemo(() => {
-    if (!selected || (!whole && part !== selected.part)) return
-    let start = 0
-    if (whole) {
-      for (let i = 0; i <= selected.part; i++) {
-        start = text.indexOf(segments[i].text, start)
-        if (start < 0) return
-        if (i < selected.part) start += segments[i].text.length
-      }
-    }
-    return { start: start + selected.start, length: selected.length }
-  }, [selected, part, whole, text, segments])
+    first.current=false
+  },[part,heading])
   const matches = useMemo(() => {
-    const result: (Passage & { part: number })[] = []
+    const result: Spot[] = []
     if (!term.trim()) return result
     const q = term.toLowerCase()
     for (const [part, s] of segments.entries()) {
@@ -381,11 +382,10 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
     turn(next.part)
     select(next)
   }
-  const content = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (hit) content.current?.querySelector('mark')?.scrollIntoView({ block: 'center' })
-    else if (part) content.current?.scrollIntoView({ block: 'nearest' })
-  }, [part, hit, preview])
+  function changePart(page:number){jump(undefined);turn(page);select(undefined);warn('')}
+  const line = markdown && hit ? d.text.slice(0,current.offset+hit.start).split('\n').length : 0
+  const sentence=hit ? text.slice(text.lastIndexOf('\n',hit.start-1)+1,text.indexOf('\n',hit.start+hit.length)<0?undefined:text.indexOf('\n',hit.start+hit.length)) : ''
+  const source=[d.title, line ? '第 '+line+' 行' : current.location, d.selectedRevision.slice(0,8)].join(' · ')
   const old = d.revision !== d.selectedRevision
   const media = format?.media
   const restricted = !!target.searchContext?.noExternal
@@ -649,7 +649,7 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
                     tip="上一段原文"
                     disabled={!part}
                     disabledReason="已是第一段"
-                    onClick={() => turn(part - 1)}
+                    onClick={() => changePart(part - 1)}
                   >
                     <ArrowLeft />
                   </Btn>
@@ -665,7 +665,7 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
                         defaultValue={part + 1}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && segments[e.currentTarget.valueAsNumber - 1])
-                            turn(e.currentTarget.valueAsNumber - 1)
+                            changePart(e.currentTarget.valueAsNumber - 1)
                         }}
                       />{' '}
                       / {segments.length}
@@ -676,12 +676,13 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
                     tip="下一段原文"
                     disabled={part >= segments.length - 1}
                     disabledReason="已是最后一段"
-                    onClick={() => turn(part + 1)}
+                    onClick={() => changePart(part + 1)}
                   >
                     <ArrowRight />
                   </Btn>
                 </>
               )}
+              {!!headings.length && <Btn tip="查看标题目录" aria-expanded={outline} onClick={()=>showOutline(!outline)}>目录</Btn>}
               {previewable && (
                 <Btn tip={preview ? '查看 Markdown 源码' : '预览 Markdown'} onClick={() => showRaw(!raw)}>
                   {preview ? '查看源码' : '预览'}
@@ -690,22 +691,13 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
               {markdown && !previewable && <span className="k-hint">本段较长，仅显示源码</span>}
             </div>
           </div>
-          <div ref={content}>
-            {preview ? (
-              <Markup text={text} hit={hit} />
-            ) : (
-              <pre className="k-pre k-original">
-                {!hit ? (
-                  text
-                ) : (
-                  <>
-                    {text.slice(0, hit.start)}
-                    <mark>{text.slice(hit.start, hit.start + hit.length)}</mark>
-                    {text.slice(hit.start + hit.length)}
-                  </>
-                )}
-              </pre>
-            )}
+          {outline && <select className="k-code-symbol" aria-label="跳转到标题" data-tip="跳转到文档标题" value="" onChange={e=>visit(Number(e.target.value))}>
+            <option disabled value="">跳转到标题</option>{headings.map(h=><option value={h.offset} key={h.offset}>{h.title}</option>)}
+          </select>}
+          {error && <p role="status" className="k-danger">{error}</p>}
+          {!!sentence && <div className="k-inline"><CopyText text={sentence}/><CopyText text={sentence} source={source}/></div>}
+          <div ref={content} className="k-passage">
+            <Excerpt text={text} hit={hit} preview={preview} navigate={navigate} restricted={restricted} />
           </div>
         </>
       )}
