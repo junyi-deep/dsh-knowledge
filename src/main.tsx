@@ -4,7 +4,7 @@ import { Library, ChevronDown, Tags, Download, FileText, RefreshCw } from 'lucid
 import { Btn, Menu } from './ui'
 import { ensureTips } from './tooltip.js'
 import { ConversationGrant } from './client/ConversationGrant'
-import { SessionScope } from './client/session'
+import { SessionScope, entries, useScope } from './client/session'
 import { TagEditor, AnalyzeTags } from './client/Tags'
 import { Filter, type Call, type Row } from './client/common'
 import { seed, snapshot } from './catalog'
@@ -35,33 +35,25 @@ const choices = seed.flatMap((book) => {
   ]
 })
 const key = (row: Row) => JSON.stringify([row.libraryId, row.kind, row.id])
-type Doc = (typeof seed)[number]['documents'][number]
-function Demo() {
-  const anchor = useRef<HTMLButtonElement>(null)
-  const [books, setBooks] = useState(seed)
-  const [active, choose] = useState(books[0].id)
-  const [query, search] = useState('')
-  const [label, filter] = useState('')
-  const [dialog, open] = useState('')
-  const [picks, setPicks] = useState<Row[]>([])
-  const [strict, setStrict] = useState(false)
-  const [id, read] = useState('')
-  const [status, notify] = useState('')
-  const book = books.find((b) => b.id === active)!
-  const docs = book.documents
-  const tags = [...new Set(docs.flatMap((d) => d.tags))]
-  const items = docs.filter(
-    (d) =>
-      (!label || d.tags.includes(label)) &&
-      normalized([d.name, d.source, ...d.tags, d.text].join(' ')).includes(normalized(query)),
-  )
-  const doc = items.find((d) => d.id === id) || items[0]
-  const close = () => open('')
-  function update(edit: (doc: Doc) => Doc) {
-    setBooks(books.map((b) => (b.id === active ? { ...b, documents: b.documents.map(edit) } : b)))
-  }
+// The offline picker reads back each selection immediately, before React re-renders.
+function demoSession() {
+  let picks: Row[] = []
+  let strict = false
+  let version = 0
   const call: Call = async (op, input = {}) => {
     const matches = (text: string) => normalized(text).includes(normalized(input.query || ''))
+    const sources = (id: string) => choices.filter((c) => c.kind === 'source' && c.libraryId === id)
+    if (op === 'grant.choices' && input.kind === 'tree') {
+      const items: Row[] = []
+      for (const library of choices.filter((c) => c.kind === 'library')) {
+        const children = sources(library.id).filter((c) => matches(c.name) || matches(library.name))
+        if (!children.length && !matches(library.name)) continue
+        items.push({ ...library, matches: children.length })
+        if (input.query ? !input.collapsed.includes(library.id) : input.expanded.includes(library.id))
+          items.push(...children)
+      }
+      return { items, total: items.length }
+    }
     if (op === 'grant.choices') {
       const items = choices.filter(
         (choice) => choice.kind === input.kind && (matches(choice.name) || matches(choice.libraryName)),
@@ -69,7 +61,7 @@ function Demo() {
       return { items, total: items.length }
     }
     if (op === 'grant.session' || op === 'grant.summary') {
-      const grants = books.flatMap(({ id: libraryId, name }) => {
+      const grants = seed.flatMap(({ id: libraryId, name }) => {
         const picked = picks.filter((p) => p.libraryId === libraryId)
         return picked.length ? [{ libraryId, name, picked, raw: {}, focus: picked.some((p) => p.focus) }] : []
       })
@@ -87,26 +79,88 @@ function Demo() {
         grants,
         strict,
         count,
-        libraries: books,
+        libraries: seed,
+        version,
         tools: count ? ['knowledge_search', 'knowledge_read'] : [],
       }
     }
     if (op === 'grant.pick') {
       const next = new Map((input.clear ? [] : picks).map((p) => [key(p), p]))
-      for (const { libraryId, changes } of input.groups || []) {
+      const bulk = input.bulk
+      const groups = bulk
+        ? [
+            {
+              libraryId: bulk.libraryId,
+              changes: sources(bulk.libraryId)
+                .filter(
+                  (c) =>
+                    !bulk.query ||
+                    normalized(c.name).includes(normalized(bulk.query)) ||
+                    normalized(c.libraryName).includes(normalized(bulk.query)),
+                )
+                .map((item) => ({
+                  item,
+                  add: bulk.add,
+                  focus: true,
+                  action: bulk.exclude ? 'exclude' : 'choose',
+                })),
+            },
+          ]
+        : input.groups
+      for (const { libraryId, changes } of groups || []) {
+        const parent = picks.find((p) => p.libraryId === libraryId && p.kind === 'library')
+        if (parent && changes.some((c: Row) => c.action === 'exclude')) {
+          next.delete(key(parent))
+          for (const child of sources(libraryId)) {
+            if (next.has(key(child)) || changes.some((c: Row) => c.item.id === child.id)) continue
+            next.set(key(child), { ...child, added: true, code: parent.code, focus: parent.focus })
+          }
+          continue
+        }
         for (const { item, add, focus } of changes) {
           const id = key({ ...item, libraryId })
           const choice = choices.find((c) => key(c) === id)
           if (!choice) throw Error('请重新选择示例资料')
-          if (add) next.set(id, { ...choice, code: item.code, focus })
+          if (add) next.set(id, { ...choice, added: true, code: item.code, focus })
           else next.delete(id)
         }
       }
-      setPicks([...next.values()])
-      if (input.strict !== undefined) setStrict(input.strict)
-      notify(next.size ? '已保存示例会话的选择' : '已清空示例会话的选择')
-      return { version: 1 }
+      picks = [...next.values()]
+      strict = input.clear ? false : (input.strict ?? strict)
+      return { version: ++version }
     }
+    throw Error('示例不支持此操作')
+  }
+  return new SessionScope(call, 'demo')
+}
+
+type Doc = (typeof seed)[number]['documents'][number]
+function Demo() {
+  const anchor = useRef<HTMLButtonElement>(null)
+  const [books, setBooks] = useState(seed)
+  const [active, choose] = useState(books[0].id)
+  const [query, search] = useState('')
+  const [label, filter] = useState('')
+  const [dialog, open] = useState('')
+  const [session] = useState(demoSession)
+  const picks = entries(useScope(session).snapshot)
+  const [id, read] = useState('')
+  const [status, notify] = useState('')
+  const book = books.find((b) => b.id === active)!
+  const docs = book.documents
+  const tags = [...new Set(docs.flatMap((d) => d.tags))]
+  const items = docs.filter(
+    (d) =>
+      (!label || d.tags.includes(label)) &&
+      normalized([d.name, d.source, ...d.tags, d.text].join(' ')).includes(normalized(query)),
+  )
+  const doc = items.find((d) => d.id === id) || items[0]
+  const close = () => open('')
+  function update(edit: (doc: Doc) => Doc) {
+    setBooks(books.map((b) => (b.id === active ? { ...b, documents: b.documents.map(edit) } : b)))
+  }
+  const call: Call = async (op, input = {}) => {
+    const matches = (text: string) => normalized(text).includes(normalized(input.query || ''))
     if (op === 'tag.list') return { presets, items: tags.filter(matches).map((label) => ({ label })) }
     if (op === 'tag.analyze') {
       const dictionary = new Map(tags.map((t) => [normalized(t), t]))
@@ -159,7 +213,12 @@ function Demo() {
         <Btn tip="导出当前示例库的离线快照" className="icon" onClick={download}>
           <Download />
         </Btn>
-        <Btn ref={anchor} className="primary" tip="配置会话知识库" onClick={() => open('grant')}>
+        <Btn
+          ref={anchor}
+          className="primary"
+          tip="配置会话知识库"
+          onClick={() => open(dialog === 'grant' ? '' : 'grant')}
+        >
           会话知识库{picks.length ? ' · ' + picks.length : ''}
         </Btn>
       </header>
@@ -242,9 +301,7 @@ function Demo() {
         <span>离线示例 · 刷新后重置</span>
         <span role="status">{status}</span>
       </footer>
-      {dialog === 'grant' && (
-        <ConversationGrant session={new SessionScope(call, 'demo')} close={close} anchor={anchor} />
-      )}
+      {dialog === 'grant' && <ConversationGrant session={session} close={close} anchor={anchor} />}
       {dialog === 'analysis' && <AnalyzeTags call={call} close={close} notify={notify} refresh={() => {}} />}
       {dialog === 'tags' && doc && (
         <TagEditor
