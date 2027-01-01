@@ -105,7 +105,7 @@ function SourceLines({ data: d, target, ask, notify, call, epoch }: Props) {
         {code.remote && ' · ' + String(code.remote).slice(0, 12)}
       </p>
       <div className="k-inline">
-        {current && d.status === 'available' && (
+        {current && !d.review && d.status === 'available' && (
           <Btn tip="针对这份源码提问" className="primary" onClick={() => ask(d)}>
             <Search />
             问本文
@@ -343,8 +343,9 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
   }, [part, position, preview])
   const old = d.revision !== d.selectedRevision
   const media = format?.media
+  const restricted = !!target.searchContext?.noExternal
   const image = format?.image
-  const usable = d.status === 'available' && !old
+  const usable = d.status === 'available' && !d.review && !old
   const input = { id: d.sourceId, docId: d.id, revision: d.revision }
   const partial = d.extraction?.emptyPages || []
   const [problem, report] = useState<{ id: string; error: string }>()
@@ -417,14 +418,18 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
       {media && !old && (
         <>
           <div className="k-inline">
-            <Btn
-              tip="检查此资料的提取质量与图片处理任务"
-              aria-expanded={processing}
-              onClick={() => configure((v) => !v)}
-            >
-              <ScanText />
-              提取与图片
-            </Btn>
+            {restricted ? (
+              <span className="k-hint">本次禁止外发，不可发起图片模型任务。</span>
+            ) : (
+              <Btn
+                tip="检查此资料的提取质量与图片处理任务"
+                aria-expanded={processing}
+                onClick={() => configure((v) => !v)}
+              >
+                <ScanText />
+                提取与图片
+              </Btn>
+            )}
             {d.extraction?.pageCount > 0 && (
               <span className="k-hint">
                 {d.extraction.textPages}/{d.extraction.pageCount} 页有文字
@@ -467,7 +472,9 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
             }
             auto={image}
           />
-          {processing && <Processing call={call} sourceId={d.sourceId} docId={d.id} refresh={refresh} />}
+          {!restricted && processing && (
+            <Processing call={call} sourceId={d.sourceId} docId={d.id} refresh={refresh} />
+          )}
         </>
       )}
       {d.extraction?.warning && (
@@ -505,7 +512,8 @@ function Document({ data: d, target, call, ask, refresh, notify }: Props) {
       )}
       {!old && (!usable || d.pending || partial.length > 0) && (
         <div className="k-inline">
-          {(!image || d.status === 'missing') &&
+          {!(restricted && media) &&
+            (!image || d.status === 'missing') &&
             !['queued', 'running', 'paused', 'failed'].includes(d.mediaState) &&
             (manual || d.sourceId !== 'manual') && (
               <Save tip="重新提取此份资料" className="" run={() => recover()}>

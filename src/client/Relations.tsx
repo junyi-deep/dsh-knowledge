@@ -45,18 +45,28 @@ const modes = {
   combined: '联合图谱',
 }
 const icons = { concept: NetworkIcon, docs: Files, source: Database, code: GitBranch, combined: Layers }
-export function RelationModes({ mode, change }: { mode: MapMode; change: (v: MapMode) => void }) {
+export function RelationModes({
+  mode,
+  change,
+  available,
+}: {
+  available?: Row
+  mode: MapMode
+  change: (v: MapMode) => void
+}) {
   return (
     <div className="kr-tabs k-bar">
-      {(Object.keys(modes) as MapMode[]).map((k) => {
-        const Icon = icons[k]
-        return (
-          <Btn key={k} tip={'查看' + modes[k]} aria-pressed={mode === k} onClick={() => change(k)}>
-            <Icon />
-            {modes[k]}
-          </Btn>
-        )
-      })}
+      {(Object.keys(modes) as MapMode[])
+        .filter((k) => k === mode || available?.[k])
+        .map((k) => {
+          const Icon = icons[k]
+          return (
+            <Btn key={k} tip={'查看' + modes[k]} aria-pressed={mode === k} onClick={() => change(k)}>
+              <Icon />
+              {modes[k]}
+            </Btn>
+          )
+        })}
     </div>
   )
 }
@@ -67,7 +77,7 @@ type Props = Shared & {
   reading: boolean
   focus: (value: boolean) => void
   open: (r: Row) => void
-  ask: (name: string) => void
+  ask: (name: string, context: Row) => void
   upload: () => void
   source: (id: string) => void
 }
@@ -229,8 +239,17 @@ function Inspector({
             {node.degree} 条关系
           </p>
           <div className="kr-actions">
-            {node.kind === 'concept' && (
-              <Btn className="primary" tip={'询问概念 ' + node.name} onClick={() => ask(node.name)}>
+            {node.kind === 'concept' && !!node.evidence?.length && (
+              <Btn
+                className="primary"
+                tip={'询问概念 ' + node.name}
+                onClick={() =>
+                  ask(node.name, {
+                    concept: node.id,
+                    pins: node.evidence?.map(({ id, revision }) => ({ id, revision })),
+                  })
+                }
+              >
                 <MessageCircle />
                 问这个概念
               </Btn>

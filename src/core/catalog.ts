@@ -19,7 +19,7 @@ import { canLaunch } from '../sync/details.ts'
 import { relevance, retrievalSettings, saveRetrieval, rerank, type Ranker } from './relevance.ts'
 import type { SearchArgs } from '../search/index.ts'
 import { recordCode, codeMeta, candidates, codePassage, blend } from './code-search.ts'
-import { codeTerms } from './code-terms.ts'
+import { alternatives, codeTerms } from './code-terms.ts'
 import type { CodeGraphIndex } from './code-graph.ts'
 import type { Source } from '../sync/types.ts'
 import { localRef } from '../search/managed.ts'
@@ -65,6 +65,14 @@ export const filterSchema = z.object({
   sourceId: z.string().optional(),
   kind: z.literal('doc').default('doc'),
   state: z.enum(['all', 'recent', 'untagged']).default('all'),
+})
+const searchFilter = filterSchema.pick({
+  sourceId: true,
+  projectId: true,
+  content: true,
+  format: true,
+  updatedSince: true,
+  tags: true,
 })
 type SearchEngine = {
   initialize(id: string): void
@@ -557,14 +565,10 @@ export class Catalog {
     }
     return this.selectRows(i, '', false)
   }
-  private selectRows(i: Row, table: string, fts: boolean) {
-    const s = this.s,
-      l = i.libraryId,
-      lib = s.lib(l)
+  private conditions(i: Row) {
+    const l = i.libraryId
     const filter = filterSchema.parse(i)
     const { kind, tags, state, sourceId } = filter
-    const n = pageSize(i.limit),
-      pg = s.cursor(i, 'browse', lib.seq)
     const where = ['p.libraryId=?', 'p.kind=?'],
       args: any[] = [l, kind]
     if (i.content === 'code' || i.content === 'docs')
@@ -609,6 +613,15 @@ export class Catalog {
       where.push('p.id IN (SELECT value FROM json_each(?))')
       args.push(JSON.stringify(i.ids))
     }
+    return { filter, where, args }
+  }
+  private selectRows(i: Row, table: string, fts: boolean) {
+    const s = this.s,
+      l = i.libraryId,
+      lib = s.lib(l)
+    const { filter, where, args } = this.conditions(i)
+    const n = pageSize(i.limit),
+      pg = s.cursor(i, 'browse', lib.seq)
     for (const term of filter.query.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12)) {
       const full = fts && Array.from(term).length >= 3
       const search = full ? 'kb_fts MATCH ?' : '(instr(lower(body),?) OR instr(lower(title),?))'
@@ -808,6 +821,7 @@ export class Catalog {
     localOnly = false,
     blockExternal = false,
     verifyScope?: () => void,
+    panel?: { noExternal: boolean; group: boolean; exact?: boolean },
   ) {
     const s = this.s
     s.paths.require('library', l)
@@ -826,15 +840,17 @@ export class Catalog {
     // A symbol, path or error identifier must still exist in this version.
     // Similar-looking words in unrelated files cannot answer such a lookup.
     const precise =
-      hasCode &&
-      /^[A-Za-z_./$][A-Za-z0-9_./:$-]*$/.test(query) &&
-      (/[0-9_./:$-]|[a-z][A-Z]/.test(query) || /^[A-Z]{3,}$/.test(query))
+      panel?.exact ||
+      (!!panel && /(?:[/\\]|\.[a-z0-9]{1,12}$)/i.test(query) && !/\s/.test(query)) ||
+      ((hasCode || !!panel) &&
+        /^[A-Za-z_./$][A-Za-z0-9_./:$-]*$/.test(query) &&
+        (/[0-9_./:$-]|[a-z][A-Z]/.test(query) || /^[A-Z]{3,}$/.test(query)))
     if (
       !localOnly &&
       config?.enabled &&
       config.includeRaw &&
       !precise &&
-      ((!hasCode && !blockExternal) || managed)
+      ((!hasCode && !blockExternal && !panel?.noExternal) || managed)
     ) {
       try {
         const engineOptions: SearchArgs = {
@@ -843,6 +859,7 @@ export class Catalog {
           raw: true,
           limit: Math.min(100, settings.candidates),
           beforeQuery: verifyScope,
+          allowed: panel && scope?.docIds ? new Set(scope.docIds) : undefined,
           mode: requested,
           settings,
         }
@@ -984,15 +1001,33 @@ export class Catalog {
       }
     }
 
+    // A partial text match cannot stand in for a different numbered item.
+    const numbers = panel && query.match(/(?<![a-z0-9])\d{2,}(?![a-z0-9])/gi)
     const qualified: Row[] = []
     for (const hit of ranked) {
+      if (
+        panel?.exact &&
+        ![hit.name, hit.quote, hit.code?.path].some((text) =>
+          text?.toLowerCase().includes(query.toLowerCase()),
+        )
+      )
+        continue
+      if (
+        numbers &&
+        !numbers.every((number) =>
+          new RegExp('(?<![0-9])' + number + '(?![0-9])').test(
+            [hit.name, hit.quote, hit.code?.path, ...hit.tags].join(' '),
+          ),
+        )
+      )
+        continue
       const support = coverage(hit)
       if (settings.filter && support < settings.minimum) continue
       const { alias, proxyMatch, similarity, semanticMatch, ...publicHit } = hit
       qualified.push({ ...publicHit, score: hit.score + support / 5 })
     }
     const filtered = ranked.length - qualified.length
-    const useModel = settings.rerank && !localOnly
+    const useModel = settings.rerank && !localOnly && !panel?.noExternal
     // Group only after resolving the user's current scope. Keep separate
     // passages from one document, and keep source code path-sensitive.
     const groups = new Map<string, Map<string, Row>>()
@@ -1010,7 +1045,21 @@ export class Catalog {
       const group = groups.get(items.get(hit.id)?.digest)
       if (!hit.code && group && group.size > 1) hit.origins = [...group.values()]
     }
-    const pool = blend(unique, Math.min(settings.candidates, Math.max(n, useModel ? settings.window : 0)))
+    // A document occupies one result slot. Preserve distinct passages for
+    // local expansion without sending the same material through reranking twice.
+    const first = new Map<string, Row>()
+    const merged = panel?.group
+      ? unique.filter((hit) => {
+          const lead = first.get(hit.id)
+          if (!lead) {
+            first.set(hit.id, hit)
+            return true
+          }
+          ;(lead.more ??= []).push(hit)
+          return false
+        })
+      : unique
+    const pool = blend(merged, Math.min(settings.candidates, Math.max(n, useModel ? settings.window : 0)))
     let selected = pool
     let reranked = false
     if (useModel && pool.length && this.ranker) {
@@ -1038,9 +1087,39 @@ export class Catalog {
       const row = s.row(l, hit.id)
       return row.status === 'available' && !row.review && row.revision === hit.revision
     })
-    for (const id of new Set(visible.map((hit) => hit.id)))
-      s.run('UPDATE kb_lifecycle SET used=? WHERE libraryId=? AND id=?', Date.now(), l, id)
+    if (!panel)
+      for (const id of new Set(visible.map((hit) => hit.id)))
+        s.run('UPDATE kb_lifecycle SET used=? WHERE libraryId=? AND id=?', Date.now(), l, id)
     return { mode, warning, filtered, reranked, items: visible }
+  }
+  // Panel filters intersect. The resulting document scope is shared by
+  // keyword, symbol, graph and semantic candidates before final ranking.
+  searchScope(l: string, input: Row, ids?: string[]) {
+    const range = searchFilter.parse(input)
+    if (
+      !ids &&
+      !range.sourceId &&
+      !range.projectId &&
+      !range.content &&
+      !range.format &&
+      !range.updatedSince &&
+      !range.tags.length
+    )
+      return
+    const { where, args } = this.conditions({
+      libraryId: l,
+      ...range,
+      onlyAvailable: true,
+      verified: true,
+      ids,
+    })
+    const docIds = this.s
+      .all(
+        `SELECT p.id FROM kb_items p JOIN kb_lifecycle a USING(libraryId,id) WHERE ${where.join(' AND ')}`,
+        ...args,
+      )
+      .map((p) => p.id as string)
+    return { docIds, includeCode: true }
   }
   async lookup(
     l: string,
@@ -1049,51 +1128,50 @@ export class Catalog {
     signal: AbortSignal,
     docId?: string,
     localOnly = false,
-    projectId?: string,
+    input: Row = {},
+    noExternal = false,
   ) {
-    // Panel-only selection. Resolve the actual files before ranking so another
-    // project's matches cannot take this project's result slots.
-    if (projectId) {
-      const selected = required(projectId, 64)
-      const sequence = this.s.lib(l).seq
-      const verify = () => {
-        signal?.throwIfAborted()
-        if (this.s.lib(l).seq !== sequence) fail('项目已变化，请重新搜索', 'REVOKED')
-      }
-      const docIds = this.s
-        .all(
-          `SELECT p.id FROM kb_projects pr JOIN kb_items p USING(libraryId,id,sourceId)
-        JOIN sync_sources a ON a.libraryId=p.libraryId AND a.id=p.sourceId
-        WHERE pr.libraryId=? AND pr.projectId=? AND p.status='available' AND p.review=0 AND a.deleted=0`,
-          l,
-          selected,
-        )
-        .map((p) => p.id)
-        .filter((id) => !docId || id === docId)
-      if (!docIds.length) fail('没有可用的项目资料，请重新选择')
-      const docs = await this.search(
-        l,
-        query,
-        n,
-        signal,
-        true,
-        { docIds, includeCode: true },
-        localOnly,
-        true,
-        verify,
-      )
-      verify()
-      return docs
+    expireDue(this)
+    const range = searchFilter.parse(input)
+    const scope = this.searchScope(l, range, docId ? [docId] : undefined)
+    const sequence = this.s.lib(l).seq
+    const verify = () => {
+      signal.throwIfAborted()
+      if (this.s.lib(l).seq !== sequence) fail('资料或设置已变化，请重新搜索', 'REVOKED')
     }
-    return this.search(
+    if (scope && !scope.docIds.length)
+      return { items: [], warning: '', mode: 'local', range, emptyScope: true }
+    const phrase = query
+      .match(/^(?:"(.+)"|“(.+)”|「(.+)」)$/)
+      ?.slice(1)
+      .find(Boolean)
+      ?.trim()
+    const panel = { noExternal, group: !docId, exact: !!phrase }
+    const docs = await this.search(
       l,
-      query,
+      phrase || query,
       n,
       signal,
       true,
-      docId ? { docIds: [docId], includeCode: true } : undefined,
+      scope,
       localOnly,
+      !!scope,
+      verify,
+      panel,
     )
+    verify()
+    // Fallback never resends the query or pays for a second rerank.
+    if (!phrase && !docs.items.length && !docs.reranked && !/^[A-Z0-9_]+$/.test(query)) {
+      for (const term of alternatives(query)) {
+        const other = await this.search(l, term, n, signal, true, scope, true, true, verify, {
+          ...panel,
+          exact: true,
+        })
+        verify()
+        if (other.items.length) return { ...other, range, matched: term, warning: docs.warning }
+      }
+    }
+    return { ...docs, range, matched: phrase }
   }
   async agent(op: string, i: Row, actor: Actor, signal?: AbortSignal) {
     expireDue(this)
