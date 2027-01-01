@@ -35,14 +35,18 @@ async function lockDestination(root) {
 }
 await runSession(
   [
-    async function preparation({ fixture, page, click, button, shot }) {
+    async function preparation({ fixture, page, click, button, shot, field }) {
       const composer = page.locator('[data-composer-input=true]').first()
       const draft = '稍后再问，先保留这段草稿。'
       await composer.fill(draft)
       await click('配置当前会话的知识库')
       const setup = page.getByRole('heading', { name: '准备知识库组件', exact: true })
       await setup.waitFor()
-      assert.equal(await page.getByRole('tab', { name: '知识库' }).count(), 0)
+      assert.equal(await field('搜索知识库、来源或路径').count(), 0)
+      await button('下载并安装知识库组件').waitFor()
+      const description = await page.getByRole('dialog').filter({ has: setup }).innerText()
+      assert.match(description, /需下载 [0-9.]+ MiB.*预留 [0-9.]+ MiB/)
+      assert.match(description, /授权.*自动修复/)
       await shot('components-composer')
       await page.keyboard.press('Escape')
       await setup.waitFor({ state: 'hidden' })
@@ -80,10 +84,10 @@ await runSession(
       assert(await opened.isVisible(), await page.locator('.dsk-root').first().innerText())
       assert.equal(await setup.count(), 0)
     },
-    async function restart({ fixture, page, click, button }) {
+    async function restart({ fixture, page, click, field, button }) {
       await click('配置当前会话的知识库')
-      await button('保存选择').waitFor({ timeout: 30000 })
-      const query = page.getByRole('dialog').last().getByRole('textbox').first()
+      const query = field('搜索知识库、来源或路径')
+      await query.waitFor({ timeout: 30000 })
       await query.fill('草稿 ORBIT327')
       const home = join(fixture.state, 'knowledge', 'web')
       const model = readdirSync(home, { recursive: true }).find((path) => path.endsWith('model.safetensors'))
@@ -91,9 +95,12 @@ await runSession(
       const file = join(home, model)
       renameSync(file, file + '.off')
       await page.getByRole('heading', { name: '准备知识库组件', exact: true }).waitFor({ timeout: 6000 })
-      assert.equal(await button('保存选择').count(), 0)
+      assert.equal(await query.count(), 0)
+      await button('下载并安装知识库组件').waitFor()
+      await page.getByText(/需下载 86\.7 MiB/).waitFor()
       renameSync(file + '.off', file)
-      await button('保存选择').waitFor({ timeout: 30000 })
+      await click('重新检测本机组件')
+      await query.waitFor({ timeout: 30000 })
       assert.equal(await query.inputValue(), '草稿 ORBIT327')
     },
   ],
