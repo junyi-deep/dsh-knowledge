@@ -2,9 +2,15 @@ import { useRef, useState, useSyncExternalStore } from 'react'
 import { Plus } from 'lucide-react'
 import { Btn } from '../ui'
 import { fileTypes, importFile, recordBatch } from './upload'
-import type { Call, Row } from './common'
+import { Save, type Call, type Row } from './common'
 
-type Transfer = { control?: AbortController; progress?: string; issues?: string[]; tick: number }
+type Transfer = {
+  removed?: Row[]
+  control?: AbortController
+  progress?: string
+  issues?: string[]
+  tick: number
+}
 const idle: Transfer = { tick: 0 }
 const queues = new WeakMap<Call, Map<string, Transfer>>()
 const listeners = new Set<() => void>()
@@ -33,7 +39,7 @@ export function SessionUpload({
 }) {
   const [target, choose] = useState('')
   const picker = useRef<HTMLInputElement>(null)
-  const { progress, issues, control } = useTransfer(call, sessionId)
+  const { progress, issues, control, removed } = useTransfer(call, sessionId)
   const libraryId = target || snapshot.target
   const ambiguous = snapshot.libraries.length > 1 && !libraryId
   async function add(files: File[]) {
@@ -41,11 +47,18 @@ export function SessionUpload({
     queues.set(call, jobs)
     if (jobs.get(sessionId)?.control) return
     const errors: string[] = []
+    const trash = [...(removed || [])]
     const control = new AbortController()
     const signal = control.signal
     let tick = jobs.get(sessionId)?.tick || 0
     const publish = (progress?: string) => {
-      jobs.set(sessionId, { control: progress ? control : undefined, progress, issues: [...errors], tick })
+      jobs.set(sessionId, {
+        control: progress ? control : undefined,
+        progress,
+        issues: [...errors],
+        tick,
+        removed: trash,
+      })
       for (const update of listeners) update()
     }
     publish('正在添加…')
@@ -71,6 +84,11 @@ export function SessionUpload({
             onProgress: (n) => publish(`${index + 1}/${files.length} · ${n}%`),
           })
           signal.throwIfAborted()
+          if (result.status === 'deleted') {
+            if (!trash.some((p) => p.id === result.id && p.libraryId === library.id))
+              trash.push({ ...result, libraryId: library.id })
+            continue
+          }
           if (result.selectionVersion == null) throw Error('已入库，请在会话中重新选择')
           expectedRevision = result.selectionVersion
           tick++
@@ -143,6 +161,35 @@ export function SessionUpload({
           </>
         )}
       </div>
+      {!control &&
+        removed?.map((p) => (
+          <div className="k-inline" key={p.libraryId + p.id}>
+            <span>回收站 · {p.title}</span>
+            <Save
+              tip={'恢复并仅将「' + p.title + '」关联当前会话'}
+              run={async () => {
+                await call('import.restore', {
+                  id: p.id,
+                  libraryId: p.libraryId,
+                  expectedRevision: p.version,
+                  sessionId,
+                  expectedSelection: snapshot.version,
+                })
+                const jobs = queues.get(call),
+                  current = jobs?.get(sessionId)
+                if (current)
+                  jobs?.set(sessionId, {
+                    ...current,
+                    removed: current.removed?.filter((r) => r !== p),
+                    tick: current.tick + 1,
+                  })
+                for (const update of listeners) update()
+              }}
+            >
+              恢复并关联
+            </Save>
+          </div>
+        ))}
       {!control && !!snapshot.unfinished?.length && (
         <section aria-label="会话尚未接收的文件" className="scroll k-upload-issues">
           <b>请重新选择未接收的文件</b>

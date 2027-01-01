@@ -335,7 +335,9 @@ class KnowledgeHost extends TypertRemoteService {
     const control = AbortSignal.any([this.lifetime, peer.signal, ...(signal ? [signal] : [])])
     const { op, input } = request
     const change = op === 'grant.pick' || op === 'grant.set' || op === 'grant.batch'
-    const uploading = (op === 'import.begin' || op === 'import.finish') && typeof input.sessionId === 'string'
+    const uploading =
+      (op === 'import.begin' || op === 'import.finish' || op === 'import.restore') &&
+      typeof input.sessionId === 'string'
     if (op.startsWith('system.') || op.startsWith('knowledge_') || op === 'grant.check')
       return { ok: false, code: 'FORBIDDEN', error: '此操作仅限宿主内部使用' }
     try {
@@ -372,7 +374,7 @@ class KnowledgeHost extends TypertRemoteService {
     } finally {
       if (
         uploading &&
-        op === 'import.finish' &&
+        (op === 'import.finish' || op === 'import.restore') &&
         typeof input.sessionId === 'string' &&
         !this.lifetime.aborted
       )

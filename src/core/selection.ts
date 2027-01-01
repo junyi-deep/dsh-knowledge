@@ -506,7 +506,8 @@ export function documentChoices(s: Store, i: Row) {
 
 // Replacing the upstream location or branch must not transfer a single-file
 // exception to the new material. A rename or schedule edit keeps its identity.
-export function forgetReplacedSource(s: Store, l: string, id: string) {
+export function forgetReplacedSource(s: Store, l: string, id: string, preview = false) {
+  const affected: unknown[] = []
   // Remove direct grants as well as picks. Whole-library and tag scopes
   // continue to follow their own rules. Never promote a narrowed manager.
   const narrow = (serialized: string) => {
@@ -523,6 +524,10 @@ export function forgetReplacedSource(s: Store, l: string, id: string) {
   for (const row of s.all('SELECT * FROM kb_session_scope WHERE libraryId=?', l)) {
     const scope = narrow(row.scope)
     if (!scope) continue
+    if (preview) {
+      affected.push(['session', row.session, row.scope])
+      continue
+    }
     s.run('UPDATE kb_session_scope SET scope=? WHERE libraryId=? AND session=?', scope, l, row.session)
     s.run('UPDATE kb_grants SET version=version+1 WHERE libraryId=? AND session=?', l, row.session)
     bumpSession(s, row.session)
@@ -532,12 +537,17 @@ export function forgetReplacedSource(s: Store, l: string, id: string) {
     l,
   )) {
     const scope = narrow(row.scope)
-    if (scope) s.run('UPDATE kb_client_scope SET scope=? WHERE clientId=?', scope, row.clientId)
+    if (preview && scope) affected.push(['client', row.clientId, row.scope])
+    else if (scope) s.run('UPDATE kb_client_scope SET scope=? WHERE clientId=?', scope, row.clientId)
   }
   for (const row of s.all('SELECT * FROM kb_session_picks WHERE libraryId=?', l)) {
     const picks: Picked[] = JSON.parse(row.picks)
     const keep = picks.filter((p) => (p.kind === 'source' ? p.id !== id : p.sourceId !== id))
     if (keep.length === picks.length) continue
+    if (preview) {
+      affected.push(['picks', row.session, row.picks])
+      continue
+    }
     if (keep.length)
       s.run(
         'UPDATE kb_session_picks SET picks=? WHERE libraryId=? AND session=?',
@@ -549,6 +559,7 @@ export function forgetReplacedSource(s: Store, l: string, id: string) {
     s.run('UPDATE kb_grants SET version=version+1 WHERE libraryId=? AND session=?', l, row.session)
     bumpSession(s, row.session)
   }
+  return affected.length ? hash(JSON.stringify(affected)) : ''
 }
 
 // No readers are added during intake. A dynamic whole-library grant or an

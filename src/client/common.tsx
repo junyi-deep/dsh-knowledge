@@ -496,3 +496,9 @@ export function download(data: any, name: string) {
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 30000)
 }
+
+export function size(n: number) {
+  if (!Number.isFinite(n) || n < 0) return '未知'
+  const i = n ? Math.min(4, Math.floor(Math.log(n) / Math.log(1024))) : 0
+  return Number((n / 1024 ** i).toFixed(1)) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]
+}

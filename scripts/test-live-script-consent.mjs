@@ -55,6 +55,8 @@ await runSession(async function scriptConsent({ click, field, button, page, fixt
   await button('查看知识源详情 修订进展').waitFor()
   await click('查看知识源详情 修订进展')
   await click('移除知识源')
+  await page.getByText(/脚本停止执行/).waitFor()
+  await click('确认移除来源')
   await click('撤销移除「修订进展」')
   await click('重新连接 修订进展')
   await page.getByText(/如需更改同步模式/).waitFor()

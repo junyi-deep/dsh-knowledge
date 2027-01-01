@@ -78,6 +78,7 @@ export async function importFile(
 ): Promise<{
   id: string
   selectionVersion?: number
+  version?: number
   title: string
   status: string
   error?: string

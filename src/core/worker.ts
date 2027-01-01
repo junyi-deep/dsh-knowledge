@@ -179,6 +179,14 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
     ingest: (item) => catalog.ingest(item),
     retryMedia: (l, source) => processing.retrySource(l, source),
     exclusions: (l, id) => exclusions(s, l, id),
+    removalImpact: (l, id) => ({
+      grants: forgetReplacedSource(s, l, id, true),
+      vision: s.one(
+        "SELECT version FROM kb_media_policy WHERE l=? AND source=? AND json_extract(config,'$.autoVision')",
+        l,
+        id,
+      )?.version,
+    }),
     removeSource: (l, id) => {
       forgetReplacedSource(s, l, id)
       removeSource(catalog, l, id)

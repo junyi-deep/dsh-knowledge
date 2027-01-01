@@ -1,5 +1,7 @@
 import { candidate, promoteCandidate } from './candidates.ts'
 import type { createSync } from '../sync/index.ts'
+import { trash } from './lifecycle.ts'
+import { trashRetention } from '../shared/retention.ts'
 import { grantCall } from './grants.ts'
 import { intakeExposure, uploadTarget } from './selection.ts'
 import { fileLimitBytes } from '../shared/file-limits.ts'
@@ -116,13 +118,15 @@ function original(s: Store, l: string, hash: string, format: string) {
 }
 function duplicate(s: Store, l: string, hash: string, format: string) {
   return s.one(
-    `SELECT p.id,p.title,p.status,p.error,json_extract(e.meta,'$.parserVersion') parserVersion, json_extract(e.meta,'$.level') IN ('partial','sparse') partial,1 AS duplicate
+    `SELECT p.id,p.title,p.status,p.version,p.error,json_extract(e.meta,'$.parserVersion') parserVersion, json_extract(e.meta,'$.level') IN ('partial','sparse') partial,1 AS duplicate
     FROM kb_imports f JOIN kb_items p ON f.libraryId=p.libraryId AND f.id=p.id
     LEFT JOIN kb_extract e ON e.libraryId=p.libraryId AND e.id=p.id AND e.revision=p.revision
-    WHERE f.libraryId=? AND f.hash=? AND f.format=? ORDER BY (p.status='deleted'),p.updated DESC,p.id LIMIT 1`,
+    JOIN kb_lifecycle a ON a.libraryId=p.libraryId AND a.id=p.id
+    WHERE f.libraryId=? AND f.hash=? AND f.format=? AND (p.status<>'deleted' OR a.removed=0 OR a.removed>?) ORDER BY (p.status='deleted'),p.updated DESC,p.id LIMIT 1`,
     l,
     hash,
     format,
+    Date.now() - trashRetention,
   )
 }
 async function collect(
@@ -158,7 +162,11 @@ async function collect(
     status: 'available',
   }
   const prior = duplicate(s, l, hash, format)
-  if (!previous && prior?.status === 'deleted') fail('同一托管原件已移除，请先在回收站恢复')
+  if (!previous && prior?.status === 'deleted') {
+    if (update) fail('同一托管原件已移除，请先在回收站恢复')
+    check(existsSync(path) && hashData(path) === hash, '旧原件不可用，请先核对回收站与磁盘')
+    return { ...prior, duplicate: true }
+  }
   if (update && prior && prior.id !== id) fail('这份原件已在库中，可直接指定为新版')
   if (!previous && prior && existsSync(path) && hashData(path) === hash) {
     if (prior.parserVersion === 'pending') return { ...prior, duplicate: true }
@@ -416,6 +424,34 @@ export async function importCall(
       clearStage(s, dir)
     }
   }
+  if (op === 'import.restore')
+    return s.tx(() => {
+      const id = required(i.id)
+      const p = s.row(l, id)
+      check(
+        p.sourceId === 'manual' && s.one('SELECT 1 FROM kb_imports WHERE libraryId=? AND id=?', l, id),
+        '请核对托管原件',
+      )
+      const session = typeof i.sessionId === 'string'
+      if (session)
+        uploadTarget(catalog, { libraryId: l, sessionId: i.sessionId, expectedRevision: i.expectedSelection })
+      else {
+        const exposure = intakeExposure(s, l)
+        check(!exposure || exposure.signature === i.signature, '本库共享范围已更新，请重新选择并核对文件。')
+      }
+      trash(catalog, 'trash.restore', i)
+      const { title, status, revision } = s.row(l, id)
+      if (session) {
+        check(status === 'available', '资料尚不可用，请先从回收站恢复并核对状态。')
+        grantCall(s, 'grant.pick', {
+          libraryId: l,
+          sessionId: i.sessionId,
+          expectedRevision: i.expectedSelection,
+          item: { id, revision, sourceId: 'manual', kind: 'doc' },
+        })
+      }
+      return { id, title, status, duplicate: true }
+    })
   if (op === 'import.pending')
     return {
       exposure: intakeExposure(s, l),
@@ -576,7 +612,7 @@ export async function importCall(
         }
       : undefined
     const result = await collect(catalog, l, t, path, signal, undefined, ocr, row, receipt)
-    if (receipt && selectionVersion == null) {
+    if (receipt && selectionVersion == null && result.status !== 'deleted') {
       // Identical bytes can reuse an already owned document, without
       // re-authorizing a later replacement of the same logical item.
       s.tx(() => {

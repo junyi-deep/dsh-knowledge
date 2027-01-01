@@ -49,6 +49,7 @@ export function Intake({
   const [state, set] = useState<Row>({})
   const [busy, wait] = useState(false)
   const [failed, errors] = useState<string[]>([])
+  const [removed, offer] = useState<Row[]>([])
   const [rows, results] = useState<Row[]>([])
   const [hover, drag] = useState(false)
   const input = useRef<HTMLInputElement>(null)
@@ -116,6 +117,10 @@ export function Intake({
               onProgress: progress,
             })
             received++
+            if (r.status === 'deleted') {
+              offer((old) => [...old.filter((p) => p.id !== r.id), { ...r, signature }])
+              continue
+            }
             if (r.duplicate) countReuse((n) => n + 1)
             results((old) => [...old, r])
             if (r.status !== 'available' && !waitingForImage(r))
@@ -247,6 +252,32 @@ export function Intake({
             停止
           </Btn>
         </div>
+      )}
+      {!busy && !!removed.length && (
+        <section className="scroll k-filequeue">
+          {removed.map((p) => (
+            <div key={p.id} className="k-inline">
+              <span>同一原件已在回收站 · {p.title}</span>
+              <Save
+                tip={'从回收站恢复「' + p.title + '」'}
+                run={async () => {
+                  const r = await call('import.restore', {
+                    libraryId: library.current,
+                    id: p.id,
+                    expectedRevision: p.version,
+                    signature: p.signature,
+                  })
+                  offer((old) => old.filter((v) => v.id !== p.id))
+                  results((old) => [...old, r])
+                  countReuse((n) => n + 1)
+                  committed()
+                }}
+              >
+                恢复
+              </Save>
+            </div>
+          ))}
+        </section>
       )}
       {!busy && !!rows.length && (
         <>

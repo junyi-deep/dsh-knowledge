@@ -1,8 +1,9 @@
 import { fileTypes, importFile, autoImageNotice, checkImagePolicy, hasMedia } from './upload'
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
+import { trashRetention } from '../shared/retention'
 import { Ellipsis } from 'lucide-react'
 import { Btn, Input, Menu, Modal, Textarea } from '../ui'
-import { useData, Choose, Filter, Save, usePages, type Row, type Shared } from './common'
+import { size, useData, Choose, Filter, Save, usePages, type Row, type Shared } from './common'
 
 export const lifecycleLabels: Row = {
   archived: '已归档',
@@ -412,81 +413,261 @@ export function Trash({
   done: (id: string) => void
 }) {
   const [query, set] = useState(''),
-    [offset, page] = useState(0),
-    [epoch, tick] = useState(0),
+    [original, filter] = useState(''),
+    [order, sort] = useState('desc')
+  const [offset, page] = useState(0),
+    [epoch, tick] = useState(0)
+  const [selected, choose] = useState<Row[]>([]),
     [purge, ask] = useState<Row>()
-  const { value, error } = useData(call, 'trash.list', { query, offset }, epoch)
-  function input(p: Row) {
-    return { id: p.id, expectedRevision: p.version, libraryId: p.libraryId }
+  const [summary, report] = useState<Row>(),
+    [busy, working] = useState(false)
+  const { value, error } = useData(call, 'trash.list', { query, offset, original, order }, epoch)
+  const last = useRef<Row>(undefined)
+  if (value) last.current = value
+  const data = error ? undefined : value || last.current
+  const items: Row[] = data?.items || [],
+    groups: Row[] = data?.groups || []
+  const key = (p: Row) => p.libraryId + '/' + p.id
+  const checked = new Set(selected.map(key))
+  const all = items.length > 0 && items.every((p) => checked.has(key(p)))
+  const list = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (value && !value.items.length && offset) page(Math.max(0, offset - 50))
+  }, [offset, value])
+  function reset() {
+    page(0)
+    choose([])
+    report(undefined)
+    list.current?.scrollTo(0, 0)
+  }
+  function select(rows: Row[], add: boolean) {
+    const keys = new Set(rows.map(key))
+    choose((old) =>
+      add ? [...old.filter((r) => !keys.has(key(r))), ...rows] : old.filter((r) => !keys.has(key(r))),
+    )
+  }
+  async function snapshot(library: string) {
+    const rows: Row[] = []
+    for (;;) {
+      const batch = await call('trash.list', { original: library, selection: true, offset: rows.length })
+      rows.push(...batch.items)
+      if (!batch.more) return rows
+    }
+  }
+  async function submit(rows: Row[], remove = false) {
+    ask(undefined)
+    working(true)
+    const failures = new Set<string>(),
+      libraries = new Set<string>()
+    let count = 0
+    try {
+      for (let n = 0; n < rows.length; n += 100) {
+        const result = await call('trash.batch', {
+          rows: rows.slice(n, n + 100).map(({ libraryId, id, version }) => ({ libraryId, id, version })),
+          purge: remove,
+          confirmed: remove,
+        })
+        for (const r of result) {
+          if (r.error) failures.add(r.error)
+          else {
+            count++
+            libraries.add(r.libraryId)
+          }
+        }
+        report({ text: '已处理 ' + Math.min(n + 100, rows.length) + ' / ' + rows.length })
+      }
+    } catch (e: any) {
+      failures.add(e.message)
+    } finally {
+      report({
+        text:
+          (remove ? '已永久删除 ' : '已恢复 ') + count + ' 份' + (remove ? '，无引用文件将在后台释放' : ''),
+        library: !remove && libraries.size === 1 ? [...libraries][0] : undefined,
+        error: failures.size
+          ? '还有 ' + (rows.length - count) + ' 份未处理。' + [...failures].join('。')
+          : undefined,
+      })
+      select(rows, false)
+      working(false)
+      tick((x) => x + 1)
+    }
   }
   return (
     <Modal
       title="回收站"
+      className="k-trash"
       close={close}
-      description="仅保留托管资料，移除 30 天后清理。恢复不会重新授予已撤销的权限。"
+      description="托管资料保留 30 天。恢复不重连已移除来源，也不恢复已撤销的授权。"
     >
-      <Filter
-        hint="搜索已移除的资料"
-        query={query}
-        set={(v) => {
-          set(v)
-          page(0)
-        }}
-      />
-      <div className="scroll k-choices">
-        {value?.items.map((p: Row) => (
-          <div className="k-inline" key={p.libraryId + p.id}>
-            <div className="k-truncate" style={{ flex: 1 }}>
-              {p.title}
-              <div className="k-hint k-truncate">
-                {p.libraryName}
-                {!!p.deleted && '（库已移除）'} ·{' '}
-                {p.removed ? localDate(p.removed + 30 * 86400000) + ' 到期' : '旧版移除记录，长期保护'}
-              </div>
-            </div>
+      <div className="k-inline">
+        <Filter
+          hint="搜索已移除的资料"
+          query={query}
+          set={(v) => {
+            set(v)
+            reset()
+          }}
+        />
+        <select
+          aria-label="按原库筛选"
+          value={original}
+          onChange={(e) => {
+            filter(e.target.value)
+            reset()
+          }}
+        >
+          <option value="">全部原库</option>
+          {groups.map((g) => (
+            <option key={g.libraryId} value={g.libraryId}>
+              {g.name}
+              {g.deleted ? '（已移除）' : ''} · {g.count}
+            </option>
+          ))}
+          {original && !groups.some((g) => g.libraryId === original) && (
+            <option value={original}>当前库已清空</option>
+          )}
+        </select>
+        <select
+          aria-label="按移除时间排序"
+          value={order}
+          onChange={(e) => {
+            sort(e.target.value)
+            page(0)
+            list.current?.scrollTo(0, 0)
+          }}
+        >
+          <option value="desc">最近移除优先</option>
+          <option value="asc">最早移除优先</option>
+        </select>
+      </div>
+      {summary && (
+        <div className="k-inline" role="status">
+          {summary.text}
+          {summary.error && <span role="alert">{summary.error}</span>}
+          {summary.library && (
+            <Btn tip="打开恢复的知识库" onClick={() => done(summary.library)}>
+              打开知识库
+            </Btn>
+          )}
+        </div>
+      )}
+      {(!!items.length || !!selected.length) && (
+        <div className="k-inline">
+          <label>
+            <input
+              type="checkbox"
+              aria-label="选择本页回收站资料"
+              checked={all}
+              disabled={!value || busy}
+              onChange={(e) => select(items, e.target.checked)}
+            />{' '}
+            本页
+          </label>
+          {!!selected.length && (
+            <>
+              <Save tip="恢复所选资料" disabled={!value || busy} run={() => submit(selected)}>
+                恢复 {selected.length} 份
+              </Save>
+              <Btn
+                tip="永久删除所选资料"
+                className="k-danger"
+                disabled={!value || busy}
+                onClick={() => ask({ rows: selected })}
+              >
+                永久删除所选
+              </Btn>
+            </>
+          )}
+          {!query && !original && !selected.length && (
             <Save
-              tip={'恢复「' + p.title + '」'}
-              run={async () => {
-                await call('trash.restore', input(p))
-                done(p.libraryId)
-              }}
+              className="k-danger"
+              tip="清空回收站"
+              disabled={!value || busy}
+              run={async () => ask({ rows: await snapshot(''), all: true })}
             >
+              清空回收站
+            </Save>
+          )}
+        </div>
+      )}
+      <div className="scroll k-choices" ref={list}>
+        {!query &&
+          groups
+            .filter((g) => g.deleted && (!original || g.libraryId === original))
+            .map((g) => (
+              <div className="k-inline" key={g.libraryId}>
+                <strong>{g.name}（已移除）</strong>
+                <Save
+                  tip={'恢复已移除库「' + g.name + '」的全部托管资料'}
+                  disabled={!value || busy}
+                  run={async () => submit(await snapshot(g.libraryId))}
+                >
+                  恢复全部 {g.count} 份
+                </Save>
+              </div>
+            ))}
+        {items.map((p) => (
+          <div className="k-inline" key={key(p)}>
+            <label>
+              <input
+                type="checkbox"
+                aria-label={'选择「' + p.title + '」'}
+                disabled={!value || busy}
+                checked={checked.has(key(p))}
+                onChange={(e) => select([p], e.target.checked)}
+              />{' '}
+              {p.title}
+              <div className="k-hint">
+                {p.libraryName}
+                {!!p.deleted && '（库已移除）'} · {size(p.size)} ·{' '}
+                {p.removed
+                  ? localDate(p.removed) +
+                    ' 移除 · 剩余 ' +
+                    Math.ceil((p.removed + trashRetention - Date.now()) / 86400000) +
+                    ' 天'
+                  : '旧版移除记录，长期保护'}
+              </div>
+            </label>
+            <Save tip={'恢复「' + p.title + '」'} disabled={!value || busy} run={() => submit([p])}>
               恢复
             </Save>
-            <Btn className="k-danger" tip={'永久删除「' + p.title + '」'} onClick={() => ask(p)}>
+            <Btn
+              className="k-danger"
+              tip={'永久删除「' + p.title + '」'}
+              disabled={!value || busy}
+              onClick={() => ask({ rows: [p] })}
+            >
               永久删除
             </Btn>
           </div>
         ))}
-        {error || (!value ? '读取中…' : !value.items.length ? '没有待恢复的资料' : '')}
+        {error || (!data ? '读取中…' : !items.length ? '没有待恢复的资料' : '')}
       </div>
-      <footer>
-        {offset > 0 && (
-          <Btn tip="上一页" onClick={() => page(offset - 50)}>
-            上一页
-          </Btn>
-        )}
-        {value?.more && (
-          <Btn tip="下一页" onClick={() => page(offset + 50)}>
-            下一页
-          </Btn>
-        )}
-      </footer>
+      {(!!offset || data?.more) && (
+        <footer>
+          {offset > 0 && (
+            <Btn tip="上一页" onClick={() => page(offset - 50)}>
+              上一页
+            </Btn>
+          )}
+          {data?.more && (
+            <Btn tip="下一页" onClick={() => page(offset + 50)}>
+              下一页
+            </Btn>
+          )}
+        </footer>
+      )}
       {purge && (
         <Modal
-          title="永久删除资料？"
-          description={'「' + purge.title + '」将无法恢复。'}
+          title={purge.all ? '清空全部知识库的回收站？' : '永久删除资料？'}
+          description={
+            (purge.rows.length === 1
+              ? '「' + purge.rows[0].title + '」'
+              : purge.rows.length + ' 份托管资料') + '将无法恢复。共享文件仍会保留。'
+          }
           close={() => ask(undefined)}
         >
-          <Save
-            className="k-danger"
-            tip="确认永久删除"
-            run={async () => {
-              await call('trash.purge', { ...input(purge), confirmed: true })
-              ask(undefined)
-              tick(epoch + 1)
-            }}
-          >
+          <Save className="k-danger" tip="确认永久删除" run={() => submit(purge.rows, true)}>
             永久删除
           </Save>
         </Modal>
