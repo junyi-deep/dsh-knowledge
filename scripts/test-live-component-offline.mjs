@@ -1,7 +1,8 @@
 // Public seam: select packaged files from the isolated DSH main conversation.
 import { execFileSync } from 'node:child_process'
-import { join } from 'node:path'
-import { realpathSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { readFileSync, realpathSync, writeFileSync, createReadStream } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
@@ -52,6 +53,11 @@ try {
         execFileSync(process.execPath, ['scripts/dsh-components.mjs', 'offline', fixture.cwd, key], {
           env: { ...process.env, DSH_KNOWLEDGE_COMPONENTS: cache },
         })
+        const hash = createHash('sha256')
+        for await (const chunk of createReadStream(file)) hash.update(chunk)
+        const expected = hash.digest('hex') + '  ' + basename(file)
+        assert.equal(readFileSync(file + '.sha256', 'utf8').trim(), expected)
+        console.log('Offline package', expected)
         const handle = page.waitForEvent('filechooser')
         await click('重新选择离线组件包')
         await (await handle).setFiles(file)
