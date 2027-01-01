@@ -59,6 +59,7 @@ try {
         res.end(Buffer.alloc(size))
         return
       }
+      if (!online && start && requests.length === 1) return
       if (!online && start) {
         res.writeHead(503).end()
         return
@@ -130,9 +131,37 @@ try {
         requests.length = 0
         await page.keyboard.press('Escape')
       },
-      async function resume({ click, field }) {
+      async function pauseAfterRestart({ click, field, until, page }) {
         await click('配置当前会话的知识库')
-        await field('搜索知识库、来源或路径').waitFor({ timeout: 60000 })
+        await until(() => requests.some((r) => r.start === cut), '重启后应自动续传')
+        await click('暂停组件下载')
+        await page
+          .getByRole('status')
+          .filter({ hasText: /已暂停.*1\.0 MiB/ })
+          .waitFor()
+        requests.length = 0
+        await click('打开组件下载网络设置')
+        const address = field('HTTP 代理地址')
+        await address.fill('http://name:invalid@localhost:1234')
+        await click('保存网络设置')
+        await page.getByRole('alert').filter({ hasText: '密码' }).waitFor()
+        assert.equal(await address.inputValue(), 'http://name:invalid@localhost:1234')
+        await address.fill('127.0.0.1:' + proxy.address().port)
+        await click('保存网络设置')
+        await page
+          .getByRole('status')
+          .filter({ hasText: /已暂停.*1\.0 MiB/ })
+          .waitFor()
+      },
+      async function resume({ click, field, page }) {
+        await click('配置当前会话的知识库')
+        await page
+          .getByRole('status')
+          .filter({ hasText: /已暂停.*1\.0 MiB/ })
+          .waitFor()
+        assert.equal(requests.length, 0, '改网和重启均不得解除手动暂停')
+        await click('下载并安装知识库组件')
+        await field('搜索知识库、来源或路径').waitFor({ timeout: 90000 })
         assert(requests.some((r) => r.name === requests[0].name && r.start === cut))
         assert.equal(new Set(requests.map((r) => r.name)).size, 5)
       },
@@ -140,7 +169,7 @@ try {
     {
       components: false,
       beforeStart(_, index) {
-        online = index > 0
+        online = index === 2
       },
     },
   )

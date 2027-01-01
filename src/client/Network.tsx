@@ -56,7 +56,8 @@ function Switch({
   )
 }
 
-export function NetworkSettings({ call, notify }: Pick<Shared, 'call' | 'notify'>) {
+type NetworkProps = Pick<Shared, 'call'> & { onSaved?: () => void }
+export function NetworkSettings({ call, onSaved }: NetworkProps) {
   const [retry, reload] = useState(0)
   const { value, error } = useData(call, 'network.get', {}, retry)
   if (error)
@@ -71,10 +72,10 @@ export function NetworkSettings({ call, notify }: Pick<Shared, 'call' | 'notify'
       </div>
     )
   if (!value) return <span role="status">正在读取网络设置…</span>
-  return <NetworkForm initial={value} call={call} notify={notify} />
+  return <NetworkForm initial={value} call={call} onSaved={onSaved} />
 }
 
-function NetworkForm({ initial, call, notify }: Pick<Shared, 'call' | 'notify'> & { initial: Status }) {
+function NetworkForm({ initial, call, onSaved }: NetworkProps & { initial: Status }) {
   const [saved, store] = useState(initial)
   const [mode, setMode] = useState(initial.mode)
   const [last, remember] = useState<'system' | 'http'>(initial.mode === 'http' ? 'http' : 'system')
@@ -104,7 +105,7 @@ function NetworkForm({ initial, call, notify }: Pick<Shared, 'call' | 'notify'> 
       const result: Status = await call('network.set', { mode, proxy: url, ignoreTls })
       store(result)
       address(result.proxy)
-      notify('网络设置已保存')
+      onSaved?.()
     } catch (e: any) {
       warn(e.message || '网络设置更新失败，请重试。')
     } finally {

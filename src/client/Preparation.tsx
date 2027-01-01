@@ -1,5 +1,5 @@
 import { Activity, useState, useEffect, useRef, type ReactNode } from 'react'
-import { Download, ArrowLeft, Square, RefreshCw, PackageOpen } from 'lucide-react'
+import { Download, ArrowLeft, Square, Pause, RefreshCw, PackageOpen } from 'lucide-react'
 import { Btn, Modal } from '../ui'
 import { DownloadNetwork, NetworkSettings } from './Network'
 import type { Call, Row } from './common'
@@ -94,7 +94,7 @@ export function Prepared({
           </Btn>
           <NetworkSettings
             call={call}
-            notify={() => {
+            onSaved={() => {
               show(false)
               tick((n) => n + 1)
             }}
@@ -116,7 +116,7 @@ export function Prepared({
           )}
           {(!state || state.busy || state.paused) && (
             <div role="status">
-              {state?.phase || (state?.paused ? '安装已取消，已保留下载进度' : '正在检查组件…')}
+              {state?.phase || (state?.paused ? '下载已暂停，已保留 ' + mib(state.bytes) : '正在检查组件…')}
               {state?.busy && state.total > 0 && (
                 <>
                   {' '}
@@ -129,10 +129,17 @@ export function Prepared({
           {state && (
             <div className="k-inline">
               {state.busy ? (
-                <Btn tip="取消组件安装" onClick={() => void act('cancel')}>
-                  <Square />
-                  取消安装
-                </Btn>
+                state.downloading ? (
+                  <Btn tip="暂停组件下载" onClick={() => void act('cancel')}>
+                    <Pause />
+                    暂停下载
+                  </Btn>
+                ) : (
+                  <Btn tip="取消组件安装" onClick={() => void act('cancel')}>
+                    <Square />
+                    取消安装
+                  </Btn>
+                )
               ) : (
                 <Btn
                   className={reselect ? undefined : 'primary'}

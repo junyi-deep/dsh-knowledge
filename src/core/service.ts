@@ -197,6 +197,7 @@ export async function createKnowledge(env: Environment) {
           total: transfer?.total ?? components.total,
           retrying: components.authorized && components.failures > 0 && components.failures < 3,
           paused: components.paused,
+          downloading: components.downloading,
           network: components.network.current(),
         }
       }
