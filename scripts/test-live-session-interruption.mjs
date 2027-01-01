@@ -31,6 +31,7 @@ await runSession([
     assert.equal(await pending.getByText(/记录.txt/).count(), 1)
     await pending.getByText(/大文件.pdf/).waitFor()
     await page.getByLabel('添加文件到本会话').setInputFiles(tail)
+    await click('查看当前会话的读取范围')
     await page.getByText('2 份可用', { exact: true }).waitFor()
     await pending.getByText(/大文件.pdf/).waitFor()
     assert.equal(await pending.getByText(/记录.txt/).count(), 0)

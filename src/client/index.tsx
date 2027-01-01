@@ -6,14 +6,16 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId, PanelInfo, UsePanelInfo } from '@deepseek-ai/dsh-client-ui-layout/client'
-import { useState, useEffect, useRef, type ComponentProps } from 'react'
+import { useState, useEffect, useRef, useMemo, type ComponentProps } from 'react'
 import { Library, LibraryBig } from 'lucide-react'
 import { bundleName, contribution, type KnowledgeRemote } from '../shared/remote'
 import Panel from './Panel'
 import { Prepared } from './Preparation'
 import { install } from '../tooltip.js'
 import { useTransfer } from './SessionUpload'
-import { ConversationGrant } from './Grant'
+import { ConversationGrant } from './ConversationGrant'
+import { SessionScope, useScope } from './session'
+import type { ComposerBlocks } from '@deepseek-ai/dsh-client-ui-conversation/client'
 
 export const name = 'dsh-knowledge-client'
 export const inject = ['remote', 'slots', 'layout', 'uiWorkspace']
@@ -56,7 +58,27 @@ function Mark({ size }: SidebarPanelIconOwnerProps) {
   }, [size])
   return <Library ref={icon} size={size} aria-hidden />
 }
-function Access({ sessionId, call }: { sessionId: string; call: Props['call'] }) {
+function Access({
+  sessionId,
+  call,
+  blocks,
+}: {
+  sessionId: string
+  call: Props['call']
+  blocks?: ComposerBlocks
+}) {
+  const session = useMemo(() => new SessionScope(call, sessionId, blocks), [call, sessionId, blocks])
+  const { error, pending } = useScope(session)
+  const anchor = useRef<HTMLButtonElement>(null)
+  const close = (focus = true) => {
+    show(undefined)
+    if (focus)
+      requestAnimationFrame(() => {
+        if (anchor.current?.getClientRects().length)
+          document.querySelector<HTMLElement>('[data-composer-input=true]')?.focus({ preventScroll: true })
+      })
+  }
+
   const [dialog, show] = useState<string>()
   useEffect(() => {
     show(undefined)
@@ -75,7 +97,11 @@ function Access({ sessionId, call }: { sessionId: string; call: Props['call'] })
         : !tools
           ? '会话工具不可用'
           : r.count + ' 份可用' + (r.partial ? '，其中 ' + r.partial + ' 份仅部分可用' : '')
-      update({ sessionId, value: !tip ? '' : !tools ? '!' : r.count > 99 ? '99+' : String(r.count), tip })
+      update({
+        sessionId,
+        value: !r?.selected ? '' : String(r.selected) + (!tools || !r.count ? '!' : ''),
+        tip,
+      })
       timer = setTimeout(poll, !r || r.pending ? 3000 : 15000)
     }
     if (!dialog) void poll()
@@ -83,17 +109,18 @@ function Access({ sessionId, call }: { sessionId: string; call: Props['call'] })
       c.abort()
       clearTimeout(timer)
     }
-  }, [sessionId, dialog, call, tick])
+  }, [sessionId, dialog, call, tick, pending])
   const here = badge?.sessionId === sessionId ? badge : undefined
-  const count = control ? '…' : here?.value || (issues?.length ? '!' : '')
+  const count = error ? '!' : control || pending ? '…' : here?.value || (issues?.length ? '!' : '')
   const label = '配置当前会话的知识库'
-  const tip = [label, control ? '正在添加' : here?.tip, issues?.length ? '有未完成项' : '']
+  const tip = [label, error || (control ? '正在添加' : here?.tip), issues?.length ? '有未完成项' : '']
     .filter(Boolean)
     .join(' · ')
   return (
     <>
       <button
         type="button"
+        ref={anchor}
         aria-label={label}
         data-tip={tip}
         data-knowledge-entry=""
@@ -122,7 +149,7 @@ function Access({ sessionId, call }: { sessionId: string; call: Props['call'] })
           background: 'transparent',
           color: 'var(--dsw-alias-label-secondary, inherit)',
         }}
-        onClick={() => show(sessionId)}
+        onClick={() => (dialog === sessionId ? close() : show(sessionId))}
       >
         <LibraryBig size={17} aria-hidden />
         {count && (
@@ -131,9 +158,14 @@ function Access({ sessionId, call }: { sessionId: string; call: Props['call'] })
           </small>
         )}
       </button>
+      {!dialog && error && (
+        <span role="alert" style={{ maxWidth: 200, fontSize: 12, overflowWrap: 'anywhere' }}>
+          {error}
+        </span>
+      )}
       {!!dialog && dialog === sessionId && (
-        <Prepared call={call} close={() => show(undefined)}>
-          <ConversationGrant sessionId={sessionId} call={call} close={() => show(undefined)} />
+        <Prepared call={call} close={() => close()}>
+          <ConversationGrant session={session} anchor={anchor} close={close} />
         </Prepared>
       )}
     </>
@@ -173,7 +205,7 @@ export async function apply(ctx: Context) {
           name: 'conversation.input.left',
           id: bundleName,
           order: 12,
-          inject: () => ({ call }),
+          inject: () => ({ call, blocks: scope.conversation?.blocks }),
         },
         Access,
       ),

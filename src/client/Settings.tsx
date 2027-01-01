@@ -1,3 +1,4 @@
+import { SessionAccess } from './SessionAccess'
 import { basic, librarySnapshot, useAutosave } from './Autosave'
 import { Preferences } from './Preferences'
 import { useState, useEffect, useId } from 'react'
@@ -36,7 +37,8 @@ function Tabs({ names, tab, set }: { names: string[]; tab: string; set: (v: stri
     </div>
   )
 }
-function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?: string }) {
+function Session(props: Shared & { sessionId?: string }) {
+  const { call, lib, epoch, sessionId } = props
   const [id, set] = useState(sessionId || ''),
     [q, query] = useState('')
   const {
@@ -46,31 +48,9 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
     loading,
     error: listError,
   } = usePages(call, 'session.list', { query: q, limit: 20 }, epoch)
-  const { value, error } = useData(call, id ? 'grant.get' : '', { sessionId: id }, epoch)
-  const [busy, setBusy] = useState(false)
-  const [edit, setEdit] = useState<{
-    session: string
-    version: number
-    choice: ReturnType<typeof selected>
-  }>()
-  const raw = edit?.session === id && edit.version === value?.version ? edit.choice : selected(value)
   useEffect(() => {
     if (sessionId) set(sessionId)
   }, [sessionId])
-  async function save(revoke = false) {
-    setBusy(true)
-    try {
-      await call('grant.set', {
-        sessionId: id,
-        raw: revoke ? null : serialize(raw),
-        expectedRevision: value.version,
-      })
-      setEdit(undefined)
-      refresh()
-    } finally {
-      setBusy(false)
-    }
-  }
   return (
     <>
       <p className="k-hint">选择可读取「{lib.name}」的主会话。撤销后，已发送的内容仍会保留在会话中。</p>
@@ -81,70 +61,7 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
             <strong>{items.find((i) => i.id === id)?.name || '已选会话'}</strong>
             <span className="k-hint"> · {id.slice(-8)}</span>
           </div>
-          {error ? (
-            <span role="alert">{error}</span>
-          ) : !value ? (
-            <span role="status">正在读取权限…</span>
-          ) : (
-            <div className="k-session-access">
-              {value.raw && ['priority', 'manual'].includes(value.mode) && (
-                <div className="k-inline">
-                  <span className="k-hint">
-                    此会话沿用旧设置，{value.mode === 'manual' ? '仅按需检索' : '优先检索资料'}。
-                  </span>
-                  <Save
-                    className=""
-                    tip="恢复此会话的智能检索"
-                    run={async () => {
-                      await call('grant.mode', { sessionId: id, mode: 'smart' })
-                      refresh()
-                    }}
-                  >
-                    恢复智能检索
-                  </Save>
-                </div>
-              )}
-              {!!value.picked?.length && (
-                <p className="k-hint">
-                  输入框另有 {value.picked.length} 项选择，可在会话中逐项移出。「撤销全部」同时撤销这些选择。
-                </p>
-              )}
-              <ScopePicker
-                value={raw}
-                call={call}
-                busy={busy}
-                onChange={(choice) => !busy && setEdit({ session: id, version: value.version, choice })}
-              />
-              <p className="k-hint">
-                {raw.includeCode
-                  ? '已纳入的源码片段可能发送给会话模型。'
-                  : '此处的授权仅含文档，单独选择的源码不受此开关影响。'}
-              </p>
-              <div className="k-inline">
-                <Save
-                  tip="保存会话权限"
-                  run={async () => {
-                    if (busy) return
-                    if (!serialize(raw)) throw Error('请选择知识库、知识源或标签')
-                    await save()
-                  }}
-                >
-                  保存权限
-                </Save>
-                {value.raw && (
-                  <Save
-                    className=""
-                    tip="撤销当前会话对本库的全部权限"
-                    run={async () => {
-                      if (!busy) await save(true)
-                    }}
-                  >
-                    撤销全部
-                  </Save>
-                )}
-              </div>
-            </div>
-          )}
+          <SessionAccess key={id} {...props} sessionId={id} />
         </div>
       )}
       <div className="k-settings-list scroll" key={page}>
@@ -154,12 +71,7 @@ function Session({ call, refresh, epoch, sessionId, lib }: Shared & { sessionId?
             className="nav"
             tip={'设置「' + i.name + '」的知识库权限'}
             aria-pressed={i.id === id}
-            disabled={busy}
-            disabledReason="正在更新权限"
-            onClick={() => {
-              setEdit(undefined)
-              set(i.id)
-            }}
+            onClick={() => set(i.id)}
           >
             <span className="k-truncate">{i.name}</span>
             <small>{i.id.slice(-8)}</small>

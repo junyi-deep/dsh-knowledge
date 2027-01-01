@@ -40,6 +40,7 @@ await runSession(
     await page
       .getByLabel('添加文件到本会话')
       .setInputFiles({ name: '五页.pdf', mimeType: 'application/pdf', buffer: sparse() }, { timeout: 60000 })
+    await click('查看当前会话的读取范围')
     await page.getByText(/其中 1 份仅部分可用/).waitFor()
     await page.keyboard.press('Escape')
     await page

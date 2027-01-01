@@ -10,7 +10,10 @@ await runSession(
     const question = '请查询 SyntheticOrbit 的暗号'
     await composer.fill(question)
     await click(access)
-    const picker = page.getByRole('dialog').last()
+    const picker = page.getByRole('dialog', { name: '会话知识库', exact: true })
+    await picker.getByRole('textbox', { name: '搜索知识库、来源或路径' }).waitFor({ timeout: 45000 })
+    assert.equal(await picker.getByRole('tab').count(), 0)
+    assert.equal(await picker.getByRole('button', { name: '保存选择' }).count(), 0)
     await picker
       .getByLabel('添加文件到本会话')
       .setInputFiles(
@@ -21,21 +24,22 @@ await runSession(
         ],
         { timeout: 30000 },
       )
-    await picker.getByText('2 份可用', { exact: true }).waitFor()
     await picker.getByText(/空文件.txt/).waitFor()
-    await picker.getByRole('checkbox', { name: /彗星.txt/ }).uncheck()
-    await click('保存选择')
-    await click(access)
+    await click('查看当前会话的读取范围')
+    await picker.getByText('2 份可用', { exact: true }).waitFor()
+    await click('从会话移除「彗星.txt」')
     await picker.getByText('1 份可用', { exact: true }).waitFor()
     await page.keyboard.press('Escape')
+    await picker.waitFor({ state: 'hidden' })
     assert.equal(await composer.innerText(), question)
-    await click('Send message')
+    await composer.press('Enter')
     await until(() => calls.some((t) => t.includes('FLIGHT872')), '没有收到本会话的答案')
     assert.doesNotMatch(JSON.stringify(calls), /COMET438/)
     await click(access)
+    await click('更多选择')
+    await click('精确选择资料')
     await picker.getByRole('checkbox', { name: /彗星.txt/ }).check()
-    await click('保存选择')
-    await click(access)
+    await click('查看当前会话的读取范围')
     await picker.getByText('2 份可用', { exact: true }).waitFor()
   },
   {

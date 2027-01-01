@@ -15,6 +15,7 @@ await runSession(
     async function retain({ page, click, button, until, shot }) {
       await click(access)
       await page.getByLabel('添加文件到本会话').setInputFiles(file, { timeout: 45000 })
+      await click('查看当前会话的读取范围')
       await page.getByText('1 份可用', { exact: true }).waitFor()
       await page.keyboard.press('Escape')
       await button(access).getByText('1').waitFor()
@@ -30,8 +31,6 @@ await runSession(
       await page.getByText(/行号.md · 第 5–7 行/).click()
       const quote = page.getByRole('dialog').last()
       assert.match(await quote.locator('mark').innerText(), /第二节/)
-      // A restored keyboard focus can open a tooltip, which handles Escape.
-      // Close the two nested dialogs explicitly before measuring the picker.
       for (const name of ['行号.md', '本轮引用']) {
         const dialog = page.getByRole('dialog', { name, exact: true })
         await dialog.getByRole('button', { name: '关闭窗口' }).click()
@@ -42,7 +41,7 @@ await runSession(
       await page.setViewportSize({ width: 390, height: 660 })
       await shot('selected-narrow')
       assert(await picker.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
-      await picker.getByRole('button', { name: '关闭窗口' }).click()
+      await page.keyboard.press('Escape')
       await picker.waitFor({ state: 'hidden' })
       await page.setViewportSize({ width: 1360, height: 810 })
       await original(page).waitFor()
@@ -53,7 +52,7 @@ await runSession(
       await page.getByText('Synthetic fixture', { exact: true }).first().waitFor()
       await click(access)
       await page.getByText('未选择资料', { exact: true }).waitFor()
-      assert(!(await page.getByRole('checkbox', { name: /行号.md/ }).isChecked()))
+      assert(!(await page.getByRole('checkbox', { name: /个人资料/ }).isChecked()))
       await page.keyboard.press('Escape')
       await composer(page).fill('另一个会话 SyntheticOrbit')
       await click('Send message')
@@ -65,10 +64,13 @@ await runSession(
     async function afterRestart({ page, click }) {
       await original(page).first().click()
       await click(access)
+      await click('查看当前会话的读取范围')
       await page.getByText('1 份可用', { exact: true }).waitFor({ timeout: 45000 })
-      await page.getByRole('checkbox', { name: /行号.md/ }).uncheck()
-      await click('保存选择')
-      await click(access)
+      await click('清空当前会话的全部知识库选择')
+      await click('撤销清空选择')
+      await page.getByText('1 份可用', { exact: true }).waitFor()
+      await click('从会话移除「行号.md」')
+      await click('返回会话选择')
       await page.getByText('未选择资料', { exact: true }).waitFor()
       await page.keyboard.press('Escape')
       await click('知识库')

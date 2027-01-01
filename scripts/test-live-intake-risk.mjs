@@ -18,13 +18,13 @@ await runSession(async function risk({ fixture, page, click, button, field, unti
       { name: '首页.md', mimeType: 'text/markdown', buffer: Buffer.from('已有资料') },
       { timeout: 90000 },
     )
+  await click('查看当前会话的读取范围')
   await page.getByText('1 份可用', { exact: true }).waitFor()
   await page.keyboard.press('Escape')
   await click('配置当前会话的知识库')
   const picker = page.getByRole('dialog').last()
-  await picker.getByRole('tab', { name: '知识库' }).click()
   await picker.getByRole('checkbox', { name: /个人资料/ }).check()
-  await click('保存选择')
+  await page.keyboard.press('Escape')
   assert.equal(await composer.innerText(), draft)
   await click('知识库')
   await click('添加资料')
