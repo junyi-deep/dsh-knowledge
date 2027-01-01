@@ -957,6 +957,10 @@ export function grantCall(s: Store, op: string, i: Row): Row {
         stale.add('版本已更新，无法核对原文')
         continue
       }
+      if (grant.visibility === 'offline') {
+        stale.add('引用所在库已离线，请重新连接原磁盘')
+        continue
+      }
       try {
         const hit = resolveTicket(s, actor, grant, r.ticket)
         if (!hit) {
