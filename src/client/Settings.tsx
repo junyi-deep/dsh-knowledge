@@ -1,3 +1,4 @@
+import { ModelConsent } from './ModelConsent'
 import { Diagnostics } from './Diagnostics'
 import { SessionAccess } from './SessionAccess'
 import { basic, librarySnapshot, useAutosave } from './Autosave'
@@ -775,7 +776,7 @@ function GlobalSection(props: GlobalProps & Navigation) {
   if (tab === '模型与外发')
     return (
       <>
-        <ModelCosts call={call} library={lib?.name} />
+        <ModelCosts call={call} library={lib?.name} current={lib?.currentModel} />
         {lib && (
           <>
             <strong>本库授权设置 · {lib.name}</strong>
@@ -910,17 +911,16 @@ export function Settings(
             开启后，提问时会把问题、问答要求和命中的资料发送至当前 DSH
             模型提供商，可能产生费用。关闭时仅在本地提取片段。
           </p>
-          {authorize && !config.model && (
-            <Btn
-              tip="确认启用模型问答"
-              onClick={() => {
-                review(false)
-                form.edit({ model: true }, true)
-              }}
-            >
-              确认启用模型问答
-            </Btn>
-          )}
+          <ModelConsent
+            grant={config.model}
+            current={lib.currentModel}
+            review={authorize}
+            purpose="问答"
+            confirm={(model) => {
+              review(false)
+              form.edit({ model }, true)
+            }}
+          />
           {form.feedback()}
           <div className="k-inline">
             <Btn tip="移除知识库并撤销授权" className="k-danger" onClick={() => show(true)}>

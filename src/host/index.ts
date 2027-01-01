@@ -1,3 +1,5 @@
+import { modelKey } from '../shared/model.ts'
+import type { ModelRequest } from '../core/model-access.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-gateway'
@@ -289,15 +291,21 @@ async function sessions(ctx: Context, input: Request['input'], signal: AbortSign
 }
 
 function model(ctx: Context, lifetime: AbortSignal) {
-  return async (prompt: string, signal?: AbortSignal) => {
+  return async ({ prompt, target }: ModelRequest, verify: () => Promise<boolean>, signal: AbortSignal) => {
     const selection = ctx.get('agentDefaultModel')?.currentSelection()
     const llm = ctx.get('llm')
-    if (!selection?.provider || !selection.model || !llm)
-      throw new Error('请先在 DSH 设置中选择可用的默认模型')
-    const control = AbortSignal.any([lifetime, AbortSignal.timeout(120_000), ...(signal ? [signal] : [])])
+    if (!selection || !llm || !target || modelKey(selection) !== target) throw Error('MODEL_ACCESS')
+    const control = AbortSignal.any([lifetime, AbortSignal.timeout(120_000), signal])
     const text: string[] = []
     try {
       const request = await llm.prepareCall(selection, control)
+      if (
+        modelKey(request.config) !== target ||
+        !(await verify()) ||
+        modelKey(ctx.get('agentDefaultModel')?.currentSelection()) !== target
+      )
+        throw Error('MODEL_ACCESS')
+      control.throwIfAborted()
       for await (const event of request.stream({
         ...request.config,
         signal: control,
@@ -306,8 +314,9 @@ function model(ctx: Context, lifetime: AbortSignal) {
         if (event.type === 'block-end' && event.block.type === 'text') text.push(event.block.text)
         if (event.type === 'finish' && event.reason.kind !== 'stop') throw new Error('模型生成未完整结束')
       }
-    } catch {
+    } catch (e) {
       control.throwIfAborted()
+      if (e instanceof Error && e.message === 'MODEL_ACCESS') throw e
       throw new Error('DSH 模型生成失败，请核对默认模型和凭据后重试')
     }
     if (!text.join('').trim()) throw new Error('DSH 模型没有返回正文')
@@ -352,6 +361,12 @@ class KnowledgeHost extends TypertRemoteService {
         return { ok: false, code: 'FORBIDDEN', error: '子会话无法直接授权，请切换到主会话。' }
       if (op === 'session.list' || op === 'media.models' || op.startsWith('diagnostics.'))
         this.core.requireReady()
+      if (op === 'model.default') {
+        this.core.requireReady()
+        return { ok: true, data: modelKey(this.ctx.get('agentDefaultModel')?.currentSelection()) }
+      }
+      if (op === 'library.save' || op === 'retrieval.save')
+        input.currentModel = modelKey(this.ctx.get('agentDefaultModel')?.currentSelection())
       if (op === 'diagnostics.updates') return { ok: true, data: await updates(this.ctx, control) }
       if (op === 'diagnostics.versions') return { ok: true, data: await versions(this.ctx) }
       const value =

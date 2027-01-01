@@ -45,6 +45,12 @@ pnpm test:live
 
 运行器从固定提交提取已发布构建和原版清单，将旧包交给 DSH 插件管理器安装，再在同一临时 profile 中升级。project-upgrade 通过 `DSH_PROJECT_UPGRADE` 接收候选包路径，上述另外四项通过 `DSH_MIGRATION_UPGRADE` 接收。可运行 `pnpm test:live release-upgrade-080 release-upgrade-090 preference-upgrade upgrade-protection project-upgrade` 单独检查这五项。
 
+## 默认模型切换与授权
+
+`pnpm test:live model-change` 在两个隔离页面间切换默认模型，通过本机环回请求中的模型编号和合成资料核对问答、重排各自的收据。包含原文摘录、分项确认、重启和撤销。切换由 DSH 主会话完成，等待知识库显示授权暂停后再搜索。用例覆盖同一提供商的 Flash 和 Pro，未模拟其他提供商的内部路由。
+
+如需验收升级，准备一个仅保存开关的旧版插件包和版本更高的候选包。运行 `DSH_MODEL_UPGRADE=/absolute/new.tgz node scripts/test-sessions.mjs --package /absolute/old.tgz model-change`，脚本会在保存旧设置后通过 DSH 插件管理器升级，检查重新确认前没有模型请求。
+
 ## 主题、布局与交互
 
 `node scripts/test-sessions.mjs --package /path/to/candidate.tgz layout` 运行[跨设备用例](../scripts/test-live-layout.mjs)。从主会话上传合成 Markdown，核对环回模型收到的原文，再通过面板新建八个库，连同个人资料库产生九行选项。设置 `DSH_TEST_SCREENSHOTS` 可保留各宽度的截图。

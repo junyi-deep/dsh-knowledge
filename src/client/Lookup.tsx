@@ -29,7 +29,7 @@ type Props = Shared & {
   active?: Row
   edit: (r: Row) => void
   focusKey: number
-  setup: () => void
+  setup: (tab: string) => void
 }
 
 // Keep the exact revision, segment and offset on the hit. A later sync must
@@ -54,7 +54,9 @@ export function Lookup({
   const [shown, show] = useState(10)
   const searchContext = { range: filters(range), noExternal: local }
   const inspect = (row: Row) => open({ ...row, searchContext })
-  const rerank = lib.retrieval?.rerank && lib.retrieval?.mode !== 'local'
+  const rerank = lib.retrieval?.rerank && !local
+  const rankPaused = rerank && (!lib.currentModel || lib.rerankTarget !== lib.currentModel)
+  const answerPaused = lib.model && (!lib.currentModel || lib.answerTarget !== lib.currentModel)
   // Draft edits never become queries until the composer is submitted.
   const [draft, type] = useState('')
   const query = state.query
@@ -187,18 +189,19 @@ export function Lookup({
               {value && !!items.length && !local && !!lib.model && (
                 <div className="k-inline k-search-actions">
                   <Btn
-                    tip="基于搜索结果生成回答"
+                    tip={answerPaused ? '基于搜索结果查看原文摘录' : '基于搜索结果生成回答'}
                     onClick={() => {
                       open()
                       ask({
                         question: query,
+                        extractsOnly: !!answerPaused,
                         searchContext,
                         passages: items.slice(0, 8).map((r) => passage(r, r.quote)),
                       })
                     }}
                   >
                     <Sparkles />
-                    生成回答
+                    {answerPaused ? '查看摘录' : '生成回答'}
                   </Btn>
                 </div>
               )}
@@ -214,7 +217,9 @@ export function Lookup({
           )}
           {query && value && !!items.length && !local && !!lib.model && (
             <span className="k-hint k-search-note">
-              点击「生成回答」会将搜索词和命中片段发送给 DSH 当前模型，可能产生费用。
+              {answerPaused
+                ? '模型问答已暂停，仅显示原文摘录。'
+                : '点击「生成回答」会将搜索词和命中片段发送给 DSH 当前模型，可能产生费用。'}
             </span>
           )}
           <div
@@ -403,7 +408,13 @@ export function Lookup({
             <span>禁止外发</span>
           ) : (
             <>
-              {rerank && <span>AI 重排将问题和候选片段发送给 DSH 模型，可能产生费用。</span>}
+              {rerank && !rankPaused && <span>AI 重排将问题和候选片段发送给 DSH 模型，可能产生费用。</span>}
+              {rankPaused && !value?.warning && <span>AI 重排已暂停。</span>}
+              {(rankPaused || !!answerPaused) && (
+                <Btn tip="前往模型与外发" onClick={() => setup('模型与外发')}>
+                  核对默认模型
+                </Btn>
+              )}
               {enabled && !lib.searchEndpoint.managed && !constrained && !lib.codeCount && (
                 <span>搜索词会发送至外部检索服务。</span>
               )}
@@ -417,7 +428,7 @@ export function Lookup({
                 {value.mode === 'xerj' &&
                   (lib.searchEndpoint?.managed ? ' · 本机 XERJ' : ' · ' + lib.searchEndpoint?.url)}
               </span>
-              <Btn tip="前往高级检索设置" onClick={setup}>
+              <Btn tip="前往高级检索设置" onClick={() => setup('检索与处理')}>
                 检索设置
               </Btn>
             </details>

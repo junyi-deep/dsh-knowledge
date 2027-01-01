@@ -1,3 +1,4 @@
+import { modelTarget } from './model-access.ts'
 import { candidate, promoteCandidate } from './candidates.ts'
 import { createHash } from 'node:crypto'
 import { preferences, saveChoice } from '../sync/preferences.ts'
@@ -985,6 +986,8 @@ export class Processing {
         own: waiting?.own || 0,
         sources,
         answer: !!library?.model,
+        answerTarget: l && modelTarget(s, l, 'answer'),
+        rerankTarget: l && modelTarget(s, l, 'rerank'),
         retrieval: l ? retrievalSettings(s, l).settings : undefined,
         index: !endpoint
           ? '未开启'

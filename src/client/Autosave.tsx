@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
+import { modelName } from '../shared/model'
 import { Btn } from '../ui'
 import type { Call, Row, Shared } from './common'
 
@@ -158,7 +159,7 @@ class Editor {
     const authorization = this.changes.model
     return (
       <>
-        {typeof authorization === 'boolean' && authorization !== this.base.fields.model && (
+        {authorization !== undefined && authorization !== this.base.fields.model && (
           <div className="k-inline" role="alert">
             {authorization ? '模型问答启用尚未确认。' : '模型问答撤销尚未确认，原授权可能仍有效。'}
             {!authorization && !this.busy && (
@@ -170,10 +171,19 @@ class Editor {
         )}
         {Array.from(this.conflicts, (key) => {
           const label = this.form.names[key]
+          const saved = this.base.fields[key]
+          const display =
+            key === 'model' || key === 'rerank'
+              ? !saved
+                ? '未授权'
+                : saved === true
+                  ? '待核对模型'
+                  : modelName(saved)
+              : String(saved ?? '不限')
           return (
             <div key={key} role="alert" className="k-inline">
               <span>
-                {label}已被修改为「{String(this.base.fields[key] ?? '不限')}」
+                {label}已被修改为「{display}」
               </span>
               <Btn tip={'采用最新' + label} onClick={() => this.resolve(key, false)}>
                 采用最新
@@ -224,13 +234,22 @@ export function useAutosave(shared: Shared, form: Form, initial: Snapshot) {
   return editor
 }
 
-export function librarySnapshot({ version, name, budget, rules, model }: Row) {
-  return { version, fields: { name, budget, rules: rules || '', model: !!model } }
+// Use one editable value so an autosave conflict cannot merge the switch
+// from one window with a model identity from another. True means legacy.
+export function librarySnapshot({ version, name, budget, rules, model, answerTarget }: Row) {
+  return { version, fields: { name, budget, rules: rules || '', model: !!model && (answerTarget || true) } }
 }
 export const basic: Form = {
   read: async (call) => librarySnapshot(await call('library.info')),
   save: async (call, { fields, version }) =>
-    librarySnapshot(await call('library.save', { ...fields, expectedRevision: version })),
+    librarySnapshot(
+      await call('library.save', {
+        ...fields,
+        model: !!fields.model,
+        target: typeof fields.model === 'string' ? fields.model : '',
+        expectedRevision: version,
+      }),
+    ),
   validate: ({ name, budget }) =>
     !name.trim()
       ? '请填写知识库名称。'

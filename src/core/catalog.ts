@@ -1,3 +1,4 @@
+import { modelTarget, saveTarget, type ModelRequest } from './model-access.ts'
 import { uncertain } from './media-budget.ts'
 import { discardNow } from '../shared/retention.ts'
 import { discardCandidate } from './reclaim.ts'
@@ -18,7 +19,7 @@ import {
 import { formatOf } from '../sync/files.ts'
 import { isImage } from '../sync/media.ts'
 import { canLaunch } from '../sync/details.ts'
-import { relevance, retrievalSettings, saveRetrieval, rerank, type Ranker } from './relevance.ts'
+import { relevance, retrievalSettings, saveRetrieval, rerank } from './relevance.ts'
 import type { SearchArgs } from '../search/index.ts'
 import { recordCode, codeMeta, candidates, codePassage, blend } from './code-search.ts'
 import { alternatives, codeTerms } from './code-terms.ts'
@@ -90,7 +91,7 @@ type SearchEngine = {
   ): Promise<{ id: string; revision: string; excerpt?: string; location?: string; similarity?: number }[]>
 }
 export class Catalog {
-  ranker?: Ranker
+  askModel?: (value: ModelRequest, signal: AbortSignal) => Promise<string>
   graph?: CodeGraphIndex
   map?: KnowledgeMap
   media?: { record(item: Item): void }
@@ -432,7 +433,7 @@ export class Catalog {
     }
     if (op === 'library.create') return this.createLibrary(uid(), required(i.name, 64))
     const lib = s.lib(l)
-    if (op === 'retrieval.get') return retrievalSettings(s, l)
+    if (op === 'retrieval.get') return { ...retrievalSettings(s, l), target: modelTarget(s, l, 'rerank') }
     if (op === 'retrieval.save') return saveRetrieval(s, l, i)
     if (op === 'library.remember') {
       s.run('INSERT OR REPLACE INTO kb_panel VALUES (1,?)', l)
@@ -483,6 +484,8 @@ export class Catalog {
       return {
         ...lib,
         ...counts,
+        answerTarget: modelTarget(s, l, 'answer'),
+        rerankTarget: modelTarget(s, l, 'rerank'),
         hasSources: !!s.one('SELECT 1 FROM sync_sources WHERE libraryId=? AND deleted=0 LIMIT 1', l),
         pendingSources: s.one('SELECT count(*) n FROM kb_intake_sources WHERE l=?', l)!.n,
         pendingFiles: s.one(`SELECT count(*) n FROM kb_intake_pending WHERE l=? AND session=''`, l)!.n,
@@ -504,6 +507,7 @@ export class Catalog {
     }
     if (op === 'library.save') {
       guard(lib, i)
+      const answerTarget = saveTarget(s, l, 'answer', !!lib.model, !!i.model, i)
       s.run(
         'UPDATE kb_libraries SET name=?,rules=?,model=?,budget=?,version=version+1 WHERE id=?',
         required(i.name, 64),
@@ -513,7 +517,7 @@ export class Catalog {
         l,
       )
       s.touch(l, op, l)
-      return s.lib(l)
+      return { ...s.lib(l), answerTarget }
     }
     if (op === 'library.delete') {
       guard(lib, i)
@@ -1173,7 +1177,7 @@ export class Catalog {
     const pool = blend(merged, Math.min(settings.candidates, Math.max(n, useModel ? settings.window : 0)))
     let selected = pool
     let reranked = false
-    if (useModel && pool.length && this.ranker) {
+    if (useModel && pool.length && this.askModel) {
       // Re-check scopes before sending excerpts, and never reuse model scores
       // across a change in local authorization, settings or document version.
       verifyScope?.()
@@ -1184,10 +1188,22 @@ export class Catalog {
       stable()
       const seq = s.lib(l).seq
       try {
-        selected = await rerank(pool, query, settings, this.ranker, signal)
+        const target = modelTarget(s, l, 'rerank')
+        const rank = this.askModel
+        selected = await rerank(
+          pool,
+          query,
+          settings,
+          (prompt, control) => rank({ libraryId: l, purpose: 'rerank', target, seq, prompt }, control),
+          signal,
+        )
         reranked = true
-      } catch {
-        warning = [warning, 'AI 重排暂不可用，已使用原检索排序。'].filter(Boolean).join(' ')
+      } catch (e) {
+        const reason =
+          e instanceof Error && e.message === 'MODEL_ACCESS'
+            ? 'AI 重排已暂停。请在「模型与外发」核对默认模型。'
+            : 'AI 重排暂不可用，已使用原检索排序。'
+        warning = [warning, reason].filter(Boolean).join(' ')
       }
       stable()
       verifyScope?.()

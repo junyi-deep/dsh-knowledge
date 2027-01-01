@@ -1,3 +1,4 @@
+import { ModelConsent } from './ModelConsent'
 import { useState, type ReactNode } from 'react'
 import { ChevronDown, CircleHelp, RotateCcw } from 'lucide-react'
 import { Btn, Input, Menu } from '../ui'
@@ -25,16 +26,31 @@ const descriptions = {
   strict: '优先返回同时命中主要关键词的片段，可能漏掉同义改写。',
 }
 
-const snapshot = ({ version, settings }: { version: number; settings: Retrieval }) => ({
+const snapshot = ({
   version,
-  fields: settings,
+  settings,
+  target,
+}: {
+  version: number
+  settings: Retrieval
+  target: string
+}) => ({
+  version,
+  fields: { ...settings, rerank: settings.rerank && (target || true) },
 })
+const settings = (fields: Record<string, unknown>) => ({ ...fields, rerank: !!fields.rerank })
 const retrieval: Form = {
   read: async (call) => snapshot(await call('retrieval.get')),
   save: async (call, { fields, version }) =>
-    snapshot(await call('retrieval.save', { settings: fields, expectedRevision: version })),
+    snapshot(
+      await call('retrieval.save', {
+        settings: settings(fields),
+        target: typeof fields.rerank === 'string' ? fields.rerank : '',
+        expectedRevision: version,
+      }),
+    ),
   validate: (p) =>
-    retrievalSchema.safeParse(p).success
+    retrievalSchema.safeParse(settings(p)).success
       ? ''
       : p.candidates < p.limit
         ? '候选数量不能小于最大返回数量。'
@@ -76,7 +92,8 @@ function RetrievalEditor(props: Shared & { advanced?: boolean; initial: ReturnTy
   const form = useAutosave(props, retrieval, props.initial)
   const [advanced, toggle] = useState(!!props.advanced)
   const [review, ask] = useState(false)
-  const p = form.value as Retrieval
+  const grant = form.value.rerank
+  const p = settings(form.value) as Retrieval
   const change = (patch: Partial<Retrieval>) => form.edit(patch, true)
   const level = (key: Level) => {
     const next = preset(key)
@@ -176,7 +193,11 @@ function RetrievalEditor(props: Shared & { advanced?: boolean; initial: ReturnTy
       </p>
       {form.feedback()}
       {p.rerank && !local && !advanced && (
-        <p className="k-hint">已开启模型重排。检索时向 DSH 模型发送问题和候选片段，可能产生费用。</p>
+        <p className="k-hint">
+          {grant === lib.currentModel
+            ? '已开启模型重排。检索时向 DSH 模型发送问题和候选片段，可能产生费用。'
+            : '模型重排已暂停，请展开高级参数核对默认模型。'}
+        </p>
       )}
       <Btn
         className="k-ret-more"
@@ -290,17 +311,16 @@ function RetrievalEditor(props: Shared & { advanced?: boolean; initial: ReturnTy
             'AI 重排',
             '将问题与已授权的候选标题、每段最多 480 个字符交给 DSH 默认模型打分排序。最多等待 10 秒，失败时沿用检索排序。仅本地检索和会话预检查不会调用模型。',
           )}
-          {review && !p.rerank && (
-            <Btn
-              tip="确认启用模型重排"
-              onClick={() => {
-                ask(false)
-                change({ rerank: true })
-              }}
-            >
-              确认启用模型重排
-            </Btn>
-          )}
+          <ModelConsent
+            grant={grant}
+            current={lib.currentModel}
+            review={review}
+            purpose="重排"
+            confirm={(rerank) => {
+              ask(false)
+              form.edit({ rerank }, true)
+            }}
+          />
           {p.rerank && (
             <>
               {number(
