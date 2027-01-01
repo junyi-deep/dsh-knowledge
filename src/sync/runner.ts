@@ -601,6 +601,28 @@ export class Runner {
       details = result.details
       skips = snapshot.skippedItems || []
       ensure(!diff.confirmation, '来源变化需要确认，请查看差异')
+      // A complete, ordered batch can revoke an old reader before slow
+      // extraction. Keep the cursor, new labels and content for final commit.
+      const checkRun = () => {
+        signal.throwIfAborted()
+        const actual = this.db.source(l, source.id),
+          job = this.db.job(l, row.id)
+        ensure(
+          actual.lease === source.lease &&
+            actual.revision === job.configRev &&
+            actual.enabled &&
+            this.env.hasLibrary(l),
+          '来源已更改，已阻止旧任务提交',
+        )
+        ensure(job.status === 'running' && job.lease === source.lease, '本次执行已失效')
+      }
+      if (config.kind === 'wiki')
+        this.db.tx(() => {
+          checkRun()
+          this.commitWikiVersions(source.id, snapshot.rows)
+          for (const { old, file, status } of result.changes)
+            if (old && status === 'available') this.env.restrictUpstream?.(source, old.id, file)
+        })
       this.db.run("UPDATE sync_runs SET phase='提取' WHERE id=?", row.id)
       phase = '提取'
       checkLibrary()
@@ -626,7 +648,7 @@ export class Runner {
       checkLibrary()
       paths.cachePath('staging', row.id)
       this.db.tx(() => {
-        const actual = this.db.source(l, source.id)
+        checkRun()
         ensure(
           JSON.stringify(this.env.exclusions?.(l, source.id) || []) === JSON.stringify(blocked),
           '排除范围已变化，请重新同步',
@@ -644,15 +666,6 @@ export class Runner {
         }
         if (snapshot.device)
           this.db.run('INSERT OR IGNORE INTO sync_devices VALUES(?,?)', source.id, snapshot.device)
-        ensure(
-          actual.lease === source.lease &&
-            actual.revision === this.db.job(l, row.id).configRev &&
-            actual.enabled &&
-            this.env.hasLibrary(l),
-          '来源已更改，已阻止旧任务提交',
-        )
-        const job = this.db.job(l, row.id)
-        ensure(job.status === 'running' && job.lease === source.lease, '本次执行已失效')
         // A tag, grant or manual revision can change while extraction awaits
         // I/O. Recheck within the write transaction, before any item is ingested.
         if (result.ids.length) {
@@ -680,7 +693,6 @@ export class Runner {
           )
         }
         if (config.kind === 'wiki') {
-          this.commitWikiVersions(source.id, snapshot.rows)
           this.db.run('DELETE FROM sync_holds WHERE sourceId=? AND runId=?', source.id, row.id)
         }
         const statement = this.db.db.prepare(upsert)

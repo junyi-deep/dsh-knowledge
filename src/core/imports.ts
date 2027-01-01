@@ -319,6 +319,14 @@ export async function retryOne(c: Catalog, sync: ReturnType<typeof createSync>, 
           sourceId,
         )
   check(sourceId === 'manual' || src, '知识源已移除')
+  if (src?.kind === 'wiki') {
+    const latest = s.one(
+      'SELECT revision FROM sync_wiki_versions WHERE sourceId=? AND key=? ORDER BY sequence DESC LIMIT 1',
+      sourceId,
+      input.key,
+    )
+    check(!latest || latest.revision === input.remote, '已收到更新的来源版本，请先完成同步')
+  }
   const verify = () => {
     signal.throwIfAborted()
     s.lib(l)

@@ -116,6 +116,7 @@ export type Environment = {
   // Guards contain opaque fingerprints only for IDs with protected metadata.
   continuityPath?: (libraryId: string, id: string, revision: string) => string | undefined
   continuityGuards?: (libraryId: string, ids: string[]) => ReadonlyMap<string, string>
+  restrictUpstream?: (source: Source, id: string, record: RecordData) => void
   ingest: (item: Item) => void
   hasRoom?: (l: string, alone: boolean) => boolean
   publishedOriginal?: (l: string, path: string) => void

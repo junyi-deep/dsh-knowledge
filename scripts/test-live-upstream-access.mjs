@@ -82,10 +82,32 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
       content: '<script>ALTA912</script>',
       tags: ['稳定', '待验证'],
     }
-    writeFileSync(input, JSON.stringify([failed]))
+    // Keep extraction in progress after the complete, verified delta was received.
+    const additional = Array.from({ length: 45 }, (_, n) => ({
+      ...failed,
+      externalId: 'extra' + n,
+      title: '附录' + n,
+      content: '<p>附录 ' + n + '</p>',
+      tags: [],
+    }))
+    writeFileSync(input, JSON.stringify([failed, ...additional]))
     await click('查看知识源')
     await click('立即同步 变更流')
+    await page
+      .locator('tbody .sync-result')
+      .filter({ hasText: /已提取 (?:[1-9]|[1-3]\d|4[0-5]) \/ 46/ })
+      .waitFor({ timeout: 30000 })
+    await page.getByText('New Session', { exact: true }).last().click()
+    await click('配置当前会话的知识库')
+    await click('查看当前会话的读取范围')
+    const count = page.getByText(/^\d+ 份可用$/).first()
+    await count.waitFor()
+    assert.equal(await count.innerText(), '1 份可用')
+    await page.keyboard.press('Escape')
+    await click('知识库')
+    await click('查看知识源')
     await result('变更流', /1 份提取失败/)
+    await field('按名称查找资料').fill('上游资料')
     await click('打开「上游资料」')
     await click('查看资料信息')
     await reader
