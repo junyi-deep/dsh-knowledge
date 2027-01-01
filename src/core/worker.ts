@@ -1,3 +1,4 @@
+import { checkTagAccess } from './tag-access.ts'
 import { intakeExposure, forgetReplacedSource, uploadTarget } from './selection.ts'
 import type { Item } from '../sync/types.ts'
 import {
@@ -521,6 +522,16 @@ async function ask(i: Row, parent: string, signal: AbortSignal) {
   return { ...meta, answer, mode: 'model' }
 }
 function change(op: string, i: Row) {
+  if (
+    op === 'tag.apply' ||
+    op === 'tag.merge' ||
+    (op === 'item.change' && i.tags) ||
+    (op === 'item.batch' && i.tag)
+  )
+    return checkTagAccess(s, op, i, () => mutate(op, i))
+  return mutate(op, i)
+}
+function mutate(op: string, i: Row) {
   const l = i.libraryId
   if (op === 'citation.choices' || op === 'citation.manage') {
     const ref = grantCall(s, 'grant.citation', i)
@@ -547,16 +558,52 @@ function change(op: string, i: Row) {
   if (op === 'item.manage') return manage(catalog, i)
   if (op === 'item.batch') {
     if (!Array.isArray(i.rows) || i.rows.length > 100 || !i.rows.length) fail('请先选择资料')
-    return i.rows.map((row: Row) =>
-      manage(catalog, {
-        libraryId: l,
-        id: row.id,
-        expectedRevision: row.version,
-        remove: i.remove === true,
-        archived: i.archived,
-        expires: i.expires,
-      }),
-    )
+    const sources = new Set<string>()
+    const label = i.tag && required(i.tag, 64)
+    const tag =
+      label &&
+      (s.one(
+        'SELECT t.label FROM kb_alias a JOIN kb_tags t ON t.libraryId=a.libraryId AND t.id=a.tag WHERE a.libraryId=? AND a.label=?',
+        l,
+        label,
+      )?.label ??
+        label)
+    const results = i.rows.map(({ id, version }: Row) => {
+      const ref = { libraryId: l, id, expectedRevision: version }
+      s.db.exec('SAVEPOINT item')
+      try {
+        if (tag) {
+          const existing = s
+            .all(
+              "SELECT DISTINCT t.label FROM kb_tags t JOIN kb_marks m ON t.libraryId=m.libraryId AND t.id=m.tag JOIN kb_items p ON p.libraryId=m.libraryId AND p.id=m.item WHERE m.libraryId=? AND item=? AND (m.origin='user' OR p.sourceId='manual')",
+              l,
+              id,
+            )
+            .map((t) => t.label)
+          const tags = i.untag ? existing.filter((label) => label !== tag) : [...new Set([...existing, tag])]
+          return catalog.tax('item.change', { ...ref, tags })
+        }
+        if (i.undo || i.reinclude) {
+          const p = s.row(l, id)
+          if (i.undo && p.status === 'deleted') return trash(catalog, 'trash.restore', ref)
+          sources.add(reinclude(catalog, ref).sourceId)
+          return { id }
+        }
+        return manage(catalog, {
+          ...ref,
+          remove: i.remove === true,
+          archived: i.archived,
+          expires: i.expires,
+        })
+      } catch (e: any) {
+        s.db.exec('ROLLBACK TO item')
+        return { id, error: e.message }
+      } finally {
+        s.db.exec('RELEASE item')
+      }
+    })
+    for (const sourceId of sources) sync.reinclude(l, sourceId)
+    return results
   }
   if (op === 'doc.rollback') return restorePrevious(catalog, i)
   if (op === 'doc.copy') {
@@ -699,6 +746,8 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     ]
     if (!staging.includes(op) || !s.one('SELECT 1 FROM kb_first WHERE id=?', required(l))) s.lib(required(l))
   }
+  if (i.expectedRevision != null && (op === 'import.retry' || (op.startsWith('media.') && i.docId)))
+    check(i.expectedRevision === s.row(l, i.docId || i.id).version, '资料已变化，请重新选择')
   if (op.startsWith('media.')) return processing.call(op, i, signal)
   if (op === 'import.retry' && i.revision !== undefined)
     check(i.revision === s.row(l, i.id).revision, '资料已更新，请刷新后重试')

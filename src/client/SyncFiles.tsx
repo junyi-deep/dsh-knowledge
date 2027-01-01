@@ -116,6 +116,8 @@ const limit = 20
 export const initialFiles = { page: 1, query: '', filter: '' }
 export type FileView = typeof initialFiles
 type Props = {
+  overrides?: Map<string, boolean>
+  decide?: (path: string, value: string) => void
   call: Call
   onOpen?: (target: { id: string; kind: 'doc' }) => void
   row: Row
@@ -132,6 +134,8 @@ export function SyncFiles({
   run,
   revision,
   filters: history,
+  overrides,
+  decide,
   set: setHistory,
   onChange,
   onOpen,
@@ -383,7 +387,20 @@ export function SyncFiles({
               return (
                 <tr className="sync-change" key={i}>
                   <td>
-                    <SyncStatus label={change} />
+                    {run && !current && row.diff?.confirmation?.canLink && r.note && decide ? (
+                      <select
+                        aria-label={'核对 ' + path}
+                        data-tip={'单独指定 ' + path + ' 的资料身份'}
+                        value={!overrides?.has(path) ? '' : overrides.get(path) ? 'same' : 'new'}
+                        onChange={(e) => decide(path, e.target.value)}
+                      >
+                        <option value="">批量决定</option>
+                        <option value="same">沿用原件</option>
+                        <option value="new">作为新资料</option>
+                      </select>
+                    ) : (
+                      <SyncStatus label={change} />
+                    )}
                   </td>
                   <td>
                     {(r.code ? onOpen && change !== '移除' && change !== '失联' : r.canOpen) &&

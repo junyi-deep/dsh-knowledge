@@ -35,7 +35,12 @@ type RecordChange = {
   status: Mapping['status']
   newRevision: boolean
 }
-export type Decision = { signature?: string; link?: boolean; retryErrors?: boolean }
+export type Decision = {
+  signature?: string
+  link?: boolean
+  overrides?: [string, boolean][]
+  retryErrors?: boolean
+}
 export type Detail = {
   kind: string
   to: string
@@ -80,6 +85,7 @@ export function compare(
   mediaQueue = false,
 ) {
   const { rows, full } = snapshot
+  const overrides = new Map(decision?.overrides)
   const removals = new Set(rows.filter((r) => r.removed).map((r) => r.key))
   const present = new Set(rows.filter((r) => !r.removed).map((r) => r.key))
   const byKey = new Map(previous.map((m) => [m.key, m]))
@@ -246,7 +252,7 @@ export function compare(
               ? '路径相同，文件编号和内容都变了'
               : '路径或文件编号已变化，需核对',
         )
-        if (decision?.signature === fingerprint() && !decision.link) {
+        if (decision?.signature === fingerprint() && !(overrides.get(key) ?? decision.link)) {
           seen.delete(old.id)
           old = undefined
         }

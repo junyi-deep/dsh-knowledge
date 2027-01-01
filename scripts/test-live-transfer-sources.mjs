@@ -105,7 +105,7 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
   await result('本机资料', /2 份变更/)
   await click('打开「排除.txt」')
   await click('管理资料有效性与收录')
-  await page.getByRole('menuitem', { name: '排除此资料' }).click()
+  await page.getByRole('menuitem', { name: '移除' }).click()
   await button('打开「排除.txt」').waitFor({ state: 'hidden' })
   await click('切换知识库')
   await click('新建知识库')
