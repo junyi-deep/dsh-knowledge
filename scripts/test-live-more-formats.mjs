@@ -163,6 +163,7 @@ await runSession(async function moreFormats({ page, click, button, field, fixtur
     .waitFor()
   await click('切换知识库')
   await click('扩展格式（副本）')
+  await click('查看全部资料')
   await click('打开「地图.epub」')
   await page
     .locator('.k-reader')

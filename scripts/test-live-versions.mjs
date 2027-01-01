@@ -45,7 +45,9 @@ await runSession([
   },
   async function restart({ page, click, button }) {
     await click('知识库')
-    await button('打开「结算.txt」').waitFor({ timeout: 30000 })
+    await button('查看全部资料').waitFor({ timeout: 30000 })
+    await click('查看全部资料')
+    await button('打开「结算.txt」').waitFor()
     await button('打开「留档.txt」').waitFor()
     await click('打开「结算.txt」')
     await page

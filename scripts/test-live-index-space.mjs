@@ -131,13 +131,16 @@ await runSession(async function indexSpace({ page, button, click, field, until, 
     await click('查看语义检索')
     await page
       .getByText(/XERJ · neural · 已索引 1 · 排队 0/)
-      .first()
+      .filter({ visible: true })
       .waitFor({ timeout: 45000 })
   }
   const disable = async () => {
     await page.getByRole('checkbox', { name: '启用 XERJ' }).uncheck()
     await click('保存并连接索引服务')
-    await page.getByText(/本地关键词检索 · 已索引/).waitFor()
+    await page
+      .getByText(/本地关键词检索 · 已索引/)
+      .filter({ visible: true })
+      .waitFor()
   }
   await addLibrary('共享甲')
   const active = generations()

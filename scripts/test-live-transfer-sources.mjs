@@ -151,6 +151,7 @@ emit({type:'end',complete:true,count:rows.length,nextCursor:String(rows.length)}
     .locator('.k-reader')
     .getByText(/ALTA883/)
     .waitFor()
+  await click('查看资料信息')
   await verifyMetadata()
   await click('关闭详情')
   await click('查看知识源')

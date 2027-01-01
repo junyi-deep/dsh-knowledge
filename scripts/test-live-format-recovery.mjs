@@ -33,7 +33,9 @@ await runSession([
   async function reopen({ page, click, button, fixture }) {
     console.log('Restarted DSH', fixture.version)
     await click('知识库')
-    await button(filename('raw.txt')).waitFor({ timeout: 120000 })
+    await button('查看全部资料').waitFor({ timeout: 120000 })
+    await click('查看全部资料')
+    await button(filename('raw.txt')).waitFor()
     const reader = page.locator('pre.k-original:visible')
     await click(filename('raw.txt'))
     await reader.filter({ hasText: 'onlyInText' }).waitFor()
