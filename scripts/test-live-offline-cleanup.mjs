@@ -2,7 +2,17 @@
 import { runSession } from './dsh-ui-test.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { mkdirSync, readdirSync, writeFileSync, readFileSync, realpathSync, renameSync } from 'node:fs'
+import {
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  writeFileSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+} from 'node:fs'
 
 let volume, source
 const bodies = (dir) => readdirSync(dir, { recursive: true }).filter((n) => n.endsWith('.md'))
@@ -40,7 +50,15 @@ await runSession([
     await click('预览迁移')
     await click('确认迁移')
     await until(async () => (await here.innerText()) === volume, '本库目录没有移到新位置')
-    assert.equal(bodies(volume).length, 130)
+    const files = bodies(volume)
+    assert.equal(files.length, 130)
+    // Keep all excerpts shared until the drive is offline. Cleanup can run
+    // between the first 100 exclusions and the final batch.
+    const links = files.map((file, i) => {
+      const link = join(fixture.cwd, i + '.shared')
+      linkSync(join(volume, file), link)
+      return link
+    })
     await click('查看全部资料')
     await page.getByRole('checkbox', { name: '选择本页资料' }).check()
     await click('选择所有页匹配的资料')
@@ -74,6 +92,8 @@ await runSession([
       online: bodies(online).length,
       offline: bodies(volume + '.off').length,
     })
+    for (const link of links) unlinkSync(link)
+    for (const file of files) assert.equal(lstatSync(join(volume + '.off', file)).nlink, 1)
     renameSync(volume + '.off', volume)
   },
   async function reconnected({ click, button, until }) {
@@ -93,6 +113,6 @@ await runSession([
       '重启后没有继续清退已排除的资料',
       90000,
     )
-    assert.equal(readFileSync(join(source, '129.txt'), 'utf8'), 'HELIOS 129')
+    for (let i = 0; i < 130; i++) assert.equal(readFileSync(join(source, i + '.txt'), 'utf8'), 'HELIOS ' + i)
   },
 ])
