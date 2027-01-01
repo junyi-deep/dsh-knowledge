@@ -113,7 +113,7 @@ export function useDocumentBatch(
     const restored = new Set<Row>()
     const confirmations = new Map<number, string>()
     const targets = (start: number) =>
-      rows.slice(start, start + size).map(({ id, version }) => ({ id, version }))
+      rows.slice(start, start + size).map(({ id, version, expectedUse }) => ({ id, version, expectedUse }))
     // Preview each transfer under a savepoint. No document changes before
     // the single review. Each group rechecks its exact readers on commit.
     if (options.tag && !options.untag && rows.length > size) {

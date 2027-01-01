@@ -1,32 +1,19 @@
 // Opt-in acceptance through the real DSH session. Only synthetic DSHKB1
 // input, visible controls and externally observable resources are used.
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
 import { runSession } from './dsh-ui-test.mjs'
-import { importSample, writeSample } from './fixtures/scale.mjs'
+import { importSample, writeSample, scaleMetadata } from './fixtures/scale.mjs'
 
 const list = (n, item) => Array.from({ length: n }, (_, i) => item(i))
 const label = (i) => String(i).padStart(6, '0')
 const name = '值班中心'
 function sample(dir) {
-  const sources = list(2000, (i) => ({
-    id: randomUUID(),
-    enabled: 0,
-    config: { kind: 'local', name: '来源' + label(i), location: join(dir, label(i)) },
-  }))
-  const schedules = list(10000, (i) => ({
-    sourceId: sources[i % sources.length].id,
-    name: '任务' + label(i),
-    enabled: 0,
-    rule: { kind: 'interval' },
-  }))
-  const tags = list(20000, (i) => ({ id: randomUUID(), label: '标记' + label(i), pin: 0 }))
+  const metadata = scaleMetadata(dir)
   const blobs = list(2000, (i) =>
     Buffer.from(list(50, (j) => '组件' + i + 'X' + j + '连接分区' + (i % 100) + 'X' + j + '。').join('\n')),
   )
   blobs.push(Buffer.from('值班手册 SHIFT-712'))
-  return writeSample(dir, { name, blobs, count: 100000, tags, sources, schedules })
+  return writeSample(dir, { name, blobs, count: 100000, ...metadata })
 }
 
 const failures = []

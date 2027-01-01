@@ -1,3 +1,4 @@
+import { modelGrant, grantTarget } from '../shared/model'
 import { ModelConsent } from './ModelConsent'
 import { useState, type ReactNode } from 'react'
 import { ChevronDown, CircleHelp, RotateCcw } from 'lucide-react'
@@ -36,16 +37,17 @@ const snapshot = ({
   target: string
 }) => ({
   version,
-  fields: { ...settings, rerank: settings.rerank && (target || true) },
+  fields: { ...settings, rerank: modelGrant(settings.rerank, target) },
 })
 const settings = (fields: Record<string, unknown>) => ({ ...fields, rerank: !!fields.rerank })
 const retrieval: Form = {
+  grant: 'rerank',
   read: async (call) => snapshot(await call('retrieval.get')),
   save: async (call, { fields, version }) =>
     snapshot(
       await call('retrieval.save', {
         settings: settings(fields),
-        target: typeof fields.rerank === 'string' ? fields.rerank : '',
+        target: grantTarget(fields.rerank),
         expectedRevision: version,
       }),
     ),
@@ -194,7 +196,7 @@ function RetrievalEditor(props: Shared & { advanced?: boolean; initial: ReturnTy
       {form.feedback()}
       {p.rerank && !local && !advanced && (
         <p className="k-hint">
-          {grant === lib.currentModel
+          {grant === lib.currentModel.key
             ? '已开启模型重排。检索时向 DSH 模型发送问题和候选片段，可能产生费用。'
             : '模型重排已暂停，请展开高级参数核对默认模型。'}
         </p>

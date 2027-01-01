@@ -6,9 +6,10 @@ import { runSession } from './dsh-ui-test.mjs'
 
 const prompts = []
 let offline = true
+let holdAnswer
 
 await runSession(
-  async function searchFlow({ page, click, field, button, fixture, shot }) {
+  async function searchFlow({ page, click, field, button, fixture, shot, until }) {
     await click('知识库')
     await button('添加资料').waitFor({ timeout: 120000 })
     await click('添加资料')
@@ -100,8 +101,32 @@ await runSession(
     await button('使用原问题重试模型回答').waitFor()
     assert.equal(prompts.length, 2)
     offline = false
-    await click('使用原问题重试模型回答')
+    // A library write after dispatch must never cause a second charge.
+    const peer = await page.context().newPage()
+    await peer.goto(page.url())
+    const press = (name) => peer.getByRole('button', { name, exact: true }).first().click()
+    await press('知识库')
+    await press('添加资料')
+    await press('粘贴文字作为原始资料')
+    await peer.getByRole('textbox', { name: '标题', exact: true }).last().fill('旁注')
+    await peer.getByRole('textbox', { name: '正文', exact: true }).last().fill('OtherDocument89')
+    holdAnswer = Promise.withResolvers()
+    try {
+      await click('使用原问题重试模型回答')
+      await until(() => prompts.length === 3, '未收到重试')
+      await press('保存到原始资料')
+      await peer
+        .locator('.k-reading')
+        .getByText(/OtherDocument89/)
+        .first()
+        .waitFor()
+    } finally {
+      holdAnswer.resolve()
+      holdAnswer = undefined
+      await peer.close()
+    }
     await page.getByText('Synthetic fixture', { exact: true }).waitFor()
+    assert.equal(await button('使用原问题重试模型回答').count(), 0)
     assert.equal(prompts.length, 3)
     assert.equal(prompts[1], prompts[2])
     assert.match(prompts[1], /AllowedText/)
@@ -166,10 +191,11 @@ await runSession(
     assert(await page.locator('.k-search:visible').evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
   },
   {
-    observe({ prompt }, block) {
+    async observe({ prompt }, block) {
       if (prompt.startsWith('Generate the session title')) return
       prompts.push(prompt)
       if (prompt.includes('每条候选片段')) block.text = '[100]'
+      if (holdAnswer && prompt.includes('根据下方证据')) await holdAnswer.promise
       if (offline && prompt.includes('根据下方证据')) throw Error('synthetic outage')
     },
   },

@@ -1,5 +1,5 @@
-import { permissionStatus } from './ModelConsent'
-import { modelName } from '../shared/model'
+import { permissionStatus, ModelLabel, type DefaultModel } from './ModelConsent'
+import { modelGrant } from '../shared/model'
 import { useEffect, useState, useRef, type ReactNode } from 'react'
 import {
   ScanText,
@@ -124,24 +124,32 @@ const visionScopes: Record<string, string> = {
 export function ModelCosts({
   call,
   library,
-  current = '',
+  current,
+  sequence = 0,
 }: {
   call: Call
   library?: string
-  current?: string
+  current?: DefaultModel
+  sequence?: number
 }) {
   const [epoch, reload] = useState(0)
-  const { value, error } = useData(call, 'media.total', {}, epoch)
+  const { value: latest, error } = useData(call, 'media.total', {}, epoch + sequence)
+  // Keep the quota editor mounted during a background authorization refresh.
+  const previous = useRef<Row>(undefined)
+  useEffect(() => {
+    if (latest) previous.current = latest
+  }, [latest])
+  const value = latest || previous.current
   const update = () => reload((n) => n + 1)
-  if (error)
-    return (
-      <div role="alert">
-        {error}
-        <Btn tip="重新读取模型与费用" onClick={update}>
-          重试
-        </Btn>
-      </div>
-    )
+  const failure = error && (
+    <div role="alert">
+      {error}
+      <Btn tip="重新读取模型与费用" onClick={update}>
+        重试
+      </Btn>
+    </div>
+  )
+  if (failure && !value) return failure
   const local = value?.retrieval?.mode === 'local'
   const remaining = value && Math.max(0, value.limits.total - value.limits.totalUsed)
   return value ? (
@@ -150,22 +158,23 @@ export function ModelCosts({
         模型由 DSH 管理。所有知识库共享总额度。{library && <>可单独限制「{library}」。</>}
         设置额度不会授权外发。
       </p>
-      {library && (
+      {failure}
+      {!failure && library && current && (
         <div className="k-proc-form">
           <strong>「{library}」的外发范围</strong>
-          <span>默认模型 · {modelName(current)}</span>
+          <ModelLabel current={current} />
           <span>
             库内回答 ·{' '}
-            {!value.answer || !current || value.answerTarget !== current
-              ? permissionStatus(value.answer && (value.answerTarget || true), current)
+            {!value.answer || !current.key || value.answerTarget !== current.key
+              ? permissionStatus(modelGrant(value.answer, value.answerTarget), current.key)
               : local
                 ? '仅本机检索，已暂停'
                 : 'DSH 默认模型接收问题、要求和命中内容'}
           </span>
           <span>
             模型重排 ·{' '}
-            {!value.retrieval.rerank || !current || value.rerankTarget !== current
-              ? permissionStatus(value.retrieval.rerank && (value.rerankTarget || true), current)
+            {!value.retrieval.rerank || !current.key || value.rerankTarget !== current.key
+              ? permissionStatus(modelGrant(value.retrieval.rerank, value.rerankTarget), current.key)
               : local
                 ? '仅本机检索，已暂停'
                 : 'DSH 默认模型接收问题和候选片段'}

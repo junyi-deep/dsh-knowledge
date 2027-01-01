@@ -1,4 +1,4 @@
-import type { ModelRequest } from './model-access.ts'
+import type { ModelCheck, ModelRequest } from './model-access.ts'
 import { mkdirSync, realpathSync } from 'node:fs'
 import {
   platform,
@@ -19,7 +19,7 @@ type Environment = {
   dir: string
   profile: string
   resolveCredential: (name: string) => Promise<string | undefined>
-  askModel?: (input: ModelRequest, verify: () => Promise<boolean>, signal: AbortSignal) => Promise<string>
+  askModel?: (input: ModelRequest, verify: () => Promise<ModelCheck>, signal: AbortSignal) => Promise<string>
 }
 // Keep storage recovery, migrations, IPC and background work behind the same
 // boundary. Preparing a profile never opens the knowledge database.
@@ -274,8 +274,8 @@ async function openKnowledge(env: Environment, ready: () => boolean) {
               ? 'VISION_UNAVAILABLE'
               : kind === 'vision'
                 ? '图片解析失败，请检查所选模型的图片输入能力、凭据和网络'
-                : e instanceof Error && e.message === 'MODEL_ACCESS'
-                  ? 'MODEL_ACCESS'
+                : e instanceof Error && (e.message === 'MODEL_ACCESS' || e.message === 'MODEL_CHANGED')
+                  ? e.message
                   : '模型调用失败',
           })
       } finally {
