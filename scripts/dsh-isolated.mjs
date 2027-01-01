@@ -132,6 +132,8 @@ export function isolated(
   const manifest = join(profile, 'package.json')
   assert.equal(realpathSync(manifest), join(realpathSync(root), 'home/.dsh/profiles/web/package.json'))
   assert.equal(JSON.parse(readFileSync(manifest, 'utf8')).name, 'dsh-profile-web')
+  // An opt-in host sandbox can wrap each launch after plugin installation.
+  const launchPrefix = []
   return {
     root,
     state,
@@ -140,8 +142,11 @@ export function isolated(
     cwd,
     version,
     run,
-    start: (args, options = {}) =>
-      spawn(executable, command(args), { cwd, env, stdio: 'inherit', ...options }),
+    launchPrefix,
+    start: (args, options = {}) => {
+      const [program, ...argv] = [...launchPrefix, executable, ...command(args)]
+      return spawn(program, argv, { cwd, env, stdio: 'inherit', ...options })
+    },
   }
 }
 
