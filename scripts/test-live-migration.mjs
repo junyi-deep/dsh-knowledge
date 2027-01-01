@@ -61,10 +61,12 @@ await runSession(async function migration({ page, click, button, field, fixture 
   // Recompute the metadata checksum after deleting both an original AND its manifest entry.
   const length = pkg.readUInt32BE(8)
   const manifest = JSON.parse(pkg.subarray(44, 44 + length).toString())
+  assert(!('collections' in manifest.libraries[0]), '新导出不含集合规则')
   const extension = (format, name) => {
     const modified = structuredClone(manifest)
     const lib = modified.libraries[0]
     lib.name = '异机资料'
+    lib.collections = [{ name: '旧查询', rule: { kind: 'doc', tags: [], query: 'ENGINE-247' } }]
     const p = lib.documents.find((d) => d.content.kind === 'original')
     p.title = '手册.dshexample'
     p.content.format = format
@@ -166,6 +168,7 @@ await runSession(async function migration({ page, click, button, field, fixture 
   await click('切换知识库')
   await button('轮机资料').waitFor()
   await click('轮机资料（副本）')
+  await click('查看全部资料')
   await click('打开「轮机指令」')
   await page
     .locator('.k-reader')
@@ -187,9 +190,14 @@ await runSession(async function migration({ page, click, button, field, fixture 
   await click('知识库设置')
   await click('查看数据管理')
   await click('导入知识库')
+  const previous = readFileSync(future)
   await inspect(future)
   await click('确认导入')
   await click('打开导入的知识库 异机资料')
+  await click('查看全部资料')
+  await button('打开「轮机指令」').waitFor()
+  assert.equal(await page.getByRole('button', { name: /集合|旧查询/ }).count(), 0)
+  assert.deepEqual(readFileSync(future), previous)
   await click('知识库设置')
   await click('查看插件设置')
   await click('查看存储与迁移')

@@ -95,6 +95,7 @@ await runSession(
         .filter({ visible: true })
         .first()
         .waitFor({ timeout: 60000 })
+      await click('查看全部资料')
       await click('查看知识图谱')
       await click('查看代码关系')
       await button('查看节点 publicGate').waitFor({ timeout: 60000 })

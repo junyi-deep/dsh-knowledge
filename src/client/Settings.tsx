@@ -669,16 +669,16 @@ function Engine({ call, epoch, refresh }: Shared) {
     </>
   )
 }
-export function Access(props: Shared & { sessionId?: string }) {
+function Access(props: Shared & { sessionId?: string }) {
   const [tab, set] = useState('DSH 会话')
   useEffect(() => {
     if (props.sessionId) set('DSH 会话')
   }, [props.sessionId])
   return (
-    <div className="k-settings scroll">
+    <>
       <Tabs tab={tab} set={set} names={['DSH 会话', 'CLI 与 MCP']} />
       {tab === 'DSH 会话' ? <Session {...props} /> : <Connections {...props} />}
-    </div>
+    </>
   )
 }
 function Log({ call, epoch }: Shared) {
@@ -730,6 +730,7 @@ export function Settings(
       storageCall: Call
       openLibrary?: (id: string) => void
       initialTab?: string
+      sessionId?: string
     },
 ) {
   const { lib, call, notify, refresh, removed } = props
@@ -752,7 +753,7 @@ export function Settings(
         </Btn>
       </div>
       <Tabs
-        names={plugin ? pluginTabs : ['基本信息', '检索与处理', '数据管理', '操作记录']}
+        names={plugin ? pluginTabs : ['基本信息', '使用权限', '检索与处理', '数据管理', '操作记录']}
         tab={group}
         set={set}
       />
@@ -836,6 +837,8 @@ export function Settings(
             />
           )}
         </>
+      ) : tab === '使用权限' ? (
+        <Access {...props} />
       ) : tab === '检索与处理' ? (
         <RetrievalSettings {...props} />
       ) : tab === '手动资料与图片' ? (

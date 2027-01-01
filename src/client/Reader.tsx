@@ -6,19 +6,29 @@ import { AnalyzeTags, TagEditor } from './Tags'
 import { Markup } from './Markup'
 import { ArrowUp, ChevronLeft, History, Plus, Square, Tags, RefreshCw, X } from 'lucide-react'
 import { Btn, Input, Textarea, Modal, Menu } from '../ui'
-import { type Row, type Shared, Save, useData, date } from './common'
+import { type Row, type Shared, Save, useCheckedEvidence, useData, date } from './common'
 
-type EditorProps = Shared & { seed: Row; done: (id?: string, kind?: string) => void; close: () => void }
-export function Editor({ seed, call, done, close, refresh }: EditorProps) {
+type EditorProps = Pick<Shared, 'call'> & {
+  seed: Row
+  done: (id: string, kind: string, libraryId: string) => void
+  close: () => void
+  refresh?: () => void
+  first?: boolean
+}
+export function Editor({ seed, call, done, close, refresh, first }: EditorProps) {
   const [title, setTitle] = useState(seed.title || ''),
     [body, setBody] = useState(seed.body || '')
   const [preview, view] = useState(false)
   const [leaving, leave] = useState(false)
   const dirty = title !== (seed.title || '') || body !== (seed.body || '')
   async function save() {
-    const r = await call('doc.add', { title, text: body, requestId: crypto.randomUUID() })
-    refresh()
-    done(r.id, 'doc')
+    const r = await call(first ? 'doc.first' : 'doc.add', {
+      title,
+      text: body,
+      requestId: crypto.randomUUID(),
+    })
+    refresh?.()
+    done(r.id, 'doc', r.libraryId)
   }
   return (
     <Modal title="添加原始资料" close={() => (dirty ? leave(true) : close())} className="k-editor">
@@ -196,9 +206,15 @@ export function Ask({
 }) {
   const [query, type] = useState(seed.question || '')
   const [local, only] = useState(!!seed.localOnly)
-  const [result, set] = useState<Row>(),
-    [error, err] = useState(''),
+  const [answer, set] = useState<Row>(),
+    [failure, err] = useState(''),
     [busy, wait] = useState(false)
+  const { value: result, error } = useCheckedEvidence(
+    call,
+    lib.seq,
+    { value: answer, error: failure },
+    'evidence',
+  )
   const control = useRef<AbortController | null>(null)
   async function submit() {
     control.current?.abort()
@@ -221,8 +237,10 @@ export function Ask({
     }
   }
   useEffect(() => {
-    if (seed.question) void submit()
-    return () => control.current?.abort()
+    if (seed.question && !control.current) void submit()
+    return () => {
+      if (!inline) control.current?.abort()
+    }
   }, [])
   const description = local
     ? '仅在本机查找，不向模型或 XERJ 发送问题。'

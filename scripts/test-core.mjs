@@ -54,9 +54,7 @@ try {
   const tags = (await call('tag.list')).items
   const old = tags.find((t) => t.label === 'FAQ'),
     dest = tags.find((t) => t.label === '指南')
-  await call('collection.save', { name: '问答', rule: { tags: [old.id] } })
   await call('tag.merge', { id: old.id, target: dest.id, expectedRevision: 1 })
-  assert.equal((await call('collection.list')).items[0].rule.tags[0], dest.id)
   assert.equal((await call('browse.list', { query: 'FAQ' })).items.length, 1)
   const current = await call('item.get', { id: doc })
   assert(!('star' in current))

@@ -88,7 +88,9 @@ const library = z.strictObject({
   tags: z.array(z.strictObject({ id: z.uuid(), label: label.max(64), pin: z.int().min(0) })),
   aliases: z.array(z.strictObject({ label: label.max(64), tag: z.uuid() })),
   marks: z.array(z.strictObject({ item: z.uuid(), tag: z.uuid(), origin: z.enum(['user', 'upstream']) })),
-  collections: z.array(z.strictObject({ name: label, rule: filterSchema })),
+  // v1 archives may contain saved filters. Validate their shape and
+  // references for compatibility but never install or export them.
+  collections: z.array(z.strictObject({ name: label, rule: filterSchema })).optional(),
   decisions: z.array(
     z.strictObject({
       doc: z.uuid(),
@@ -297,13 +299,6 @@ export function snapshot(s: Store, only?: string) {
       marks: s
         .all('SELECT item,tag,origin FROM kb_marks WHERE libraryId=? ORDER BY item,tag,origin', l)
         .filter((r) => kept.has(r.item)),
-      collections: s
-        .all(
-          "SELECT name,rule FROM kb_rules WHERE libraryId=? AND json_extract(rule,'$.kind')='doc' ORDER BY name",
-          l,
-        )
-        .map(({ name, rule }) => ({ name, rule: JSON.parse(rule) }))
-        .filter(({ rule }) => !rule.sourceId || included.has(rule.sourceId)),
     }
   })
   const result = archive.safeParse({
@@ -355,7 +350,7 @@ export function validate(data: Manifest) {
     unique([...lib.tags, ...lib.aliases].map((t) => t.label))
     for (const m of lib.marks) check(tags.has(m.tag) && docs.has(m.item), invalid)
     for (const a of lib.aliases) check(tags.has(a.tag), invalid)
-    for (const r of lib.collections)
+    for (const r of lib.collections ?? [])
       check(
         (!r.rule.sourceId || sources.has(r.rule.sourceId)) && r.rule.tags.every((t) => tags.has(t)),
         invalid,
