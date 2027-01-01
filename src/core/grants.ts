@@ -346,6 +346,7 @@ type Ticket = {
   turn?: string
 }
 type Turn = { id: string; scope: string; anchor?: string }
+const evidenceWindow = 80
 const turns = new WeakMap<Store, Map<string, Turn>>()
 const recent = new WeakMap<Store, Map<string, Ticket>>()
 const key = (a: Actor) => ('sessionId' in a ? 's:' + a.sessionId : 'c:' + a.clientId)
@@ -378,8 +379,9 @@ function remember(s: Store, actor: Actor, g: Row, r: Row, kind: string, quote: s
       label,
     )
     s.run(
-      'DELETE FROM kb_session_evidence WHERE rowid IN (SELECT rowid FROM kb_session_evidence WHERE session=? ORDER BY rowid DESC LIMIT -1 OFFSET 80)',
+      'DELETE FROM kb_session_evidence WHERE rowid IN (SELECT rowid FROM kb_session_evidence WHERE session=? ORDER BY rowid DESC LIMIT -1 OFFSET ?)',
       session,
+      evidenceWindow,
     )
   }
   records.set(ticket, {
@@ -933,8 +935,9 @@ export function grantCall(s: Store, op: string, i: Row): Row {
     // another copy of the original. Expiry exposes no title or document text.
     const stale = new Set<string>()
     for (const r of s.all(
-      'SELECT * FROM kb_session_evidence WHERE session=? ORDER BY rowid DESC LIMIT 40',
+      'SELECT * FROM kb_session_evidence WHERE session=? ORDER BY rowid DESC LIMIT ?',
       session,
+      evidenceWindow,
     )) {
       const grant = grants.find((g) => g.libraryId === r.libraryId)
       if (!grant || grant.version !== r.version) {
