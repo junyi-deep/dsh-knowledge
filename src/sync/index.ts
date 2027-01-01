@@ -123,9 +123,9 @@ export function createSync(env: Environment) {
     db.bump(l)
     return { id: old.id, revision: old.revision + 1 }
   }
-  async function preview(l: string, x: Row, signal: AbortSignal) {
-    const intake = !!x.intake && !x.id
-    const config = intake ? intakeConfig(x.intake) : configuration.parse(x.config)
+  async function preview(l: string, x: Row, signal: AbortSignal, submitted?: Source['config']) {
+    const intake = !!submitted
+    const config = submitted ?? configuration.parse(x.config)
     if (config.kind === 'wiki') config.content = 'docs'
     const old = x.id ? db.source(l, x.id) : undefined
     if (old?.config.kind === 'wiki')
@@ -176,7 +176,7 @@ export function createSync(env: Environment) {
       source.proof = check.proof
       scriptHash = check.hash
     } else {
-      checkGit(config, true)
+      if (!intake) checkGit(config, true)
       if (!old && isAbsolute(config.location))
         config.location = await externalPath(ctx.privateRoots, config.location)
       const credential = config.credential ? await env.resolveCredential(config.credential) : undefined
@@ -814,9 +814,34 @@ export function createSync(env: Environment) {
           return db.list(view, x)
         case 'source.revision':
           return { revision: db.sequence(l) }
-        case 'source.intake':
+        case 'source.intake': {
           ensure(x.intake && !x.id, '请检查来源')
-          return await preview(l, x, abort)
+          const config = intakeConfig(x.intake)
+          if (config.kind === 'git') checkGit(config, true)
+          if (!x.entryId) return await preview(l, x, abort, config)
+          // Persist only validated locations and tracking options, never a
+          // review token, grant, credential or inferred branch from a scan.
+          const entryId = idField.parse(x.entryId)
+          const { location, kind, branch, subdir, include, exclude } = config
+          const input = JSON.stringify({
+            location,
+            commits: kind === 'git',
+            branch,
+            subdir,
+            include,
+            exclude,
+          })
+          let result
+          try {
+            result = await preview(l, x, abort, config)
+          } catch (err) {
+            if (!abort.aborted && env.hasLibrary(l))
+              env.intakeResult?.(l, entryId, input, describeFailure(err))
+            throw err
+          }
+          env.intakeResult?.(l, entryId, input)
+          return result
+        }
         case 'source.preview':
           return await preview(l, { ...x, intake: undefined }, abort)
         case 'source.test': {

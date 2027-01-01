@@ -10,6 +10,7 @@ import {
   removeLibrary,
   lifecycle,
   recordStatus,
+  visibility,
   filterLifecycle,
   expireDue,
 } from './lifecycle.ts'
@@ -192,6 +193,42 @@ export class Catalog {
       )
     this.graph?.wake()
   }
+  // Withdraw only the rights the upstream record no longer carries. New
+  // rights belong to the candidate and become usable only with its content.
+  restrictUpstream(source: Source, id: string, record: Pick<Item, 'tags' | 'upstreamExpired'>) {
+    const s = this.s,
+      l = source.libraryId
+    const row = s.one(
+      "SELECT * FROM kb_items WHERE libraryId=? AND id=? AND sourceId=? AND status NOT IN ('deleted','excluded','missing')",
+      l,
+      id,
+      source.id,
+    )
+    if (!row) return
+    const labels = JSON.stringify(record.tags ?? [])
+    const withdrawn = s.run(
+      `DELETE FROM kb_marks WHERE libraryId=? AND item=? AND origin='upstream'
+         AND tag NOT IN (
+           SELECT id FROM kb_tags WHERE libraryId=? AND label IN (SELECT value FROM json_each(?))
+           UNION SELECT tag FROM kb_alias WHERE libraryId=? AND label IN (SELECT value FROM json_each(?))
+         )`,
+      l,
+      id,
+      l,
+      labels,
+      l,
+      labels,
+    ).changes
+    const expired =
+      record.upstreamExpired &&
+      s.run("UPDATE kb_lifecycle SET base='expired' WHERE libraryId=? AND id=? AND base<>'expired'", l, id)
+        .changes
+    if (expired) publish(this, row, visibility(lifecycle(s, l, id)))
+    else if (withdrawn) {
+      s.run('UPDATE kb_items SET version=version+1 WHERE libraryId=? AND id=?', l, id)
+      s.touch(l, 'source.withdraw', id)
+    }
+  }
   ingest(item: Item) {
     const { libraryId: l, id, sourceId, title, revision } = item
     const s = this.s
@@ -229,10 +266,6 @@ export class Catalog {
             revision: existing.revision,
             quality: item.pendingImage ? item.quality : undefined,
           })
-        }
-        if (item.upstreamExpired) {
-          s.run("UPDATE kb_lifecycle SET base='expired' WHERE libraryId=? AND id=?", l, id)
-          publish(this, existing, 'expired')
         }
         s.run(
           'UPDATE kb_items SET error=?,version=version+1 WHERE libraryId=? AND id=?',
@@ -356,6 +389,9 @@ export class Catalog {
     let name = '个人资料',
       n = 2
     while (s.one('SELECT 1 FROM kb_libraries WHERE name=?', name)) name = '个人资料 ' + n++
+    // A failed first submission belongs to the unpublished personal library.
+    // Session uploads and separately created libraries must never claim it.
+    if (!session) s.run("UPDATE kb_intake_sources SET l=? WHERE l=''", id)
     s.run('DELETE FROM kb_first WHERE id=?', id)
     return this.createLibrary(id, name)
   }
@@ -423,6 +459,7 @@ export class Catalog {
         ...lib,
         ...counts,
         hasSources: !!s.one('SELECT 1 FROM sync_sources WHERE libraryId=? AND deleted=0 LIMIT 1', l),
+        pendingSources: s.one('SELECT count(*) n FROM kb_intake_sources WHERE l=?', l)!.n,
         pendingFiles: s.one(`SELECT count(*) n FROM kb_intake_pending WHERE l=? AND session=''`, l)!.n,
         intakeNotice: intakeExposure(s, l)?.notice,
         retrieval: retrievalSettings(s, l).settings,

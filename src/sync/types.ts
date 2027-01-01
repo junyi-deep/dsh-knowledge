@@ -103,6 +103,7 @@ export type Environment = {
   openFile?: (file: string, signal: AbortSignal) => Promise<void>
   exposure?: (l: string) => { notice: string; signature: string } | undefined
   publishLibrary?: (id: string) => void
+  intakeResult?: (id: string, entryId: string, input: string, error?: string) => void
   hasLibrary: (id: string) => boolean
   resolveCredential: (ref: string) => Promise<string | undefined>
   retryMedia?: (l: string, source: string) => number
@@ -116,6 +117,7 @@ export type Environment = {
   // Guards contain opaque fingerprints only for IDs with protected metadata.
   continuityPath?: (libraryId: string, id: string, revision: string) => string | undefined
   continuityGuards?: (libraryId: string, ids: string[]) => ReadonlyMap<string, string>
+  restrictUpstream?: (source: Source, id: string, record: RecordData) => void
   ingest: (item: Item) => void
   hasRoom?: (l: string, alone: boolean) => boolean
   publishedOriginal?: (l: string, path: string) => void

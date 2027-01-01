@@ -182,8 +182,14 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
     resolveCredential,
     exposure: (l) => intakeExposure(s, l),
     publishLibrary: (l) => catalog.publishLibrary(l),
+    intakeResult(id, entryId, input, error) {
+      const l = catalog.reserved(id) ? '' : id
+      if (error) s.run('INSERT OR REPLACE INTO kb_intake_sources VALUES(?,?,?,?)', l, input, entryId, error)
+      else s.run('DELETE FROM kb_intake_sources WHERE l=? AND input=?', l, input)
+    },
     hasLibrary: (id) =>
       catalog.reserved(id) || !!s.one('SELECT 1 FROM kb_libraries WHERE id=? AND deleted=0', id),
+    restrictUpstream: (source, id, record) => catalog.restrictUpstream(source, id, record),
     ingest: (item) => catalog.ingest(item),
     retryMedia: (l, source) => processing.retrySource(l, source),
     exclusions: (l, id) => exclusions(s, l, id),
@@ -691,7 +697,7 @@ function mutate(op: string, i: Row) {
       fail('已有知识库，请选择目标库后再添加。')
     const title = required(i.title, 256)
     const text = required(i.text, 2000000)
-    const libraryId = catalog.tax('library.create', { name: '个人资料' }).id
+    const libraryId = catalog.publishLibrary(catalog.reserveLibrary().id).id
     const doc: Row = change('doc.add', { libraryId, title, text })
     return { libraryId, id: doc.id }
   }
@@ -773,6 +779,21 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     }
   }
   const l = i.libraryId
+  if (op === 'intake.failures' || op === 'intake.forget') {
+    if (l) s.lib(required(l))
+    else check(!s.one('SELECT 1 FROM kb_libraries WHERE deleted=0 LIMIT 1'), '请先选择知识库')
+    if (op === 'intake.forget') {
+      s.run('DELETE FROM kb_intake_sources WHERE l=? AND entryId=?', l || '', required(i.entryId))
+      return {}
+    }
+    const rows = s.all(
+      'SELECT entryId,input,error FROM kb_intake_sources WHERE l=? ORDER BY rowid LIMIT 500',
+      l || '',
+    )
+    return {
+      items: rows.map(({ entryId, input, error }) => ({ key: entryId, input: JSON.parse(input), error })),
+    }
+  }
   if (op === 'diagnostics.status') {
     if (l) s.lib(required(l))
     const disk = statfsSync(storage.paths.require('root'))

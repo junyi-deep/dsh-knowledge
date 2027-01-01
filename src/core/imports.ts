@@ -83,6 +83,9 @@ export function initIntake(s: Store) {
         'DROP TRIGGER IF EXISTS intake_drop; ALTER TABLE kb_intake_pending RENAME TO kb_intake_legacy;',
       )
     s.db.exec(`CREATE TEMP TABLE IF NOT EXISTS kb_first(id TEXT PRIMARY KEY,session TEXT,created INTEGER);
+      CREATE TABLE IF NOT EXISTS kb_intake_sources(l TEXT,input TEXT,entryId TEXT,error TEXT,PRIMARY KEY(l,input));
+      CREATE TRIGGER IF NOT EXISTS intake_source_drop AFTER UPDATE OF deleted ON kb_libraries WHEN NEW.deleted=1
+        BEGIN DELETE FROM kb_intake_sources WHERE l=NEW.id; END;
       CREATE TABLE IF NOT EXISTS kb_intake_stage(path TEXT PRIMARY KEY,identity TEXT);
       CREATE TABLE IF NOT EXISTS kb_intake_pending(entryId TEXT PRIMARY KEY,l TEXT,name TEXT,size INTEGER,added INTEGER,session TEXT);
       CREATE INDEX IF NOT EXISTS kb_intake_session ON kb_intake_pending(session,l,added);
@@ -319,6 +322,14 @@ export async function retryOne(c: Catalog, sync: ReturnType<typeof createSync>, 
           sourceId,
         )
   check(sourceId === 'manual' || src, '知识源已移除')
+  if (src?.kind === 'wiki') {
+    const latest = s.one(
+      'SELECT revision FROM sync_wiki_versions WHERE sourceId=? AND key=? ORDER BY sequence DESC LIMIT 1',
+      sourceId,
+      input.key,
+    )
+    check(!latest || latest.revision === input.remote, '已收到更新的来源版本，请先完成同步')
+  }
   const verify = () => {
     signal.throwIfAborted()
     s.lib(l)
@@ -363,7 +374,7 @@ export async function retryOne(c: Catalog, sync: ReturnType<typeof createSync>, 
       ...input,
       format,
       size: stable.bytes.length,
-      tags: input.tags ?? (Array.isArray(metadata) ? metadata : metadata.tags),
+      tags: pending ? (pending.tags ?? []) : Array.isArray(metadata) ? metadata : metadata.tags,
       upstreamExpired: pending ? pending.upstreamExpired : !!metadata.expired,
       parserVersion: parserVersion(format),
     }
