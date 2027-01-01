@@ -49,7 +49,8 @@ await runSession(
     },
     async function upgraded({ page, button, click }) {
       await click('知识库')
-      await button('打开「唯一文件.txt」').waitFor({ timeout: 60000 })
+      await button('查看全部资料').waitFor({ timeout: 120000 })
+      await click('查看全部资料')
       await click('打开「唯一文件.txt」')
       await page
         .locator('.k-reader')
