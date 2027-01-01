@@ -157,11 +157,15 @@ await runSession(
       }
     }
     await page.setViewportSize({ width: 320, height: 680 })
+    // Wait for DSH to release the desktop sidebar before zooming the narrow panel.
+    const toggle = button('打开知识库导航')
+    await toggle.waitFor()
+    await until(() => panel.evaluate((el) => el.clientWidth === 320), '缩放前面板未切换到 320 px')
+    await fits(toggle, '缩放前知识库导航')
     // Pinch zoom changes the visual viewport independently of CSS reflow or DPR.
     const session = await page.context().newCDPSession(page)
     await session.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 })
     await until(() => page.evaluate(() => visualViewport.scale === 2), '200% 页面缩放未生效')
-    const toggle = button('打开知识库导航')
     assert(
       await toggle.evaluate((el) => {
         const { left, top, right, bottom } = el.getBoundingClientRect()
