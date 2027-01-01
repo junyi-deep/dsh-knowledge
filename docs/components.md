@@ -10,23 +10,33 @@ DSH 在打开知识库之前检查托管组件。所有库共用本配置的组�
 
 Linux 新装请使用 `components-v2-linux-x64.zip` 或 `components-v2-linux-arm64.zip`。旧 Linux ZIP 改名无效，仍可把旧版五文件缓存目录交给准备脚本复用相同文件。新版本验证并启用后会清理插件内的旧归档缓存，外部缓存和用户自备 ZIP 保持原样。本版没有为 Alpine 等纯 musl 系统准备 CodeGraph。
 
-准备离线设备时，先在联网设备上取得本版项目源码，用 Node 24.22.3 或兼容的新版本运行以下命令。请使用空目录，脚本从固定上游下载对应的五个文件，并逐个核对内置摘要。它仅准备知识库组件，首次安装 DSH 插件仍需取得 npm 依赖。
+### 使用离线组件准备工具
+
+可从[插件发行页](https://github.com/junyi-deep/dsh-knowledge/releases)查找同版准备工具及校验文件。已有本版源码时，在仓库根目录直接运行第 2 步的命令即可，运行环境要求相同。
+
+`dsh-knowledge-components-v2-tool.zip` 只含准备脚本、版本清单、项目许可和本说明。它仅用于生成自用组件包，不能直接导入知识库。首次安装 DSH 插件仍需取得 npm 依赖。
+
+1. 在联网电脑上核对工具 ZIP 的同名 `.sha256` 文件，解压到空目录，在解压目录打开终端。使用 Node 24.22.3 或兼容的新版本，无需运行 `npm install`。macOS 和 Linux 需要 Info-ZIP 的 `zip` 命令，Windows 使用系统 `tar.exe`。
+2. 选择离线设备的平台。例如，准备 Windows ARM64 的组件时运行以下命令。
+
+   ```sh
+   node scripts/dsh-components.mjs offline offline-packages win32-arm64
+   ```
+
+   可将最后一项换成 `win32-x64`、`darwin-arm64`、`darwin-x64`、`linux-arm64` 或 `linux-x64`。省略时按联网电脑的平台生成。Linux 目标需要 GNU/Linux。脚本从 GitHub 和 Hugging Face 下载并核对五个文件。已有同名 ZIP 或校验文件时，请换一个输出目录。
+
+3. 从 `offline-packages` 将生成的 `components-v2-win32-arm64.zip` 和 `.zip.sha256` 校验文件复制到离线设备。在文件所在目录核对 SHA-256。macOS 和 Linux 可用 `shasum -a 256 -c components-v2-win32-arm64.zip.sha256`。Windows 可用 PowerShell 的 `Get-FileHash .\components-v2-win32-arm64.zip` 与校验文件对照。其他平台请替换文件名。
+4. 在 DSH 知识库准备页选择「离线安装」，导入生成的 `components-v2-*.zip`，无需解压。
+
+### 复用下载缓存和批量准备
+
+使用工具包或本版项目源码均可。若只需为当前平台准备五文件目录，在工具或仓库根目录执行以下命令。
 
 ```sh
 node scripts/dsh-components.mjs cache .cache/components
 ```
 
-跨平台时，在联网设备上运行下方命令为目标设备生成自用 ZIP。将 `win32-arm64` 换为 `win32-x64`、`darwin-arm64`、`darwin-x64`、`linux-arm64` 或 `linux-x64` 即可切换目标。省略最后一项时采用当前设备的平台。Windows 直接使用系统 `System32\tar.exe`，macOS 和 Linux 使用 Info-ZIP。已有五文件缓存时，可将 `DSH_KNOWLEDGE_COMPONENTS` 指向其目录，脚本会重新校验并复用其中匹配的文件。同时生成同名 `.zip.sha256` 校验文件。输出目录中已有同名文件时请换一个目录。
-
-```sh
-node scripts/dsh-components.mjs offline .cache/offline win32-arm64
-```
-
-将目标换为 `all` 可一次为六种设备生成自用包（约 1.1 GiB，原始下载缓存另计）。无需安装插件依赖即可运行准备脚本。把 ZIP 和对应的校验文件放在同一目录，复制后可在该目录核对传输完整性。macOS 和 Linux 可运行以下命令，Windows 可将 PowerShell 的 `Get-FileHash .\components-v2-win32-arm64.zip` 输出与同名校验文件对照。安装时宿主还会逐项检查 ZIP 内文件与发行清单是否匹配。
-
-```sh
-shasum -a 256 -c components-v2-win32-arm64.zip.sha256
-```
+可将 `DSH_KNOWLEDGE_COMPONENTS` 指向已有缓存目录的绝对路径，再用 `offline` 命令打包，脚本会重新校验并复用匹配的文件。将平台换为 `all` 可一次为六种设备生成自用包（约 1.1 GiB，原始下载缓存另计）。
 
 可以选择任一方式带到目标设备。
 
