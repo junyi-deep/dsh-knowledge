@@ -18,7 +18,7 @@ async function retry(call: Call, row: Row) {
     token: d.mediaToken ?? null,
   }
   if (d.mediaState) {
-    if (d.mediaMessage?.includes('结果不明')) throw Error('请先核对上次请求的结果')
+    if (d.mediaUncertain) throw Error('请先核对上次请求的结果')
     if (d.mediaState !== 'failed' && (d.mediaState !== 'waiting' || d.mediaToken))
       throw Error('请在资料详情核对任务')
     const r =
@@ -38,7 +38,13 @@ async function retry(call: Call, row: Row) {
   return { id: d.id }
 }
 
-export function useDocumentBatch(call: Call, refresh: () => void, rule: Row, more: boolean) {
+export function useDocumentBatch(
+  call: Call,
+  refresh: () => void,
+  rule: Row,
+  more: boolean,
+  approve: (readers: Row[]) => Promise<void>,
+) {
   const [selected, select] = useState(new Map<string, Row>())
   const [progress, report] = useState('')
   const [message, tell] = useState('')
@@ -92,7 +98,7 @@ export function useDocumentBatch(call: Call, refresh: () => void, rule: Row, mor
       report('')
     }
   }
-  async function execute({ name, options, rows }: Batch) {
+  async function execute({ name, options, rows }: Batch, retryFailed = false) {
     if (progress || !rows.length) return
     stop.current = false
     select(new Map())
@@ -104,6 +110,33 @@ export function useDocumentBatch(call: Call, refresh: () => void, rule: Row, mor
     const deleted: Row[] = []
     const reasons = new Set<string>()
     const size = options.retry ? 1 : 100
+    const restored = new Set<Row>()
+    const confirmations = new Map<number, string>()
+    const targets = (start: number) =>
+      rows.slice(start, start + size).map(({ id, version }) => ({ id, version }))
+    // Preview each transfer under a savepoint. No document changes before
+    // the single review. Each group rechecks its exact readers on commit.
+    if (options.tag && !options.untag && rows.length > size) {
+      const readers = new Map<string, Row>()
+      try {
+        for (let start = 0; start < rows.length; start += size) {
+          report('核对新增读取范围 ' + start + ' / ' + rows.length)
+          const result = await call('item.batch', { ...options, rows: targets(start), preview: true })
+          if (stop.current || scope.current !== source) throw Error('已停止，未修改标签。')
+          confirmations.set(start, result.confirmation)
+          for (const reader of result.readers) {
+            const key = reader.kind + ':' + reader.id
+            readers.set(key, { ...reader, count: (readers.get(key)?.count || 0) + reader.count })
+          }
+        }
+        if (readers.size) await approve([...readers.values()])
+      } catch (e: any) {
+        if (current.current === key) select(new Map(rows.map((r) => [r.id, r])))
+        if (scope.current === source) tell(e.message)
+        report('')
+        return
+      }
+    }
     let done = 0
     for (let i = 0; i < rows.length && !stop.current; i += size) {
       report(name + ' ' + done + ' / ' + rows.length)
@@ -111,12 +144,13 @@ export function useDocumentBatch(call: Call, refresh: () => void, rule: Row, mor
       try {
         const results = options.retry
           ? [await retry(call, group[0])]
-          : await call('item.batch', { rows: group.map(({ id, version }) => ({ id, version })), ...options })
+          : await call('item.batch', { rows: targets(i), ...options, confirmation: confirmations.get(i) })
         for (const [index, r] of results.entries()) {
           if (r.error) {
             reasons.add(r.error)
             errors.push(group[index])
           } else if (options.remove) deleted.push(r)
+          else if (options.undo) restored.add(group[index])
         }
         done += group.length
       } catch (e: any) {
@@ -132,8 +166,8 @@ export function useDocumentBatch(call: Call, refresh: () => void, rule: Row, mor
       return
     }
     const managed = deleted.filter((r) => r.ownership === 'managed').length
-    if (options.remove) remember(deleted)
-    if (options.undo) remember([])
+    if (options.remove) remember((old) => (retryFailed ? [...old, ...deleted] : deleted))
+    if (options.undo) remember((old) => old.filter((row) => !restored.has(row)))
     const summary = options.remove
       ? '回收站 ' + managed + ' 份 · 排除 ' + (deleted.length - managed) + ' 份，保留外部原件'
       : name +
@@ -267,7 +301,7 @@ export function useDocumentBatch(call: Call, refresh: () => void, rule: Row, mor
                 </Btn>
               )}
               {failure && (
-                <Btn tip="仅重试失败的资料" onClick={() => void execute(failure)}>
+                <Btn tip="仅重试失败的资料" onClick={() => void execute(failure, true)}>
                   只重试失败项
                 </Btn>
               )}

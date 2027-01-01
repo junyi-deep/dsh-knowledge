@@ -198,7 +198,7 @@ function Workspace(
     (op, input, signal) => remote(op, { ...input, libraryId: id }, signal),
     [remote, id],
   )
-  const { call, dialog: accessReview } = useTagAccess(scopedCall)
+  const { call, approve, dialog: accessReview } = useTagAccess(scopedCall)
   const info = useData(call, 'library.info', {}, epoch)
   const last = useRef<Row>(undefined)
   const lib = info.error ? undefined : info.value || last.current
@@ -322,7 +322,7 @@ function Workspace(
     value: pageData,
     error: listError,
   } = usePages(call, 'browse.list', { ...rule, nameOnly: true, limit: 50 }, epoch, view === 'doc')
-  const batch = useDocumentBatch(call, refresh, rule, !!(page || pageData?.nextCursor))
+  const batch = useDocumentBatch(call, refresh, rule, !!(page || pageData?.nextCursor), approve)
   const counts = useData(
     call,
     view === 'doc' ? 'browse.counts' : '',

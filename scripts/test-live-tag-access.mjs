@@ -1,7 +1,9 @@
 // Public DSH panel only. A synthetic local read-only connection is never contacted.
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { runSession } from './dsh-ui-test.mjs'
-await runSession(async function tagAccess({ click, button, field, page }) {
+await runSession(async function tagAccess({ click, button, field, page, fixture }) {
   await click('知识库')
   await button('新建知识库').waitFor({ timeout: 120000 })
   await click('新建知识库')
@@ -83,5 +85,30 @@ await runSession(async function tagAccess({ click, button, field, page }) {
   await click('从所选资料移除标签')
   await page.getByText(/移除标签成功 3 份/).waitFor()
   await button('打开「丙」').waitFor({ state: 'hidden', timeout: 6000 })
+  assert.equal(await review.count(), 0)
+  await click('清除所有筛选')
+  const path = join(fixture.cwd, '批量')
+  mkdirSync(path)
+  for (let i = 0; i < 101; i++) writeFileSync(join(path, '第' + i + '.md'), '编号' + i)
+  await click('添加资料')
+  await field('本地路径或 Git 地址').fill(path)
+  await click('添加来源')
+  await click('查看同步进度 批量')
+  await click('查看全部资料')
+  await page
+    .getByRole('button', { name: /^打开「第/ })
+    .first()
+    .waitFor({ timeout: 45000 })
+  await field('按名称查找资料').fill('第')
+  await button('打开「甲」').waitFor({ state: 'hidden' })
+  await page.getByRole('checkbox', { name: '选择本页资料' }).check()
+  await click('选择所有页匹配的资料')
+  await page.getByText('已选 101 份').waitFor()
+  await click('批量管理标签')
+  await field('批量标签').fill('公开')
+  await click('给所选资料添加标签')
+  await review.getByText(/研发助手.*新增 101 份/).waitFor()
+  await click('允许新增读取并继续')
+  await page.getByText(/添加标签成功 101 份/).waitFor()
   assert.equal(await review.count(), 0)
 })
