@@ -1,7 +1,7 @@
 import { candidate, promoteCandidate } from './candidates.ts'
 import type { createSync } from '../sync/index.ts'
 import { grantCall } from './grants.ts'
-import { uploadTarget } from './selection.ts'
+import { intakeExposure, uploadTarget } from './selection.ts'
 import { fileLimitBytes } from '../shared/file-limits.ts'
 import {
   appendFileSync,
@@ -28,6 +28,7 @@ import { language } from '../sync/code.ts'
 const max = fileLimitBytes
 type Receipt = { check: () => void; connect: (id: string) => void }
 type Transfer = {
+  review?: Row
   entryId?: string
   session?: { sessionId: string; expectedRevision: number; reset: boolean }
   s: Store
@@ -127,7 +128,7 @@ function duplicate(s: Store, l: string, hash: string, format: string) {
 async function collect(
   catalog: Catalog,
   l: string,
-  t: { name: string; dir: string; entryId?: string; session?: { sessionId: string } },
+  t: { name: string; dir: string; entryId?: string; session?: { sessionId: string }; review?: Row },
   file: string,
   signal: AbortSignal,
   previous?: Row,
@@ -199,6 +200,23 @@ async function collect(
     // This is the final synchronous boundary before publishing the original.
     // A changed grant or a newly shared library must stop the pending upload.
     receipt?.check()
+    if (!receipt && t.review) {
+      const exposure = intakeExposure(s, l)
+      check(
+        !exposure || exposure.signature === t.review.signature,
+        '本库共享范围已更新，请重新选择并核对文件。',
+      )
+      if (isImage(format) || format === 'pdf') {
+        const policy = s.one(
+          `SELECT version FROM kb_media_policy WHERE l=? AND source='manual' AND json_extract(config,'$.autoVision') AND json_extract(config,'$.vision')<>'off'`,
+          l,
+        )
+        check(
+          !policy || policy.version === t.review.mediaVersion,
+          '图片处理设置已更新，请重新选择并核对文件。',
+        )
+      }
+    }
     storeOriginal()
     previous = s.tx(() => {
       catalog.publishLibrary(l, t.session?.sessionId)
@@ -400,6 +418,8 @@ export async function importCall(
   }
   if (op === 'import.pending')
     return {
+      exposure: intakeExposure(s, l),
+      reserved: catalog.reserved(l),
       items: s.all(
         "SELECT entryId,name,size,session<>'' AS conversation FROM kb_intake_pending WHERE l=? ORDER BY added,rowid LIMIT 500",
         l,
@@ -487,6 +507,7 @@ export async function importCall(
       )
     uploads.set(token, {
       entryId: i.entryId,
+      review: i.review,
       session,
       s,
       libraryId: l,

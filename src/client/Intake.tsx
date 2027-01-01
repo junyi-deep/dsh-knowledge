@@ -12,7 +12,6 @@ import {
   waitingForImage,
   hasMedia,
   autoImageNotice,
-  checkImagePolicy,
 } from './upload'
 
 type UploadProps = {
@@ -40,7 +39,7 @@ export function Intake({
   changed,
 }: UploadProps) {
   const [epoch, reload] = useState(0)
-  const [review, confirm] = useState<{ files: File[]; media?: Row; notice: string }[]>([])
+  const [review, confirm] = useState<{ files: File[]; media?: Row; signature?: string; notice: string }[]>([])
   const [duplicates, countReuse] = useState(0)
   const chain = useRef(Promise.resolve())
   const dropped = useRef(false)
@@ -75,7 +74,7 @@ export function Intake({
   }
   // Each selection appends one job. A second selection never replaces
   // the first, and a transfer never consumes a draft from the source form.
-  function enqueue(batch: File[], approved?: { media?: Row; notice: string }) {
+  function enqueue(batch: File[], approved?: { media?: Row; signature?: string; notice: string }) {
     if (!batch.length) return
     if (!ctrl.current || ctrl.current.signal.aborted) ctrl.current = new AbortController()
     const c = ctrl.current
@@ -84,17 +83,25 @@ export function Intake({
       .then(async () => {
         if (c.signal.aborted) return
         const l = await ensure()
+        const { items, exposure, reserved } = await call('import.pending', { libraryId: l }, c.signal)
         const media =
-          lib && batch.some(hasMedia)
+          !reserved && batch.some(hasMedia)
             ? await call('media.policy', { libraryId: l, sourceId: 'manual' }, c.signal)
             : undefined
-        const notice = [lib?.intakeNotice, autoImageNotice(media)].filter(Boolean).join(' ')
-        if (notice && (approved?.notice !== notice || approved.media?.version !== media?.version)) {
-          confirm((old) => [...old, { files: batch, media, notice }])
-          return
+        const notice = [exposure?.notice, autoImageNotice(media)].filter(Boolean).join(' ')
+        const signature = exposure?.signature
+        if (
+          notice &&
+          (approved?.signature !== signature ||
+            approved?.notice !== notice ||
+            approved.media?.version !== media?.version)
+        ) {
+          const files = exposure ? batch : batch.filter(hasMedia)
+          confirm((old) => [...old, { files, media, signature, notice }])
+          batch = exposure ? [] : batch.filter((f) => !hasMedia(f))
+          if (!batch.length) return
         }
-        const pendingItems = (await call('import.pending', { libraryId: l }, c.signal)).items
-        const ids = await recordBatch(call, l, batch, c.signal, pendingItems)
+        const ids = await recordBatch(call, l, batch, c.signal, items)
         let received = 0
         for (const [i, file] of batch.entries()) {
           if (c.signal.aborted) break
@@ -102,9 +109,9 @@ export function Intake({
             set({ file: file.name, index: i + 1, value, received, total: batch.length })
           progress(0)
           try {
-            if (hasMedia(file) && lib) await checkImagePolicy(call, l, media, c.signal)
             const r = await importFile(call, l, file, {
               entryId: ids[i],
+              review: { signature, mediaVersion: media?.version },
               signal: c.signal,
               onProgress: progress,
             })
