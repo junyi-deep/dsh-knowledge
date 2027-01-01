@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { FolderOpen, Plus, RefreshCw, Undo2, X } from 'lucide-react'
 import { Btn, Input } from '../ui'
 import { type PanelProps, type Row, Save } from './common'
 
 type Props = Pick<PanelProps, 'call' | 'pickDirectory'> & {
+  libraryId?: string
+  pendingChanged?: () => void
   ensure: () => Promise<string>
   changed?: () => void
   open: (id: string) => Promise<void>
@@ -17,7 +19,15 @@ type Entry = {
   result?: Row
   error?: string
 }
-export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Props) {
+export function SourceBatch({
+  call,
+  libraryId,
+  pickDirectory,
+  ensure,
+  changed,
+  pendingChanged,
+  open,
+}: Props) {
   const [draft, type] = useState('')
   const [commits, track] = useState(false)
   const [branch, setBranch] = useState('')
@@ -25,6 +35,23 @@ export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Prop
   const [items, update] = useState<Entry[]>([])
   const [busy, wait] = useState(false)
   const [error, report] = useState('')
+  useEffect(() => {
+    const c = new AbortController()
+    void call('intake.failures', { libraryId }, c.signal).then(
+      ({ items }) => {
+        if (c.signal.aborted) return
+        update((current) => {
+          const seen = new Set(current.map((entry) => entry.key))
+          const pending = items.filter((entry: Row) => !seen.has(entry.key))
+          return [...pending.map((entry: Row) => ({ ...entry, state: 'failed' })), ...current]
+        })
+      },
+      (e) => {
+        if (!c.signal.aborted) report(e.message)
+      },
+    )
+    return () => c.abort()
+  }, [call, libraryId])
   function set(entry: Entry) {
     update((old) => old.map((x) => (x.key === entry.key ? entry : x)))
   }
@@ -37,10 +64,12 @@ export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Prop
         const result = await call('source.intake', {
           libraryId,
           intake: entry.input,
+          entryId: entry.key,
           review: choice === undefined ? undefined : entry.check?.review,
           codeConfirmed: choice === false,
           documentsOnly: choice === true,
         })
+        if (entry.state === 'failed') pendingChanged?.()
         if (result.existing) {
           set({ ...entry, state: 'existing', result: result.existing })
           continue
@@ -53,6 +82,7 @@ export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Prop
         changed?.()
       } catch (e: any) {
         set({ ...entry, state: 'failed', docsOnly: choice, error: e.message })
+        pendingChanged?.()
       }
     }
   }
@@ -241,7 +271,15 @@ export function SourceBatch({ call, pickDirectory, ensure, changed, open }: Prop
                       tip={'移除待添加项 ' + item.input.location}
                       disabled={busy}
                       disabledReason="正在检查或添加资料"
-                      onClick={() => update((old) => old.filter((x) => x.key !== item.key))}
+                      onClick={() =>
+                        run(async () => {
+                          if (item.state === 'failed') {
+                            await call('intake.forget', { libraryId, entryId: item.key })
+                            pendingChanged?.()
+                          }
+                          update((old) => old.filter((x) => x.key !== item.key))
+                        })
+                      }
                     >
                       <X />
                     </Btn>

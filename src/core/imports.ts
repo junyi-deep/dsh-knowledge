@@ -83,6 +83,9 @@ export function initIntake(s: Store) {
         'DROP TRIGGER IF EXISTS intake_drop; ALTER TABLE kb_intake_pending RENAME TO kb_intake_legacy;',
       )
     s.db.exec(`CREATE TEMP TABLE IF NOT EXISTS kb_first(id TEXT PRIMARY KEY,session TEXT,created INTEGER);
+      CREATE TABLE IF NOT EXISTS kb_intake_sources(l TEXT,input TEXT,entryId TEXT,error TEXT,PRIMARY KEY(l,input));
+      CREATE TRIGGER IF NOT EXISTS intake_source_drop AFTER UPDATE OF deleted ON kb_libraries WHEN NEW.deleted=1
+        BEGIN DELETE FROM kb_intake_sources WHERE l=NEW.id; END;
       CREATE TABLE IF NOT EXISTS kb_intake_stage(path TEXT PRIMARY KEY,identity TEXT);
       CREATE TABLE IF NOT EXISTS kb_intake_pending(entryId TEXT PRIMARY KEY,l TEXT,name TEXT,size INTEGER,added INTEGER,session TEXT);
       CREATE INDEX IF NOT EXISTS kb_intake_session ON kb_intake_pending(session,l,added);

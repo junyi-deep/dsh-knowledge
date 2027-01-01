@@ -356,6 +356,9 @@ export class Catalog {
     let name = '个人资料',
       n = 2
     while (s.one('SELECT 1 FROM kb_libraries WHERE name=?', name)) name = '个人资料 ' + n++
+    // A failed first submission belongs to the unpublished personal library.
+    // Session uploads and separately created libraries must never claim it.
+    if (!session) s.run("UPDATE kb_intake_sources SET l=? WHERE l=''", id)
     s.run('DELETE FROM kb_first WHERE id=?', id)
     return this.createLibrary(id, name)
   }
@@ -423,6 +426,7 @@ export class Catalog {
         ...lib,
         ...counts,
         hasSources: !!s.one('SELECT 1 FROM sync_sources WHERE libraryId=? AND deleted=0 LIMIT 1', l),
+        pendingSources: s.one('SELECT count(*) n FROM kb_intake_sources WHERE l=?', l)!.n,
         pendingFiles: s.one(`SELECT count(*) n FROM kb_intake_pending WHERE l=? AND session=''`, l)!.n,
         intakeNotice: intakeExposure(s, l)?.notice,
         retrieval: retrievalSettings(s, l).settings,

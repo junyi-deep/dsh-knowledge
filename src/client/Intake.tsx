@@ -297,6 +297,8 @@ export function Intake({
         </>
       )}
       <SourceBatch
+        libraryId={published}
+        pendingChanged={changed}
         open={openSource}
         call={call}
         pickDirectory={pickDirectory}
