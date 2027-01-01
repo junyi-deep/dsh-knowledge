@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS kb_alias(libraryId TEXT,label TEXT,tag TEXT REFERENCE
 CREATE TABLE IF NOT EXISTS kb_marks(libraryId TEXT,item TEXT,tag TEXT REFERENCES kb_tags(id),origin TEXT,PRIMARY KEY(libraryId,item,tag,origin),FOREIGN KEY(libraryId,item) REFERENCES kb_items(libraryId,id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS kb_tag_items ON kb_marks(libraryId,tag,item);
 CREATE TABLE IF NOT EXISTS kb_grants(session TEXT,libraryId TEXT,access TEXT,version INTEGER DEFAULT 1,PRIMARY KEY(session,libraryId));
+CREATE TABLE IF NOT EXISTS kb_client_preference(slot INTEGER PRIMARY KEY CHECK(slot=1),target TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kb_clients(id TEXT PRIMARY KEY,libraryId TEXT,name TEXT,token TEXT,expires INTEGER,created INTEGER);
 CREATE TABLE IF NOT EXISTS kb_mcp_requests(
  clientId TEXT NOT NULL REFERENCES kb_clients(id) ON DELETE CASCADE,requestId TEXT NOT NULL,digest TEXT NOT NULL,result TEXT NOT NULL,

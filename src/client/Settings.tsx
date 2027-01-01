@@ -91,30 +91,35 @@ const permissions = {
 }
 type Permission = keyof typeof permissions
 function CreateConnection({
+  initial,
+  suggestion,
   call,
   library,
   close,
   save,
 }: {
+  initial?: Row
+  suggestion: string
   library: string
   close: () => void
   call: Call
   save: (name: string, access: Permission, raw: Row) => Promise<void>
 }) {
   const group = useId()
-  const [access, setAccess] = useState<Permission>('read')
-  const [raw, setRaw] = useState(selected(undefined))
-  const [name, setName] = useState('')
+  const [access, setAccess] = useState<Permission>(initial?.access === 'manage' ? 'manage' : 'read')
+  const [raw, setRaw] = useState(selected(initial))
+  const [name, setName] = useState<string>(initial?.name || suggestion)
   const [pending, setPending] = useState(false)
   const manage = access === 'manage'
   return (
     <Modal
-      title="新建连接"
+      title={initial ? '重新配置连接' : '新建连接'}
       description={
         '授权外部 Agent 访问「' + library + '」内所选资料。片段可能发送给外部模型。连接长期有效，可随时撤销。'
       }
       close={() => !pending && close()}
     >
+      {initial && <p>确认后原连接立即失效。请在客户端替换原配置。</p>}
       <Input
         aria-label="连接名称"
         placeholder="输入连接名称"
@@ -150,7 +155,7 @@ function CreateConnection({
           取消
         </Btn>
         <Save
-          tip="创建"
+          tip={initial ? '确认替换连接' : '创建'}
           run={async () => {
             if (!name.trim()) throw new Error('请输入连接名称')
             const scope = serialize(manage ? { ...raw, sources: [] } : raw)
@@ -163,7 +168,7 @@ function CreateConnection({
             }
           }}
         >
-          创建
+          {initial ? '确认替换连接' : '创建'}
         </Save>
       </footer>
     </Modal>
@@ -171,15 +176,26 @@ function CreateConnection({
 }
 
 function ClientConfig({
+  replace,
+  target,
+  choose,
   call,
   row,
   bin,
   file,
   notify,
-}: { bin: string; file: string; call: Call; row: Row } & Pick<Shared, 'notify'>) {
-  const [target, setTarget] = useState('Claude Code')
+}: {
+  replace: () => void
+  target: string
+  choose: (value: string) => void
+  bin: string
+  file: string
+  call: Call
+  row: Row
+} & Pick<Shared, 'notify'>) {
   const server = 'knowledge_' + row.id.replaceAll('-', '').slice(0, 12)
-  const [status, report] = useState('')
+  const [test, report] = useState<Row>()
+  const lastCall = test?.lastCall || row.lastCall
   const permission = row.access === 'manage' ? permissions.manage : permissions.read
   const windows = /^(?:[a-z]:[\\/]|\\\\)/i.test(bin)
   const shell = (value: string) => "'" + value.replaceAll("'", windows ? "''" : "'\\''") + "'"
@@ -197,7 +213,7 @@ function ClientConfig({
     <section className="k-connection-code">
       <p className="k-connection-scope scroll">
         <strong>{permission.label}</strong> · {scopeLabel(row)} ·{' '}
-        {row.raw?.includeCode ? '含已纳入的源码' : '不含源码，需新建连接以授权源码'}
+        {row.raw?.includeCode ? '含已纳入的源码' : '不含源码'}
       </p>
       {row.access === 'manage' && <p className="k-hint">{permission.hint}请保管好连接文件。</p>}
       <div className="k-inline">
@@ -205,21 +221,19 @@ function ClientConfig({
           className=""
           tip="测试连接"
           run={async () => {
-            report('')
-            const test = await call('connection.test', { id: row.id })
-            const current = (await call('connection.list')).items.find((r: Row) => r.id === row.id)
-            report(
-              '宿主可达 · ' +
-                (current?.lastCall ? '客户端已调用' : '尚未收到客户端调用') +
-                (test.readable ? '' : ' · 当前范围无可读资料'),
-            )
+            report(undefined)
+            report(await call('connection.test', { id: row.id }))
           }}
         >
           测试连接
         </Save>
+        <Btn tip="重新配置连接" onClick={replace}>
+          重新配置
+        </Btn>
         <span role="status" className="k-hint">
-          {status ||
-            (row.lastCall ? '客户端已调用 · ' + date(row.lastCall) : '配置已生成 · 请在客户端完成接入')}
+          {test ? '宿主可达' : '配置已生成'} ·{' '}
+          {lastCall ? '本连接收到调用 · ' + date(lastCall) : '尚未收到调用'}
+          {test && !test.readable && ' · 当前范围无可读资料'}
         </span>
       </div>
       <div className="k-tabs">
@@ -228,7 +242,7 @@ function ClientConfig({
             key={label}
             tip={'查看' + label + '配置'}
             aria-pressed={target === label}
-            onClick={() => setTarget(label)}
+            onClick={() => choose(label)}
           >
             {label}
           </Btn>
@@ -260,13 +274,37 @@ function ClientConfig({
 function Connections({ call, epoch, refresh, lib, notify }: Shared) {
   const { value, error } = useData(call, 'connection.list', {}, epoch)
   const [snapshot, preview] = useState<Row>()
-  const [create, show] = useState(false),
-    [active, select] = useState('')
+  const [create, show] = useState<{ initial?: Row }>()
+  const [preference, selectClient] = useState('')
+  const [failure, fail] = useState('')
+  const target = preference || value?.target || 'Claude Code'
+  async function choose(label: string) {
+    selectClient(label)
+    fail('')
+    try {
+      await call('connection.preference', { target: label })
+    } catch {
+      fail('未能记住客户端类型。')
+    }
+  }
+  const used = new Set(value?.items.map((item: Row) => item.name))
+  let suggestion = target
+  for (let n = 2; used.has(suggestion); n++) suggestion = target + ' ' + n
+  const [active, select] = useState('')
   return (
     <>
-      <p className="k-hint">连接需要 DSH 保持运行。连接文件含访问凭据，请仅保留在本机。</p>
+      <p className="k-hint">
+        仅授权访问「{lib.name}」。连接文件含凭据，请保留在本机。DSH
+        需保持运行，调用记录无法区分使用同一配置的客户端。
+      </p>
       <div className="k-inline">
-        <Btn className="primary" tip="新建连接，默认只读，可选管理知识" onClick={() => show(true)}>
+        <Btn
+          className="primary"
+          tip="新建连接，默认只读，可选管理知识"
+          disabled={!value}
+          disabledReason="正在读取连接"
+          onClick={() => show({})}
+        >
           <Plus /> 新建连接
         </Btn>
         <Save
@@ -277,7 +315,22 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
           <Download /> 导出离线快照
         </Save>
       </div>
-      {error && <span role="alert">{error}</span>}
+      {error && (
+        <span role="alert">
+          {error}
+          <Btn tip="重新读取连接" onClick={refresh}>
+            重试
+          </Btn>
+        </span>
+      )}
+      {failure && (
+        <span role="alert">
+          {failure}
+          <Btn tip="重试保存客户端类型" onClick={() => void choose(target)}>
+            重试
+          </Btn>
+        </span>
+      )}
       {snapshot && (
         <Modal
           title="导出离线快照"
@@ -350,7 +403,16 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
                 </Save>
               </div>
               {!expired && active === r.id && (
-                <ClientConfig call={call} row={r} bin={value.bin} file={r.file} notify={notify} />
+                <ClientConfig
+                  replace={() => show({ initial: r })}
+                  target={target}
+                  choose={choose}
+                  call={call}
+                  row={r}
+                  bin={value.bin}
+                  file={r.file}
+                  notify={notify}
+                />
               )}
             </div>
           )
@@ -360,11 +422,18 @@ function Connections({ call, epoch, refresh, lib, notify }: Shared) {
         <CreateConnection
           call={call}
           library={lib.name}
-          close={() => show(false)}
+          initial={create.initial}
+          suggestion={suggestion}
+          close={() => show(undefined)}
           save={async (name, access, raw) => {
-            const result = await call('connection.create', { name, access, raw })
+            const result = await call('connection.create', {
+              name,
+              access,
+              raw,
+              replaceId: create.initial?.id,
+            })
             select(result.createdId ?? result.items[0].id)
-            show(false)
+            show(undefined)
             refresh()
           }}
         />
