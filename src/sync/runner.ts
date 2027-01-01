@@ -603,8 +603,13 @@ export class Runner {
       ensure(!diff.confirmation, '来源变化需要确认，请查看差异')
       // A complete, ordered batch can revoke an old reader before slow
       // extraction. Keep the cursor, new labels and content for final commit.
+      let expectedExclusions = JSON.stringify(blocked)
       const checkRun = () => {
         signal.throwIfAborted()
+        ensure(
+          JSON.stringify(this.env.exclusions?.(l, source.id) || []) === expectedExclusions,
+          '排除范围已变化，请重新同步',
+        )
         const actual = this.db.source(l, source.id),
           job = this.db.job(l, row.id)
         ensure(
@@ -620,8 +625,23 @@ export class Runner {
         this.db.tx(() => {
           checkRun()
           this.commitWikiVersions(source.id, snapshot.rows)
-          for (const { old, file, status } of result.changes)
-            if (old && status === 'available') this.env.restrictUpstream?.(source, old.id, file)
+          for (const { old, file, status } of result.changes) {
+            if (!old) continue
+            if (status === 'available') this.env.restrictUpstream?.(source, old.id, file)
+            // Commit the tombstone with the event order, even if the rest of
+            // the batch is interrupted. A later upsert gets a fresh identity.
+            if (status === 'deleted' && old.status !== 'deleted') {
+              ingest({ ...old, libraryId: l, sourceId: source.id, status, text: '' })
+              this.db.run(
+                "UPDATE sync_docs SET status='deleted',remote=? WHERE sourceId=? AND id=?",
+                file.remote || old.remote,
+                source.id,
+                old.id,
+              )
+            }
+          }
+          // Removed, protected delta originals are now excluded too.
+          expectedExclusions = JSON.stringify(this.env.exclusions?.(l, source.id) || [])
         })
       this.db.run("UPDATE sync_runs SET phase='提取' WHERE id=?", row.id)
       phase = '提取'
@@ -649,10 +669,6 @@ export class Runner {
       paths.cachePath('staging', row.id)
       this.db.tx(() => {
         checkRun()
-        ensure(
-          JSON.stringify(this.env.exclusions?.(l, source.id) || []) === JSON.stringify(blocked),
-          '排除范围已变化，请重新同步',
-        )
         for (const [from, to] of moves) {
           ensure(
             this.db.run(
@@ -701,7 +717,8 @@ export class Runner {
           if (body) ensure(encoded && digest(encoded) === checksum, '同步期间暂存文件发生变化，请重试')
           if (restoring.has(item.id)) item.reincluding = item.restoring = true
           if (mapping.failed) item.failedMapping = mapping
-          ingest(encoded ? { ...item, ...JSON.parse(encoded), runId: row.id } : item)
+          if (config.kind !== 'wiki' || mapping.status !== 'deleted')
+            ingest(encoded ? { ...item, ...JSON.parse(encoded), runId: row.id } : item)
           if (mapping.status === 'deleted' && config.kind !== 'wiki') mapping.key = '.retired/' + mapping.id
           if (mapping.status === 'error') {
             const prior = this.db.one(
