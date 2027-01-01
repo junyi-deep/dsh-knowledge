@@ -13,6 +13,7 @@ import {
   ChevronRight,
   RefreshCw,
 } from 'lucide-react'
+import { coversVision } from '../shared/vision-consent'
 import { Btn, Input, Menu } from '../ui'
 import { type Row, type Call, useData, useStableRows, Filter, Save } from './common'
 
@@ -120,12 +121,7 @@ const visionScopes: Record<string, string> = {
 
 export function ModelCosts({ call, library }: { call: Call; library?: string }) {
   const [epoch, reload] = useState(0)
-  const { value, error } = useData(
-    call,
-    library ? 'media.status' : 'media.total',
-    { sourceId: 'manual' },
-    epoch,
-  )
+  const { value, error } = useData(call, 'media.total', {}, epoch)
   const update = () => reload((n) => n + 1)
   if (error)
     return (
@@ -136,11 +132,57 @@ export function ModelCosts({ call, library }: { call: Call; library?: string }) 
         </Btn>
       </div>
     )
+  const local = value?.retrieval?.mode === 'local'
+  const remaining = value && Math.max(0, value.limits.total - value.limits.totalUsed)
   return value ? (
     <>
       <p className="k-hint">
         模型由 DSH 管理。所有知识库共享总额度。{library && <>可单独限制「{library}」。</>}
         设置额度不会授权外发。
+      </p>
+      {library && (
+        <div className="k-proc-form">
+          <strong>「{library}」的外发范围</strong>
+          <span>
+            库内回答 ·{' '}
+            {!value.answer ? '未授权' : local ? '仅本机检索，已暂停' : 'DSH 默认模型接收问题、要求和命中内容'}
+          </span>
+          <span>
+            模型重排 ·{' '}
+            {!value.retrieval.rerank
+              ? '未授权'
+              : local
+                ? '仅本机检索，已暂停'
+                : 'DSH 默认模型接收问题和候选片段'}
+          </span>
+          <span>语义索引 · {value.index}</span>
+          {!value.sources.length && <span>视觉解析 · 未开启</span>}
+          {value.sources.map((v: Row) => (
+            <span key={v.source}>
+              {v.name} · {!v.enabled ? '来源已停用' : v.autoVision ? '自动解析' : '手动解析'} ·{' '}
+              {visionScopes[v.vision]} · {v.provider} / {v.model}
+              {v.daily !== null && ' · 每日最多 ' + v.daily + ' 次'}
+            </span>
+          ))}
+          <span className="k-hint">回答、重排和外部索引可能另行收费。图片额度只统计视觉模型调用。</span>
+        </div>
+      )}
+      <p>
+        全部知识库剩余 {remaining} 次
+        {library && (
+          <>
+            {' '}
+            · 「{library}」剩余{' '}
+            {Math.max(
+              0,
+              Math.min(remaining, (value.limits.library ?? value.limits.total) - value.limits.libraryUsed),
+            )}{' '}
+            次
+          </>
+        )}
+      </p>
+      <p className="k-hint">
+        等待额度 {value.waiting} 份{library && '（本库 ' + value.own + ' 份）'} · 每日 00:00 UTC 恢复
       </p>
       <Limits
         key={value.limits.version}
@@ -250,12 +292,7 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
   const local = useData(call, 'source.ocrStatus', {})
   const lastLimit = useRef<number>(data.config.daily ?? 20)
   const onlyLimit = JSON.stringify({ ...data.config, daily: draft.daily }) === JSON.stringify(draft)
-  const additional =
-    draft.vision !== 'off' &&
-    (draft.vision !== data.config.vision ||
-      draft.provider !== data.config.provider ||
-      draft.model !== data.config.model ||
-      (draft.autoVision && !data.config.autoVision))
+  const additional = !coversVision(data.config, draft)
   const dirty = JSON.stringify(draft) !== JSON.stringify(data.config)
   const save = async (config: Row, allowImages = false) => {
     report('')
@@ -265,8 +302,9 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
   // Standalone local edits and reductions in scope are immediately safe.
   // Disabling OCR with auto-vision on can send more pages to the model.
   async function apply(patch: Row) {
+    if (patch.ocr === false) patch = { ...patch, autoVision: false }
     amend(patch)
-    if (dirty || (data.config.autoVision && patch.ocr === false)) return
+    if (dirty) return
     wait(true)
     try {
       await save({ ...data.config, ...patch })
@@ -285,8 +323,11 @@ function Policy({ scope, data, call, update }: { scope: Row; data: Row; call: Ca
       <span className="k-hint">{local.value?.message || local.error}</span>
       {saving && <span role="status">正在保存…</span>}
       {error && <span role="alert">{error}</span>}
-      {dirty && data.config.ocr && !draft.ocr && draft.autoVision && (
-        <span className="k-danger">关闭本机识别后，更多页面可能发送给视觉模型并产生费用。</span>
+      {draft.vision !== 'off' && draft.autoVision && draft.ocr && (
+        <span className="k-hint">关闭本机识别会同时停止自动解析，避免发送更多页面。</span>
+      )}
+      {data.visionHeld && (
+        <span className="k-hint">当前偏好关闭了本机识别。请重新授权后再自动发送图片。</span>
       )}
       <div className="k-proc-row">
         <span>图片理解</span>
@@ -507,15 +548,18 @@ export function Processing({ call, sourceId, docId, refresh, onOpen, costs }: Pr
     inform('')
     const out = await call(op, input)
     if (input.selection) clear()
-    if (out.count !== undefined)
-      inform(out.count ? '已更新 ' + out.count + ' 份资料的处理任务' : '没有符合条件的资料')
+    if (out.count === 0) {
+      inform(out.reused ? '已复用该页的解析结果，未再次请求模型' : '没有符合条件的资料')
+      return
+    }
+    if (out.count !== undefined) inform('已更新 ' + out.count + ' 份资料的处理任务')
     changed.current = true
     update()
   }
   const manage = (type: string, r?: Row) => {
     const Icon = glyphs[type],
       verb = actionNames[type]
-    if (type === 'retry' && r?.message?.includes('模型请求结果不明'))
+    if (type === 'retry' && r?.uncertainPage)
       return (
         <Btn tip={'核对「' + r.title + '」的模型请求'} onClick={() => ask({ review: r })}>
           <RotateCcw />
@@ -628,7 +672,7 @@ export function Processing({ call, sourceId, docId, refresh, onOpen, costs }: Pr
               ' · ' +
               data.config.model +
               ' · ' +
-              (data.config.daily === null ? '不限次数' : data.usage + '/' + data.config.daily + ' 次')}
+              (data.config.daily === null ? '共享额度' : data.usage + '/' + data.config.daily + ' 次')}
         </summary>
         <p className="k-hint">
           今日已用 · 全部知识库 {data.limits.totalUsed}/{data.limits.total} 次 · 本库{' '}
@@ -756,7 +800,23 @@ export function Processing({ call, sourceId, docId, refresh, onOpen, costs }: Pr
       )}
       {confirm?.review && (
         <div className="k-proc-form">
-          <span>{confirm.review.title} · 上次模型请求结果不明，再次发送可能重复收费。请核对账单。</span>
+          <span>
+            {confirm.review.title} · 第 {confirm.review.uncertainPage}{' '}
+            页请求结果不明，再次发送可能重复收费。请核对账单。
+          </span>
+          <Save
+            tip="已核对，跳过本次并继续后续页面"
+            run={async () => {
+              await act('media.control', {
+                ...target(confirm.review),
+                action: 'skip',
+                reviewed: confirm.review.token,
+              })
+              ask(undefined)
+            }}
+          >
+            跳过本次，继续后续页面
+          </Save>
           <Save
             tip="已核对，重新请求模型"
             run={async () => {
@@ -863,9 +923,9 @@ export function Processing({ call, sourceId, docId, refresh, onOpen, costs }: Pr
             </div>
             <div className="k-proc-row">
               {['running', 'queued', 'waiting'].includes(r.state) && manage('pause', r)}
-              {r.state === 'paused' && manage('resume', r)}
-              {r.state === 'failed' && manage('retry', r)}
-              {r.state && r.state !== 'done' && manage('cancel', r)}
+              {r.state === 'paused' && !r.uncertainPage && manage('resume', r)}
+              {(r.state === 'failed' || (r.state === 'paused' && r.uncertainPage)) && manage('retry', r)}
+              {r.state && !r.uncertainPage && r.state !== 'done' && manage('cancel', r)}
             </div>
           </div>
         ))}

@@ -193,7 +193,7 @@ export async function pullWiki({
             format: { markdown: 'md', text: 'txt', html: 'html' }[data.format],
             hash: digest(data.content),
             url: data.url,
-            tags: data.tags,
+            tags: data.tags ?? [],
             upstreamExpired: data.expired,
           })
         }

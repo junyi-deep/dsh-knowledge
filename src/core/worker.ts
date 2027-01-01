@@ -184,6 +184,7 @@ function initialize(s: Store, upgrade: ReturnType<typeof beginUpgrade>) {
     publishLibrary: (l) => catalog.publishLibrary(l),
     hasLibrary: (id) =>
       catalog.reserved(id) || !!s.one('SELECT 1 FROM kb_libraries WHERE id=? AND deleted=0', id),
+    restrictUpstream: (source, id, record) => catalog.restrictUpstream(source, id, record),
     ingest: (item) => catalog.ingest(item),
     retryMedia: (l, source) => processing.retrySource(l, source),
     exclusions: (l, id) => exclusions(s, l, id),
