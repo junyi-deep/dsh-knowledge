@@ -132,7 +132,12 @@ function Editor({
   version?: number
 }) {
   const [epoch, reload] = useState(0)
-  const load = useData(call, 'source.preferences', { kind, id, showFollowers: !id }, version + epoch)
+  const load = useData(
+    call,
+    'source.preferences',
+    { kind, id, scope: visible[0], showFollowers: !id },
+    version + epoch,
+  )
   const [saved, set] = useState<{ data: Data; key: string }>()
   const [pending, retain] = useState<Row>()
   const [saving, wait] = useState(false)

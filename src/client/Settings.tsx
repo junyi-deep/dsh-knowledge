@@ -581,18 +581,6 @@ function Engine({ call, epoch, refresh }: Shared) {
     </>
   )
 }
-function Access(props: Shared & { sessionId?: string }) {
-  const [tab, set] = useState('DSH 会话')
-  useEffect(() => {
-    if (props.sessionId) set('DSH 会话')
-  }, [props.sessionId])
-  return (
-    <>
-      <Tabs tab={tab} set={set} names={['DSH 会话', 'CLI 与 MCP']} />
-      {tab === 'DSH 会话' ? <Session {...props} /> : <Connections {...props} />}
-    </>
-  )
-}
 function Log({ call, epoch }: Shared) {
   const [stack, set] = useState<number[]>([])
   const size = 30
@@ -634,6 +622,119 @@ function Log({ call, epoch }: Shared) {
     </>
   )
 }
+const localTabs = ['基本信息', '使用权限', '检索与处理', '数据管理']
+const globalTabs = ['通用偏好', '模型与外发', '存储空间', '组件与网络']
+const advancedTabs = ['外部连接', '诊断与记录', '关于']
+type Navigation = { tab: string; set: (tab: string) => void }
+function SettingsNav({ tab, set, library }: Navigation & { library?: string }) {
+  const parent =
+    tab === '手动资料与图片' ? '检索与处理' : ['XERJ', 'CodeGraph'].includes(tab) ? '诊断与记录' : tab
+  const groups = [
+    ...(library ? [{ name: '本库', tabs: localTabs }] : []),
+    { name: '全部知识库', tabs: globalTabs },
+    { name: '高级', tabs: library ? advancedTabs : advancedTabs.slice(1) },
+  ]
+  const group = groups.find((g) => g.tabs.includes(parent)) || groups[0]
+  return (
+    <>
+      <div className="k-inline k-settings-scope">
+        <div className="k-tabs">
+          {groups.map(({ name, tabs }) => (
+            <Btn
+              key={name}
+              tip={'查看' + name + '设置'}
+              aria-pressed={group.name === name}
+              onClick={() => set(tabs[0])}
+            >
+              {name}
+            </Btn>
+          ))}
+        </div>
+        {library && !globalTabs.includes(parent) && tab !== '关于' && (
+          <strong className="k-truncate">{library}</strong>
+        )}
+      </div>
+      <Tabs names={group.tabs} tab={parent} set={set} />
+      {parent === '检索与处理' && (
+        <div className="k-tabs">
+          <Btn tip="查看检索方式" aria-pressed={tab === '检索与处理'} onClick={() => set('检索与处理')}>
+            检索方式
+          </Btn>
+          <Btn
+            tip="查看手动资料与图片"
+            aria-pressed={tab === '手动资料与图片'}
+            onClick={() => set('手动资料与图片')}
+          >
+            手动资料与图片
+          </Btn>
+        </div>
+      )}
+      {parent === '诊断与记录' && library && (
+        <div className="k-tabs">
+          <Btn tip="查看操作记录" aria-pressed={tab === '诊断与记录'} onClick={() => set('诊断与记录')}>
+            操作记录
+          </Btn>
+          <Btn tip="查看语义检索" aria-pressed={tab === 'XERJ'} onClick={() => set('XERJ')}>
+            语义检索
+          </Btn>
+          <Btn tip="查看代码关系分析" aria-pressed={tab === 'CodeGraph'} onClick={() => set('CodeGraph')}>
+            代码关系分析
+          </Btn>
+        </div>
+      )}
+    </>
+  )
+}
+
+type GlobalProps = Omit<Shared, 'lib'> &
+  Pick<PanelProps, 'pickDirectory'> & {
+    openLibrary?: (id: string) => void
+    lib?: Row
+    storageCall?: Call
+  }
+function GlobalSection(props: GlobalProps & Navigation) {
+  const { call, lib, tab, set } = props
+  if (tab === '通用偏好')
+    return (
+      <>
+        <p className="k-hint">同类来源共用这些偏好。本库设置、来源例外优先生效。</p>
+        <Preferences call={call} scope="type" />
+      </>
+    )
+  if (tab === '模型与外发')
+    return (
+      <>
+        <ModelCosts call={call} library={lib?.name} />
+        {lib && (
+          <Btn tip="查看本库手动资料与图片" onClick={() => set('手动资料与图片')}>
+            本库手动资料与图片
+          </Btn>
+        )}
+      </>
+    )
+  if (tab === '存储空间')
+    return (
+      <Storage
+        {...props}
+        call={props.storageCall || call}
+        section={lib ? 'plugin' : undefined}
+        libraryId={lib?.id}
+      />
+    )
+  if (tab === '组件与网络') return <NetworkSettings {...props} />
+  return <p>DSH Knowledge · 本机组件已验证</p>
+}
+
+export function GlobalSettings(props: GlobalProps) {
+  const [tab, set] = useState('存储空间')
+  return (
+    <>
+      <SettingsNav tab={tab} set={set} />
+      <GlobalSection {...props} tab={tab} set={set} />
+    </>
+  )
+}
+
 export function Settings(
   props: Shared &
     Pick<PanelProps, 'pickDirectory'> & {
@@ -650,39 +751,9 @@ export function Settings(
   const config = form.value
   const [tab, set] = useState(props.initialTab || '基本信息'),
     [del, show] = useState(false)
-  const pluginTabs = ['通用偏好', '模型与费用', '存储与迁移', '高级']
-  const plugin = pluginTabs.includes(tab)
-  const group = plugin ? tab : ['手动资料与图片', 'XERJ', 'CodeGraph'].includes(tab) ? '检索与处理' : tab
   return (
     <div className="k-settings scroll">
-      <div className="k-inline k-settings-scope">
-        <strong className="k-truncate">{plugin ? '插件 · 全部知识库' : '本库 · ' + lib.name}</strong>
-        <Btn
-          tip={plugin ? '查看本库设置' : '查看插件设置'}
-          onClick={() => set(plugin ? '基本信息' : '通用偏好')}
-        >
-          {plugin ? '本库设置' : '插件设置'}
-        </Btn>
-      </div>
-      <Tabs
-        names={plugin ? pluginTabs : ['基本信息', '使用权限', '检索与处理', '数据管理', '操作记录']}
-        tab={group}
-        set={set}
-      />
-      {group === '检索与处理' && (
-        <div className="k-tabs">
-          {Object.entries({
-            检索与处理: '检索方式',
-            手动资料与图片: '手动资料与图片',
-            XERJ: '语义检索',
-            CodeGraph: '代码关系分析',
-          }).map(([key, text]) => (
-            <Btn key={key} tip={'查看' + text} aria-pressed={tab === key} onClick={() => set(key)}>
-              {text}
-            </Btn>
-          ))}
-        </div>
-      )}
+      <SettingsNav tab={tab} set={set} library={lib.name} />
       {tab === '基本信息' ? (
         <>
           <label>
@@ -750,39 +821,27 @@ export function Settings(
           )}
         </>
       ) : tab === '使用权限' ? (
-        <Access {...props} />
+        <Session {...props} />
+      ) : tab === '外部连接' ? (
+        <Connections {...props} />
       ) : tab === '检索与处理' ? (
         <RetrievalSettings {...props} />
       ) : tab === '手动资料与图片' ? (
-        <Processing call={call} sourceId="manual" refresh={refresh} costs={() => set('模型与费用')} />
-      ) : tab === '通用偏好' ? (
+        <Processing call={call} sourceId="manual" refresh={refresh} costs={() => set('模型与外发')} />
+      ) : tab === '数据管理' ? (
         <>
-          <p className="k-hint">同类来源共用这些偏好。本库设置、来源例外优先生效。</p>
-          <Preferences call={call} scope="type" />
-        </>
-      ) : tab === '模型与费用' ? (
-        <>
-          <ModelCosts call={call} library={lib.name} />
-          <Btn tip="查看本库手动资料与图片" onClick={() => set('手动资料与图片')}>
-            本库手动资料与图片
-          </Btn>
-        </>
-      ) : tab === '数据管理' || tab === '存储与迁移' ? (
-        <>
-          {!plugin && (
-            <div className="k-inline">
-              <Btn tip="打开托管资料回收站" onClick={props.trash}>
-                <Trash2 />
-                托管资料回收站
-              </Btn>
-              <span className="k-hint">默认保留 30 天</span>
-              <Btn tip="查看所有知识库的空间和存储目录" onClick={() => set('存储与迁移')}>
-                空间明细
-              </Btn>
-            </div>
-          )}
+          <div className="k-inline">
+            <Btn tip="打开托管资料回收站" onClick={props.trash}>
+              <Trash2 />
+              托管资料回收站
+            </Btn>
+            <span className="k-hint">默认保留 30 天</span>
+            <Btn tip="查看所有知识库的空间和存储目录" onClick={() => set('存储空间')}>
+              空间明细
+            </Btn>
+          </div>
           <Storage
-            section={plugin ? 'plugin' : 'library'}
+            section="library"
             openLibrary={props.openLibrary}
             call={props.storageCall}
             libraryId={lib.id}
@@ -796,10 +855,10 @@ export function Settings(
         <Engine {...props} />
       ) : tab === 'CodeGraph' ? (
         <CodeGraphSettings {...props} />
-      ) : tab === '高级' ? (
-        <NetworkSettings {...props} />
-      ) : (
+      ) : tab === '诊断与记录' ? (
         <Log {...props} />
+      ) : (
+        <GlobalSection {...props} tab={tab} set={set} />
       )}
     </div>
   )

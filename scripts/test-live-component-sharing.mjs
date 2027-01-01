@@ -12,7 +12,8 @@ const { targets } = JSON.parse(
 const { engine, graph } = targets[target]
 const setting = async ({ page, click }) => {
   await click('知识库设置')
-  await click('查看检索与处理')
+  await click('查看高级设置')
+  await click('查看诊断与记录')
   await click('查看语义检索')
   const box = page.getByRole('checkbox', { name: '启用 XERJ' })
   await box.waitFor()

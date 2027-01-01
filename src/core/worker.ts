@@ -735,6 +735,9 @@ async function dispatch(op: string, i: Row, actor: Actor | undefined, id: string
     }
   }
   const l = i.libraryId
+  if (!l && (op === 'source.preferences' || op === 'source.preference') && !i.id && i.scope === 'type')
+    return sync.call(op, i, signal)
+  if (!l && (op === 'media.total' || op === 'media.setTotal')) return processing.call(op, i, signal)
   if (op.startsWith('trash.')) return trash(catalog, op, i)
   if (op === 'library.sequence') return { seq: s.lib(required(l)).seq }
   if (!['library.create', 'library.list', 'grant.check', 'doc.first'].includes(op)) {

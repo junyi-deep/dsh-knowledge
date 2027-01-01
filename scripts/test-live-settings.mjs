@@ -60,11 +60,11 @@ await runSession([
     await button('导出知识库').waitFor()
     await button('打开托管资料回收站').waitFor()
     assert.equal(await button('更改全局数据目录').count(), 0)
-    await click('查看插件设置')
-    await click('查看存储与迁移')
+    await click('查看全部知识库设置')
+    await click('查看存储空间')
     await button('更改全局数据目录').waitFor()
     assert.equal(await button('导出知识库').count(), 0)
-    await click('查看模型与费用')
+    await click('查看模型与外发')
     await page.getByLabel('全部知识库每日图片调用上限').waitFor()
   },
   async function persisted({ click, button, field, page }) {

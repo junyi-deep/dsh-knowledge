@@ -34,8 +34,7 @@ import { Btn, Menu, Modal } from '../ui'
 import { Intake } from './Intake'
 import Relations, { RelationModes, type MapMode } from './Relations'
 import SourceManager, { SourceForm } from './SourceManager'
-import { Settings } from './Settings'
-import { Storage } from './Storage'
+import { Settings, GlobalSettings } from './Settings'
 import { Lookup } from './Lookup'
 import { Ask, Editor, Reader } from './Reader'
 import { AnalyzeTags, useTagAccess } from './Tags'
@@ -636,7 +635,7 @@ function Workspace(
                 notify={notify}
                 onCosts={() => {
                   fromSource('settings')
-                  selectSettingsTab('模型与费用')
+                  selectSettingsTab('模型与外发')
                 }}
                 onCodeSettings={() => {
                   codeSettings()
@@ -1286,10 +1285,10 @@ function LibraryPanel(props: PanelProps) {
             <Btn className="icon" tip="返回知识库首页" onClick={close}>
               <ArrowLeft />
             </Btn>
-            <strong>存储管理</strong>
+            <strong>知识库设置</strong>
           </div>
           <div className="k-settings scroll">
-            <Storage
+            <GlobalSettings
               openLibrary={change}
               call={call}
               epoch={epoch}
@@ -1328,7 +1327,7 @@ function LibraryPanel(props: PanelProps) {
                 </Btn>
                 <Btn tip="管理全局存储" onClick={() => modal('storage')}>
                   <HardDrive />
-                  存储管理
+                  设置与导入
                 </Btn>
               </div>
             </>
