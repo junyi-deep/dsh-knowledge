@@ -2,15 +2,13 @@
 // final files under its displayed path. Simulate an unavailable body folder
 // after the original has been published but before the receipt can commit.
 import { runSession } from './dsh-ui-test.mjs'
-import { mkdirSync, writeFileSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
+import { readLibraryFiles } from './session-storage.mjs'
+import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 const file = { name: '中断.txt', mimeType: 'text/plain', buffer: Buffer.from('STAGING 4011') }
 let home
-const copies = () =>
-  readdirSync(home, { recursive: true }).filter(
-    (name) => name.endsWith('.txt') && readFileSync(join(home, name)).equals(file.buffer),
-  )
+const copies = () => readLibraryFiles(home, '.txt').filter((bytes) => bytes.equals(file.buffer))
 await runSession([
   async function unavailableVolume({ page, field, button, click }) {
     await click('知识库')
