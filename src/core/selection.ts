@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { localRef } from '../search/managed.ts'
-import { hash, fail, guard, required, type Row, type Store } from './store.ts'
+import { hash, uid, fail, guard, required, type Row, type Store } from './store.ts'
 import type { Catalog } from './catalog.ts'
 
 export function initSelection(s: Store) {
@@ -9,6 +9,9 @@ export function initSelection(s: Store) {
       libraryId TEXT,kind TEXT,id TEXT,used INTEGER,PRIMARY KEY(libraryId,kind,id));
     CREATE TABLE IF NOT EXISTS kb_session_picks(
       session TEXT NOT NULL,libraryId TEXT NOT NULL,picks TEXT NOT NULL,PRIMARY KEY(session,libraryId),
+      FOREIGN KEY(session,libraryId) REFERENCES kb_grants(session,libraryId) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS kb_session_docs_only(
+      session TEXT,libraryId TEXT,kind TEXT,id TEXT,PRIMARY KEY(session,libraryId,kind,id),
       FOREIGN KEY(session,libraryId) REFERENCES kb_grants(session,libraryId) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS kb_session_options(
       session TEXT PRIMARY KEY,version INTEGER NOT NULL,strict INTEGER NOT NULL DEFAULT 0,target TEXT);
@@ -76,7 +79,7 @@ export function uploadTarget(c: Catalog, i: Row) {
 const idSchema = z.string().min(1).max(512)
 const choice = z.strictObject({
   id: idSchema,
-  kind: z.enum(['doc', 'project', 'source', 'library']),
+  kind: z.enum(['doc', 'project', 'source', 'library', 'tag']),
   sourceId: idSchema.optional(),
   sourceRevision: z.number().int().optional(),
   revision: idSchema,
@@ -93,7 +96,7 @@ export function picksFilter(alias: string, picks: Picked[]) {
     const conditions: string[] = []
     if (group.some((p) => p.kind === 'library')) conditions.push('1')
     else {
-      for (const kind of ['doc', 'source', 'project'] as const) {
+      for (const kind of ['doc', 'source', 'project', 'tag'] as const) {
         const selected = group.filter((p) => p.kind === kind)
         if (!selected.length) continue
         if (kind === 'doc') {
@@ -101,6 +104,10 @@ export function picksFilter(alias: string, picks: Picked[]) {
             `(${alias}.id,${alias}.sourceId) IN (SELECT json_extract(value,'$.id'),json_extract(value,'$.sourceId') FROM json_each(?))`,
           )
           args.push(JSON.stringify(selected))
+        } else if (kind === 'tag') {
+          conditions.push(`EXISTS (SELECT 1 FROM kb_marks m WHERE m.libraryId=${alias}.libraryId AND m.item=${alias}.id
+            AND m.tag IN (SELECT value FROM json_each(?)))`)
+          args.push(JSON.stringify(selected.map((p) => p.id)))
         } else if (kind === 'source') {
           conditions.push(`${alias}.sourceId IN (SELECT value FROM json_each(?))`)
           args.push(JSON.stringify(selected.map((p) => p.id)))
@@ -125,6 +132,8 @@ const joinSource = ` LEFT JOIN sync_sources a ON a.libraryId=p.libraryId AND a.i
   LEFT JOIN sync_docs d ON d.id=p.id AND d.sourceId=p.sourceId `
 const projectTitle = "CASE WHEN pr.root='.' THEN a.name ELSE a.name||' · '||pr.root END"
 function detail(s: Store, l: string, p: Item) {
+  if (p.kind === 'tag')
+    return s.one('SELECT label name,version revision FROM kb_tags WHERE libraryId=? AND id=?', l, p.id)
   if (p.kind === 'library')
     return s.one('SELECT name,version revision FROM kb_libraries WHERE id=? AND deleted=0 AND id=?', l, p.id)
   if (p.kind === 'source')
@@ -147,9 +156,14 @@ function detail(s: Store, l: string, p: Item) {
 }
 export function pickedDetails(s: Store, libraryId: string, picks: Picked[]) {
   return picks.map((p) => {
-    const row = detail(s, libraryId, p)
+    const sourceId =
+      p.kind === 'doc' && !p.sourceId
+        ? s.one('SELECT sourceId FROM kb_items WHERE libraryId=? AND id=?', libraryId, p.id)?.sourceId
+        : p.sourceId
+    const row = detail(s, libraryId, { ...p, sourceId })
     return {
       ...p,
+      sourceId,
       libraryId,
       name: row?.name || '已移除',
       status: row?.status || (row ? 'available' : 'deleted'),
@@ -166,94 +180,287 @@ const edit = z.object({
       item: choice,
       add: z.boolean(),
       focus: z.boolean().default(true),
+      action: z.enum(['choose', 'focus', 'code', 'exclude']).default('choose'),
     }),
   ),
 })
-// Only owners reach this operation. Never feed session choices into the MCP
-// scope parser. Both grant and focus edits commit against a single session version.
-export function recordSelection(
-  s: Store,
-  session: string,
-  i: Row,
-  covered: (l: string, p: Item, others: Picked[]) => boolean,
-) {
-  guard(sessionOptions(s, session), i)
-  const changes = z
-    .array(edit)
-    .parse(i.groups || [{ libraryId: i.libraryId, changes: [{ item: i.item, add: true }] }])
-  const all = new Map<string, Picked[]>(
-    s
-      .all('SELECT libraryId,picks FROM kb_session_picks WHERE session=?', session)
-      .map((r) => [r.libraryId, JSON.parse(r.picks)]),
+
+type LibraryGrant = { libraryId: string; scope?: string; picks?: string }
+type Undo = {
+  expires: number
+  version: number
+  libraries: LibraryGrant[]
+  strict: number
+  mode?: string
+  stamp: string
+  token: string
+}
+const reversals = new WeakMap<Store, Map<string, Undo>>()
+
+function checkpoint(s: Store, libraries: LibraryGrant[]) {
+  return JSON.stringify(
+    libraries.map(({ libraryId }) => {
+      const { version, seq } = s.lib(libraryId)
+      const sync = s.one('SELECT revision FROM sync_meta WHERE libraryId=?', libraryId)
+      return [libraryId, version, seq, sync?.revision]
+    }),
   )
-  const before = new Map([...all].map(([l, items]) => [l, JSON.stringify(items)]))
-  if (i.reset === true) for (const items of all.values()) for (const p of items) p.focus = false
-  // Explicit additions see surviving grants. Existing focus-only picks
-  // stay focus-only even if their covering grant is gone.
-  for (const { libraryId: l, changes: items } of changes) {
-    const picks = all.get(l)
-    if (!picks) continue
-    for (const { item, add } of items) {
-      if (add) continue
-      const index = picks.findIndex((p) => p.kind === item.kind && p.id === item.id)
-      if (index >= 0) picks.splice(index, 1)
-    }
+}
+
+function replace(s: Store, session: string, { libraryId: l, scope, picks }: LibraryGrant) {
+  s.run(
+    `INSERT INTO kb_grants VALUES(?,?,'off',1) ON CONFLICT(session,libraryId) DO UPDATE SET version=version+1`,
+    session,
+    l,
+  )
+  for (const [table, value] of [
+    ['kb_session_scope', scope],
+    ['kb_session_picks', picks],
+  ] as const) {
+    if (value) s.run('INSERT OR REPLACE INTO ' + table + ' VALUES(?,?,?)', session, l, value)
+    else s.run('DELETE FROM ' + table + ' WHERE session=? AND libraryId=?', session, l)
   }
-  for (const { libraryId: l, changes: items } of changes) {
-    s.lib(l)
-    const picks = all.get(l) || []
-    for (const { item: p, add, focus } of items) {
-      const index = picks.findIndex((x) => x.kind === p.kind && x.id === p.id)
-      if (!add) continue
-      if (index >= 0 && picks[index].code === p.code) {
-        picks[index].focus = focus
-        continue
-      }
-      const row = detail(s, l, p)
-      if (
-        !row ||
-        String(row.revision) !== p.revision ||
-        (p.kind === 'doc' &&
-          ((p.sourceId !== 'manual' && row.sourceRevision !== p.sourceRevision) ||
-            row.kind !== 'doc' ||
-            row.review ||
-            !!row.code !== p.code ||
-            !['available', 'error'].includes(row.status)))
-      )
-        fail('资料已变化，请重新选择')
-      if (index >= 0) picks.splice(index, 1)
-      picks.push({ ...p, added: !covered(l, p, picks), focus })
-      s.run('INSERT OR REPLACE INTO kb_picker_recent VALUES(?,?,?,?)', l, p.kind, p.id, Date.now())
-    }
-    all.set(l, picks)
+  s.touch(l, 'grant.selection', session)
+}
+
+function scopeItems(l: string, scope?: string): Item[] {
+  if (!scope) return []
+  const raw = JSON.parse(scope)
+  const result: Item[] = []
+  function add(kind: Item['kind'], id: string) {
+    result.push({ kind, id, revision: 'legacy', code: raw.includeCode === true })
   }
-  if (i.clear === true) {
-    for (const { libraryId } of s.all('SELECT libraryId FROM kb_grants WHERE session=?', session))
-      all.set(libraryId, [])
-    s.run('DELETE FROM kb_session_scope WHERE session=?', session)
-    s.run('DELETE FROM kb_session_retrieval WHERE session=?', session)
+  if (raw.all) add('library', l)
+  for (const id of raw.sourceIds || []) add('source', id)
+  for (const id of raw.tagIds || []) add('tag', id)
+  for (const id of raw.docIds || []) add('doc', id)
+  return result
+}
+
+function same(a: Item, b: Item) {
+  return a.kind === b.kind && a.id === b.id
+}
+
+// Legacy focus-only rows are never independent access. Keep them as separate
+// metadata when reconstructing a mixed settings + conversation scope.
+export function sessionChoices(row: LibraryGrant) {
+  const raw: Picked[] = scopeItems(row.libraryId, row.scope).map((p) => ({ ...p, focus: false, added: true }))
+  const picks: Picked[] = row.picks ? JSON.parse(row.picks) : []
+  const seen = new Map(raw.map((p) => [JSON.stringify([p.kind, p.id]), p]))
+  for (const p of picks) {
+    const key = JSON.stringify([p.kind, p.id])
+    const old = seen.get(key)
+    seen.set(key, old ? { ...p, added: true, code: old.code || (p.added && p.code) } : p)
   }
-  for (const [l, picks] of all) {
-    if (JSON.stringify(picks) === before.get(l) && !i.clear) continue
+  return [...seen.values()]
+}
+
+function detach(scope: Row, p: Item) {
+  if (p.kind === 'library') scope.all = false
+  else if (p.kind !== 'project') {
+    const key = p.kind + 'Ids'
+    if (scope[key]) scope[key] = scope[key].filter((id: string) => id !== p.id)
+  }
+}
+
+function restrictions(s: Store, session: string, l: string) {
+  return new Set(
+    s
+      .all('SELECT kind,id FROM kb_session_docs_only WHERE session=? AND libraryId=?', session, l)
+      .map((r) => JSON.stringify([r.kind, r.id])),
+  )
+}
+
+function rememberLimit(s: Store, session: string, l: string, p: Item) {
+  if (p.kind === 'doc') return
+  if (p.code)
     s.run(
-      `INSERT INTO kb_grants VALUES(?,?,'off',1) ON CONFLICT(session,libraryId) DO UPDATE SET version=version+1`,
+      'DELETE FROM kb_session_docs_only WHERE session=? AND libraryId=? AND kind=? AND id=?',
       session,
       l,
+      p.kind,
+      p.id,
     )
-    if (!picks.length) s.run('DELETE FROM kb_session_picks WHERE session=? AND libraryId=?', session, l)
-    else s.run('INSERT OR REPLACE INTO kb_session_picks VALUES(?,?,?)', session, l, JSON.stringify(picks))
-    s.touch(l, 'grant.selection', session)
+  else s.run('INSERT OR IGNORE INTO kb_session_docs_only VALUES(?,?,?,?)', session, l, p.kind, p.id)
+}
+
+function valid(s: Store, l: string, p: Item) {
+  const row = detail(s, l, p)
+  return (
+    !!row &&
+    String(row.revision) === p.revision &&
+    (p.kind !== 'doc' ||
+      ((p.sourceId === 'manual' || row.sourceRevision === p.sourceRevision) &&
+        row.kind === 'doc' &&
+        !row.review &&
+        !!row.code === p.code &&
+        ['available', 'error'].includes(row.status)))
+  )
+}
+
+// Called in one worker transaction. Read the complete current source list
+// here, so narrowing cannot depend on the browser's filter or loaded pages.
+export function recordSelection(s: Store, session: string, i: Row) {
+  const options = sessionOptions(s, session)
+  guard(options, i)
+  const undos = reversals.get(s) ?? new Map<string, Undo>()
+  reversals.set(s, undos)
+  const previous = undos.get(session)
+  const mode = s.one('SELECT mode FROM kb_session_retrieval WHERE session=?', session)?.mode
+  let undo = false,
+    strict = !!options.strict
+  const before: LibraryGrant[] = []
+  if (i.undo) {
+    if (
+      !previous ||
+      i.undo !== previous.token ||
+      previous.version !== options.version ||
+      previous.expires < Date.now() ||
+      previous.stamp !== checkpoint(s, previous.libraries)
+    )
+      fail('读取范围或资料已变化，无法撤销，请重新选择')
+    for (const row of previous.libraries) {
+      s.paths.require('library', row.libraryId)
+      replace(s, session, row)
+    }
+    strict = !!previous.strict
+    if (previous.mode)
+      s.run('INSERT OR REPLACE INTO kb_session_retrieval VALUES(?,?)', session, previous.mode)
+  } else {
+    if (typeof i.strict === 'boolean') strict = i.strict
+    const rows = s.all(
+      `SELECT g.libraryId,a.scope,k.picks FROM kb_grants g
+      JOIN kb_libraries l ON g.libraryId=l.id AND l.deleted=0
+      LEFT JOIN kb_session_scope a USING(session,libraryId)
+      LEFT JOIN kb_session_picks k USING(session,libraryId)
+      WHERE g.session=? AND (a.scope IS NOT NULL OR k.picks IS NOT NULL)`,
+      session,
+    ) as LibraryGrant[]
+    if (i.clear === true) {
+      for (const row of rows) {
+        for (const p of sessionChoices(row))
+          if (p.added && !p.code) rememberLimit(s, session, row.libraryId, p)
+        before.push(row)
+        replace(s, session, { libraryId: row.libraryId })
+      }
+      s.run('DELETE FROM kb_session_retrieval WHERE session=?', session)
+      strict = false
+      undo = true
+    } else {
+      const groups = z
+        .array(edit)
+        .parse(
+          i.groups ?? (i.item ? [{ libraryId: i.libraryId, changes: [{ item: i.item, add: true }] }] : []),
+        )
+      if (new Set(groups.map((g) => g.libraryId)).size !== groups.length) fail('请选择唯一的库')
+      for (const { libraryId: l, changes } of groups) {
+        s.lib(l)
+        const row = rows.find((r) => r.libraryId === l) || { libraryId: l }
+        before.push(row)
+        const scope = row.scope ? JSON.parse(row.scope) : {}
+        const initial = sessionChoices(row)
+        const limits = restrictions(s, session, l)
+        const keys = (p: Item) => JSON.stringify([p.kind, p.id])
+        for (const p of initial) if (p.added && !p.code && p.kind !== 'doc') limits.add(keys(p))
+        const picks = new Map<string, Picked>(
+          (row.picks ? JSON.parse(row.picks) : []).map((p: Picked) => [keys(p), p]),
+        )
+        const inherited = initial.find((p) => p.kind === 'library' && p.added)
+        const exclusions = changes.filter((c) => c.action === 'exclude' && !c.add)
+        if (exclusions.length) {
+          if (!inherited) fail('整库授权已变化，请重新选择')
+          const excluded = new Set(exclusions.map((c) => c.item.id))
+          const sources = s.all('SELECT id,revision FROM sync_sources WHERE libraryId=? AND deleted=0', l)
+          for (const c of exclusions)
+            if (c.item.kind !== 'source' || !valid(s, l, c.item)) fail('来源已变化，请重新选择')
+          detach(scope, inherited)
+          picks.delete(keys(inherited))
+          rememberLimit(s, session, l, inherited)
+          for (const source of sources) {
+            const p: Picked = {
+              id: source.id,
+              kind: 'source',
+              code: inherited.code,
+              revision: String(source.revision),
+              added: true,
+              focus: inherited.focus,
+            }
+            if (excluded.has(p.id)) continue
+            const old = picks.get(keys(p))
+            if (old?.added || scope.sourceIds?.includes(p.id)) continue
+            if (limits.has(keys(p))) p.code = false
+            picks.set(keys(p), p)
+          }
+          undo = true
+        }
+        for (const { item: p, add, focus, action } of changes) {
+          if (action === 'exclude') continue
+          const key = keys(p)
+          const current = picks.get(key)
+          const base = initial.find((q) => same(q, p))
+          if (!add) {
+            if (base?.added) rememberLimit(s, session, l, base)
+            detach(scope, p)
+            picks.delete(key)
+            continue
+          }
+          if (action === 'focus') {
+            if (!base) fail('该选择已移除')
+            if (current) current.focus = focus
+            else picks.set(key, { ...p, added: false, focus })
+            continue
+          }
+          if (!valid(s, l, p)) fail('资料已变化，请重新选择')
+          if (action === 'code') {
+            if (!base?.added || p.kind === 'doc') fail('请先确认读取范围')
+            detach(scope, p)
+            rememberLimit(s, session, l, p)
+          } else {
+            if (base?.added) continue
+            const limited =
+              limits.has(key) ||
+              limits.has(keys({ kind: 'library', id: l, code: false, revision: '' })) ||
+              (p.sourceId && limits.has(JSON.stringify(['source', p.sourceId]))) ||
+              (p.kind === 'library' && limits.size > 0)
+            if (limited && p.code) {
+              if (p.kind === 'doc') fail('此范围仅允许文档，请先在已选详情中允许源码')
+              p.code = false
+            }
+          }
+          picks.set(key, { ...p, added: true, focus })
+          s.run('INSERT OR REPLACE INTO kb_picker_recent VALUES(?,?,?,?)', l, p.kind, p.id, Date.now())
+        }
+        replace(s, session, {
+          libraryId: l,
+          scope:
+            scope.all || scope.sourceIds?.length || scope.docIds?.length || scope.tagIds?.length
+              ? JSON.stringify(scope)
+              : undefined,
+          picks: picks.size ? JSON.stringify([...picks.values()]) : undefined,
+        })
+      }
+    }
   }
   s.run(
     "DELETE FROM kb_picker_recent WHERE rowid IN (SELECT rowid FROM kb_picker_recent WHERE kind<>'target' ORDER BY used DESC LIMIT -1 OFFSET 50)",
   )
   bumpSession(s, session)
-  if (typeof i.strict === 'boolean' || i.clear === true)
-    s.run(
-      'UPDATE kb_session_options SET strict=? WHERE session=?',
-      Number(i.strict === true && !i.clear),
-      session,
-    )
+  s.run('UPDATE kb_session_options SET strict=? WHERE session=?', Number(strict), session)
+  undos.delete(session)
+  if (undo && before.length) {
+    const token = uid()
+    undos.set(session, {
+      token,
+      expires: Date.now() + 15000,
+      version: options.version + 1,
+      libraries: before,
+      strict: options.strict,
+      mode,
+      stamp: checkpoint(s, before),
+    })
+    for (const [id, u] of undos) if (u.expires < Date.now() || undos.size > 64) undos.delete(id)
+    return token
+  }
 }
 export function recentChoice(kind: string, id: string) {
   return `(SELECT used FROM kb_picker_recent h WHERE h.libraryId=l.id AND h.kind='${kind}' AND h.id=${id}) AS recent`

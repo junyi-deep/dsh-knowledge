@@ -1,3 +1,4 @@
+import { treeChoices, matchedSources } from './picker.ts'
 import { accessSync, constants, statSync } from 'node:fs'
 import {
   recentChoice,
@@ -9,6 +10,7 @@ import {
   targets,
   bumpSession,
   sessionOptions,
+  sessionChoices,
   type Picked,
 } from './selection.ts'
 import { prefer } from '../core/demand.ts'
@@ -760,6 +762,7 @@ function updateGrant(s: Store, session: string, input: Row) {
 // The ordinary page and the bulk action share one filter. Bulk selection
 // snapshots explicit IDs at click time, never a wildcard over future sources.
 function choices(s: Store, i: Row) {
+  if (i.kind === 'tree') return treeChoices(s, i)
   if (i.kind === 'doc' || i.kind === 'project') return documentChoices(s, i)
   const kind = z.enum(['source', 'library']).parse(i.kind)
   const query = String(i.query ?? '')
@@ -810,35 +813,26 @@ export function grantCall(s: Store, op: string, i: Row): Row {
   const session = required(i.sessionId, 256),
     actor = { sessionId: session }
   if (op === 'grant.pick') {
-    recordSelection(s, session, i, (libraryId, p, others) => {
-      const scope = s.one(
-        'SELECT scope FROM kb_session_scope WHERE session=? AND libraryId=?',
-        session,
-        libraryId,
-      )?.scope
-      const base = expand(s, { libraryId, scope, picks: JSON.stringify(others) })
-      if (p.kind === 'doc') {
-        const { sql, args } = scopeFilter('p', base.raw)
-        return !!s.one(
-          `SELECT 1 FROM kb_items p WHERE p.libraryId=? AND p.id=? AND ${sql}`,
-          libraryId,
-          p.id,
-          ...args,
-        )
+    if (i.bulk) {
+      const { items, signature } = matchedSources(s, i.bulk)
+      if (signature !== i.bulk.signature) fail('匹配的来源已变化，请重新核对')
+      i = {
+        ...i,
+        groups: [
+          {
+            libraryId: i.bulk.libraryId,
+            changes: items.map(({ id, revision }) => ({
+              item: { id, revision: String(revision), kind: 'source', code: true },
+              add: i.bulk.add === true,
+              action: i.bulk.exclude ? 'exclude' : 'choose',
+            })),
+          },
+        ],
       }
-      const sourceId = p.sourceId || p.id
-      return (
-        ((!p.code || base.raw.includeCode) && (base.raw.all || base.raw.sourceIds?.includes(sourceId))) ||
-        others.some(
-          (q) =>
-            q.added &&
-            (!p.code || q.code) &&
-            (q.kind === 'library' || (q.kind === 'source' && q.id === sourceId)),
-        )
-      )
-    })
+    }
+    const undo = recordSelection(s, session, i)
     turns.get(s)?.delete(session)
-    return { version: sessionOptions(s, session).version }
+    return { version: sessionOptions(s, session).version, undo }
   }
   if (op === 'grant.check') {
     const grants = actorGrants(s, actor)
@@ -877,6 +871,18 @@ export function grantCall(s: Store, op: string, i: Row): Row {
     const grants = actorGrants(s, actor)
     return {
       ...availability(s, grants),
+      selected: s
+        .all(
+          `SELECT g.libraryId,a.scope,k.picks FROM kb_grants g JOIN kb_libraries l ON l.id=g.libraryId AND l.deleted=0
+        LEFT JOIN kb_session_scope a USING(session,libraryId) LEFT JOIN kb_session_picks k USING(session,libraryId)
+        WHERE g.session=? AND (a.scope IS NOT NULL OR k.picks IS NOT NULL)`,
+          session,
+        )
+        .reduce(
+          (sum, row) =>
+            sum + sessionChoices({ libraryId: row.libraryId, ...row }).filter((p) => p.added).length,
+          0,
+        ),
       associated: !!s.one(
         'SELECT 1 FROM kb_grants g LEFT JOIN kb_session_scope a USING(session,libraryId) LEFT JOIN kb_session_picks k USING(session,libraryId) WHERE g.session=? AND (a.scope IS NOT NULL OR k.picks IS NOT NULL) LIMIT 1',
         session,
@@ -896,8 +902,29 @@ export function grantCall(s: Store, op: string, i: Row): Row {
     const grants: Row[] = rows
       .filter((row) => row.scope || row.picks)
       .map((row) => {
-        const grant = sessionScope(s, row, options, true)
-        return { ...grant, visibility: visibility(s, grant) }
+        const grant = sessionScope(s, row, options)
+        const picked = pickedDetails(s, row.libraryId, sessionChoices({ libraryId: row.libraryId, ...row }))
+        const overlap: Record<string, number> = {}
+        if (picked.some((p) => p.added && ['doc', 'project', 'tag'].includes(p.kind))) {
+          const subset = {
+            ...grant.raw,
+            all: false,
+            sourceIds: [],
+            picks: (grant.raw.picks || []).filter((p: Picked) => p.kind !== 'source' && p.kind !== 'library'),
+          }
+          const independent = scopeFilter('p', { ...subset, strict: false })
+          const effective = scopeFilter('p', grant.raw)
+          for (const r of s.all(
+            `SELECT p.sourceId,count(*) n FROM kb_items p
+             WHERE p.libraryId=? AND p.review=0 AND p.status='available' AND p.kind='doc'
+             AND (${independent.sql}) AND (${effective.sql}) GROUP BY p.sourceId`,
+            row.libraryId,
+            ...independent.args,
+            ...effective.args,
+          ))
+            overlap[r.sourceId] = r.n
+        }
+        return { ...grant, picked, overlap, visibility: visibility(s, grant) }
       })
     const hits: Row[] = []
     const localHits: Row[] = []
@@ -957,6 +984,11 @@ export function grantCall(s: Store, op: string, i: Row): Row {
     }
     return {
       ...targets(s, session),
+      recent: s
+        .all(
+          "SELECT libraryId,max(used) t FROM kb_picker_recent WHERE kind<>'target' GROUP BY libraryId ORDER BY t DESC LIMIT 50",
+        )
+        .map((r) => r.libraryId),
       unfinished: s.all(
         'SELECT l AS libraryId,entryId,name,size FROM kb_intake_pending WHERE session=? ORDER BY added,rowid LIMIT 500',
         session,

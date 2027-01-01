@@ -460,7 +460,10 @@ export class Catalog {
         if (
           s.one(
             `SELECT 1 FROM kb_session_scope sc, json_each(sc.scope,'$.tagIds') t WHERE sc.libraryId=? AND t.value=?
+          UNION ALL SELECT 1 FROM kb_session_picks k,json_each(k.picks) j WHERE k.libraryId=? AND json_extract(j.value,'$.kind')='tag' AND json_extract(j.value,'$.id')=?
           UNION ALL SELECT 1 FROM kb_client_scope sc JOIN kb_clients c ON c.id=sc.clientId, json_each(sc.scope,'$.tagIds') t WHERE c.libraryId=? AND t.value=? LIMIT 1`,
+            l,
+            id,
             l,
             id,
             l,
@@ -1118,18 +1121,21 @@ export class Catalog {
       // should be the first match visible beside the current composer.
       const selected: (() => Row | undefined)[] = []
       const seen = new Set<string>()
-      for (const first of [true, false])
-        for (let j = 0; j < n && selected.length < n; j++) {
-          for (const { g, rows, priority, kind } of pending) {
-            if (priority !== first) continue
-            const hit = rows[j]
-            if (!hit || selected.length >= n) continue
-            const key = JSON.stringify([g.libraryId, hit.id, hit.revision, hit.segment, hit.offset])
-            if (seen.has(key)) continue
-            seen.add(key)
-            selected.push(() => agentHit(this.s, actor, g, hit, kind))
-          }
+      // Merge the heads of the library rankings. This preserves each
+      // library's rerank order, including any explicit legacy priorities.
+      for (const first of [true, false]) {
+        const queues = pending.filter((p) => p.priority === first && p.rows.length)
+        while (queues.length && selected.length < n) {
+          queues.sort((a, b) => b.rows[0].score - a.rows[0].score)
+          const { g, rows, kind } = queues[0]
+          const hit = rows.shift()!
+          if (!rows.length) queues.shift()
+          const key = JSON.stringify([g.libraryId, hit.id, hit.revision, hit.segment, hit.offset])
+          if (seen.has(key)) continue
+          seen.add(key)
+          selected.push(() => agentHit(this.s, actor, g, hit, kind))
         }
+      }
       const results = selected
         .reverse()
         .map((select) => select())

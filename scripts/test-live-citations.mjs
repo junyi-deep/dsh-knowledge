@@ -42,9 +42,9 @@ await runSession(
       .waitFor()
     await page.getByText('New Session', { exact: true }).last().click()
     await click('配置当前会话的知识库')
-    await page.getByRole('tab', { name: '知识源' }).click()
+    await field('搜索知识库、来源或路径').fill('共享目录')
     await page.getByRole('checkbox', { name: /共享目录/ }).check()
-    await click('保存选择')
+    await page.keyboard.press('Escape')
     await page.locator('[data-composer-input=true]').first().fill('查询 SyntheticOrbit 的暗号')
     await click('Send message')
     await until(() => observations.some((r) => r.includes('PULSE854')), '会话未收到资料')
@@ -60,11 +60,12 @@ await runSession(
     await click('管理资料有效性与收录')
     await page.getByRole('menuitem', { name: '归档', exact: true }).click()
     await page.getByText('已归档，已退出默认问答').waitFor()
-    for (const name of ['共享目录.md', '本轮引用', '会话知识库']) {
+    for (const name of ['共享目录.md', '本轮引用']) {
       const dialog = page.getByRole('dialog', { name, exact: true })
       await dialog.getByRole('button', { name: '关闭窗口' }).click()
       await dialog.waitFor({ state: 'hidden' })
     }
+    await page.keyboard.press('Escape')
     await click('知识库')
     await click('查看全部资料')
     await click('打开「共享目录.md」')

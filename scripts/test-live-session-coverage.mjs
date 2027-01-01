@@ -17,6 +17,7 @@ await runSession(
         ],
         { timeout: 45000 },
       )
+    await click('查看当前会话的读取范围')
     await page.getByText('2 份可用', { exact: true }).waitFor()
     await page.keyboard.press('Escape')
     async function ask(q, expected) {
@@ -37,14 +38,17 @@ await runSession(
       .getByText(/最近使用/)
       .first()
       .waitFor()
-    assert(!(await box(/手册.md/).isChecked()))
-    await picker.getByRole('tab', { name: '知识库' }).click()
+    assert(!(await box(/个人资料/).isChecked()))
     await box(/个人资料/).check()
-    await click('保存选择')
-    await click(access)
+    await click('更多选择')
+    await click('精确选择资料')
     await box(/手册.md/).check()
-    await box('仅参考所选资料').check()
-    await click('保存选择')
+    await click('查看当前会话的读取范围')
+    await click('高级管理')
+    await click('将「个人资料」改为背景')
+    await box('仅参考优先项').check()
+    await picker.getByText('1 份可用', { exact: true }).waitFor()
+    await page.keyboard.press('Escape')
     await ask('只查 SyntheticOrbit 手册', /来自 手册.md .*〔资料/)
     const result = await until(
       () => calls.find((c) => c.prompt.includes('只查') && c.results.length),
@@ -59,10 +63,9 @@ await runSession(
       .getByText(/回答引用/)
       .first()
       .waitFor()
-    // Restoring focus to the picker can open a tooltip that consumes Escape.
     await citations.getByRole('button', { name: '关闭窗口', exact: true }).click()
     await citations.waitFor({ state: 'hidden' })
-    await picker.getByRole('button', { name: '取消更改', exact: true }).click()
+    await page.keyboard.press('Escape')
     await picker.waitFor({ state: 'hidden' })
     await ask('下一节讲了什么？', '已核对后续章节')
     const next = await until(
@@ -72,19 +75,15 @@ await runSession(
     assert.match(JSON.stringify(next), /FOLLOWUP673/)
     assert.doesNotMatch(JSON.stringify(next), /OTHER493/)
     await click(access)
-    await click('从会话移除「手册.md」')
-    assert.equal(await box(/手册.md/).isChecked(), false)
-    await box('仅参考所选资料').uncheck()
-    await picker.getByText(/仍可通过/).waitFor()
-    await click('保存选择')
-    await click(access)
+    await click('查看当前会话的读取范围')
+    await click('高级管理')
+    await box('仅参考优先项').uncheck()
     await picker.getByText('2 份可用', { exact: true }).waitFor()
-    // Replace the entire library by a single explicit choice in one commit.
-    await picker.getByRole('tab', { name: '知识库' }).click()
+    // Independently selected while already covered. Removing the parent
+    // leaves the explicit document available, independent of selection order.
     await click('从会话移除「个人资料」')
-    await picker.getByRole('tab', { name: '资料', exact: true }).click()
-    await box(/手册.md/).check()
-    await click('保存选择')
+    await picker.getByText('1 份可用', { exact: true }).waitFor()
+    await page.keyboard.press('Escape')
     await ask('缩小范围后查 SyntheticOrbit', /来自 手册.md .*〔资料/)
     const limited = await until(
       () => calls.find((c) => c.prompt.includes('缩小范围') && c.results.length),

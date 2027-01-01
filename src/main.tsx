@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Library, ChevronDown, Tags, Download, FileText, RefreshCw } from 'lucide-react'
 import { Btn, Menu } from './ui'
 import { ensureTips } from './tooltip.js'
-import { ConversationGrant } from './client/Grant'
+import { ConversationGrant } from './client/ConversationGrant'
+import { SessionScope } from './client/session'
 import { TagEditor, AnalyzeTags } from './client/Tags'
 import { Filter, type Call, type Row } from './client/common'
 import { seed, snapshot } from './catalog'
@@ -36,6 +37,7 @@ const choices = seed.flatMap((book) => {
 const key = (row: Row) => JSON.stringify([row.libraryId, row.kind, row.id])
 type Doc = (typeof seed)[number]['documents'][number]
 function Demo() {
+  const anchor = useRef<HTMLButtonElement>(null)
   const [books, setBooks] = useState(seed)
   const [active, choose] = useState(books[0].id)
   const [query, search] = useState('')
@@ -91,7 +93,7 @@ function Demo() {
     }
     if (op === 'grant.pick') {
       const next = new Map((input.clear ? [] : picks).map((p) => [key(p), p]))
-      for (const { libraryId, changes } of input.groups) {
+      for (const { libraryId, changes } of input.groups || []) {
         for (const { item, add, focus } of changes) {
           const id = key({ ...item, libraryId })
           const choice = choices.find((c) => key(c) === id)
@@ -101,9 +103,9 @@ function Demo() {
         }
       }
       setPicks([...next.values()])
-      setStrict(input.strict)
+      if (input.strict !== undefined) setStrict(input.strict)
       notify(next.size ? '已保存示例会话的选择' : '已清空示例会话的选择')
-      return
+      return { version: 1 }
     }
     if (op === 'tag.list') return { presets, items: tags.filter(matches).map((label) => ({ label })) }
     if (op === 'tag.analyze') {
@@ -157,7 +159,7 @@ function Demo() {
         <Btn tip="导出当前示例库的离线快照" className="icon" onClick={download}>
           <Download />
         </Btn>
-        <Btn className="primary" tip="配置会话知识库" onClick={() => open('grant')}>
+        <Btn ref={anchor} className="primary" tip="配置会话知识库" onClick={() => open('grant')}>
           会话知识库{picks.length ? ' · ' + picks.length : ''}
         </Btn>
       </header>
@@ -240,7 +242,9 @@ function Demo() {
         <span>离线示例 · 刷新后重置</span>
         <span role="status">{status}</span>
       </footer>
-      {dialog === 'grant' && <ConversationGrant call={call} close={close} sessionId="demo" />}
+      {dialog === 'grant' && (
+        <ConversationGrant session={new SessionScope(call, 'demo')} close={close} anchor={anchor} />
+      )}
       {dialog === 'analysis' && <AnalyzeTags call={call} close={close} notify={notify} refresh={() => {}} />}
       {dialog === 'tags' && doc && (
         <TagEditor

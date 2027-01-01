@@ -1,5 +1,5 @@
 import { useRef, useState, useSyncExternalStore } from 'react'
-import { FilePlus2 } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { Btn } from '../ui'
 import { fileTypes, importFile, recordBatch } from './upload'
 import type { Call, Row } from './common'
@@ -60,7 +60,7 @@ export function SessionUpload({
         sessionId,
         expectedRevision,
       })
-      let reset = true
+      const reset = false
       for (const [index, file] of files.entries()) {
         if (signal.aborted) break
         try {
@@ -72,7 +72,6 @@ export function SessionUpload({
           })
           signal.throwIfAborted()
           if (result.selectionVersion == null) throw Error('已入库，请在会话中重新选择')
-          reset = false
           expectedRevision = result.selectionVersion
           tick++
           publish('正在添加…')
@@ -90,15 +89,19 @@ export function SessionUpload({
   }
   return (
     <>
-      <div className="k-inline">
+      <div className="k-upload">
         <Btn
-          tip="添加文件并仅关联当前会话"
+          className="icon"
+          tip={
+            '添加文件并仅关联当前会话 · 保存到' +
+            (snapshot.libraries.find((r: Row) => r.id === libraryId)?.name ||
+              (ambiguous ? '所选私有库' : '新建个人资料库'))
+          }
           disabled={disabled || !!control || ambiguous}
-          disabledReason={control ? '正在添加文件' : ambiguous ? '请先选择保存位置' : '请先保存会话选择'}
+          disabledReason={control ? '正在添加文件' : ambiguous ? '请先选择保存位置' : '正在更新会话选择'}
           onClick={() => picker.current?.click()}
         >
-          <FilePlus2 />
-          添加文件
+          <Plus />
         </Btn>
         <input
           ref={picker}
@@ -114,7 +117,7 @@ export function SessionUpload({
             if (files.length) void add(files)
           }}
         />
-        {snapshot.libraries.length > 1 ? (
+        {snapshot.libraries.length > 1 && (!snapshot.target || target) && (
           <select
             aria-label="保存位置"
             value={libraryId || ''}
@@ -130,8 +133,6 @@ export function SessionUpload({
               </option>
             ))}
           </select>
-        ) : (
-          <small>保存到{snapshot.libraries[0]?.name || '新建个人资料库'}</small>
         )}
         {control && (
           <>
