@@ -548,8 +548,11 @@ export function Processing({ call, sourceId, docId, refresh, onOpen, costs }: Pr
     inform('')
     const out = await call(op, input)
     if (input.selection) clear()
-    if (out.count !== undefined)
-      inform(out.count ? '已更新 ' + out.count + ' 份资料的处理任务' : '没有符合条件的资料')
+    if (out.count === 0) {
+      inform(out.reused ? '已复用该页的解析结果，未再次请求模型' : '没有符合条件的资料')
+      return
+    }
+    if (out.count !== undefined) inform('已更新 ' + out.count + ' 份资料的处理任务')
     changed.current = true
     update()
   }

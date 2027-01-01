@@ -1249,7 +1249,8 @@ export class Processing {
       check(doc && Number.isSafeInteger(i.page) && i.page > 0 && i.page <= 5000, '请选择有效的文档页')
       const q = this.quality(l, id, doc.revision)
       if (q?.pageCount) check(i.page <= q.pageCount, '页码超出有效范围')
-      if (mode === 'vision' && q && parsedBy(q, current.config, i.page)) return { count: 0, queued: false }
+      if (mode === 'vision' && q && parsedBy(q, current.config, i.page))
+        return { count: 0, queued: false, reused: true }
       if (mode === 'vision' && current.config.vision === 'missing' && q?.pageCount && !q.audit)
         check(
           visionCandidates(q, current.config, formatOf(doc.path)).includes(i.page),

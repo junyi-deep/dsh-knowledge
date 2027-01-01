@@ -68,7 +68,8 @@ await runSession(
     await page.getByLabel('指定图片处理页码').fill('2')
     await click('图片解析当前页 · 扫描.pdf')
     await click('确认图片解析')
-    await page.getByText('没有符合条件的资料').first().waitFor()
+    await page.getByText('已复用该页的解析结果，未再次请求模型').waitFor()
+    assert.equal(await page.getByLabel('指定图片处理页码').inputValue(), '2')
     assert.equal(receipts().length, 2)
   },
   { beforeStart: installProvider },
