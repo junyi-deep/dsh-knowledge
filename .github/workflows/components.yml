@@ -1,0 +1,49 @@
+name: Verify offline components
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, target: darwin-arm64 }
+          - { os: macos-15-intel, target: darwin-x64 }
+          - { os: ubuntu-24.04, target: linux-x64 }
+          - { os: ubuntu-24.04-arm, target: linux-arm64 }
+          - { os: windows-2025, target: win32-x64 }
+          - { os: windows-11-arm, target: win32-arm64 }
+    name: Install ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      DSH_TEST_VERSION: 0.4.0-rc.1
+      DSH_TEST_NPM: .cache/dsh
+      DSH_KNOWLEDGE_COMPONENTS: .cache/components
+      EXPECTED_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '^24.22.3'
+      - name: Verify native target and identify build inputs
+        run: |
+          git rev-parse HEAD
+          node -e "require('node:assert/strict').equal(process.platform+'-'+process.arch,process.env.EXPECTED_TARGET)"
+          node scripts/dsh-components.mjs manifest
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Build and identify plugin
+        run: |
+          pnpm build
+          npm pack --ignore-scripts --json
+          node -e "const fs=require('node:fs');fs.renameSync('dsh-knowledge-'+require('./package.json').version+'.tgz','candidate.tgz')"
+      - name: Install official DSH into the test prefix
+        run: npm install --prefix .cache/dsh --no-audit --no-fund --ignore-scripts "@deepseek-ai/dsh@0.4.0-rc.1" pnpm@10.32.1
+      - name: Verify fixed upstream archives and model files
+        run: node scripts/dsh-components.mjs cache .cache/components
+      # Never upload components. Only the package hash and test outcome belong in the log.
+      - name: Install plugin and test recovery and offline activation in isolated DSH
+        run: node scripts/test-sessions.mjs --package candidate.tgz components component-offline

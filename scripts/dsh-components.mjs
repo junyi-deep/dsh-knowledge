@@ -32,12 +32,13 @@ const offline = mode === 'offline'
 const reviewDir = mode === 'stage' ? argument : undefined
 assert(
   mode === 'manifest' || (output && (mode === 'cache' || offline || (mode === 'stage' && reviewDir))),
-  'node scripts/dsh-components.mjs manifest | cache <path> | offline <output-dir> [target] | stage <new-path> <review-dir>',
+  'node scripts/dsh-components.mjs manifest | cache <path> | offline <output-dir> [target|all] | stage <new-path> <review-dir>',
 )
 const dir = resolve(output || '.')
 const release = mode === 'stage'
 if (release) assert(!existsSync(dir), 'Use a new, empty output directory')
-const targets = offline ? [argument || platform] : mode === 'cache' ? [platform] : platforms
+const targets =
+  offline && argument !== 'all' ? [argument || platform] : mode === 'cache' ? [platform] : platforms
 for (const target of targets) assert(platforms.includes(target), 'Choose one of ' + platforms.join(', '))
 const manifests = Object.fromEntries(targets.map((key) => [key, manifest(key)]))
 const records = { distribution, graphRelease, xerjRelease, modelRevision, targets: manifests }
@@ -71,7 +72,13 @@ if (mode === 'manifest') {
     assert(parts, 'Unsupported platform ' + key)
     const names = []
     const archive = join(dir, distribution + '-' + key + '.zip')
-    if (offline) assert(!existsSync(archive), 'Choose a different output directory to preserve ' + archive)
+    if (offline) {
+      for (const file of [archive, archive + '.sha256'])
+        assert(
+          !lstatSync(file, { throwIfNoEntry: false }),
+          'Choose a different output directory to preserve ' + file,
+        )
+    }
     for (const { name, bytes, digest, upstream } of [parts.engine, ...parts.model, parts.graph]) {
       const cached =
         offline && process.env.DSH_KNOWLEDGE_COMPONENTS && resolve(process.env.DSH_KNOWLEDGE_COMPONENTS, name)
@@ -112,6 +119,8 @@ if (mode === 'manifest') {
         const files = names.flatMap((path) => ['-C', dirname(path), basename(path)])
         execFileSync('tar.exe', ['-a', '-cf', archive, ...files])
       } else execFileSync('zip', ['-q', '-0', '-j', archive, ...names])
+      const sum = await checksum(archive)
+      writeFileSync(archive + '.sha256', sum + '  ' + basename(archive) + '\n', { flag: 'wx', flush: true })
       console.log(archive)
     }
     if (release) {
